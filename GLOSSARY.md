@@ -51,3 +51,11 @@ _Avoid_: Spec branch, integration branch, target branch
 **Item branch**:
 The branch a single for-each item's work happens on before it is merged into the run branch.
 _Avoid_: Unit branch, feature branch
+
+**Lock**:
+A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch.
+_Avoid_: Mutex, merge slot, queue
+
+**Last green commit**:
+The newest commit on the run branch that is known to have passed its checks; new items start from it.
+_Avoid_: Green SHA, bookmark, base
