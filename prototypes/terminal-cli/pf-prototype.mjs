@@ -440,7 +440,7 @@ function header(sim) {
 function attention(sim) {
   const out = [];
   for (const a of sim.pendingApprovals()) {
-    out.push(`${c('magenta bold', '⏸ needs you')}  ${a.item}/${a.node} waiting ${fmtDur(sim.t - a.at)}  ${c('gray', '→')} ${CMD} approve ${RUN} ${a.item}/${a.node}   ${c('gray', `(or: ${CMD} approve ${RUN} to see it)`)}`);
+    out.push(`${c('magenta bold', '⏸ needs you')}  ${a.item}/${a.node} waiting ${fmtDur(sim.t - a.at)}  ${c('gray', '→')} ${CMD} approve ${RUN} ${a.item}/${a.node}`);
   }
   return out;
 }
@@ -499,42 +499,56 @@ function variantA(sim, w) {
 
 // B · Grid: one row per item, one column per node. Dense; everything at a glance.
 const ABBR = { install: 'inst', implement: 'impl', unit_gate: 'ugate', review: 'rev', review_gate: 'rgate', ui_signoff: 'sign', merge: 'merge', reinstall: 'reins', full_gate: 'fgate', close_issue: 'close' };
+const SUP = ['', '', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+const LEGEND = { done: '✓ done', running: '● running', failed: '✗ failed', stale: '↻ will re-run', waiting: '⏸ needs you', skipped: '– skipped (when)', interrupted: '◌ interrupted', onfail: '⚑ on_failure running', lock: '⧗ waiting for lock', pending: '· not yet' };
+function topGlyph(sim, t) {
+  if (t.state === 'running' && sim.status === 'waiting') return c('magenta bold', '⏸');
+  if (t.state === 'running' && sim.status === 'stopped') return c('yellow', '◼');
+  return TOP_GLYPH[t.state];
+}
 function variantB(sim, w) {
   const L = [...header(sim), ...attention(sim), ''];
   const top = sim.top;
-  L.push(`${TOP_GLYPH[top[0].state]} discover  ${c('gray', top[0].state === 'done' ? '5 items' : '')}`);
-  const lead = 22;
-  let h1 = ' '.repeat(lead), h2 = ' '.repeat(lead);
-  for (const n of BODY) {
-    const wd = ABBR[n.id].length + 1;
-    if (n.id === 'merge') { h1 += c('yellow', '┃'); h2 += c('yellow', '┃'); }
-    h1 += n.id === 'merge' ? c('yellow', pad('lock merge', 0)).padEnd(0) : '';
-    h2 += c('gray', pad(ABBR[n.id], wd));
-    if (n.id === 'full_gate') { h2 += c('yellow', '┃'); }
-  }
-  // simpler second header: lock label over the bracket
-  const lockCol = lead + BODY.slice(0, 6).reduce((a, n) => a + ABBR[n.id].length + 1, 0);
-  L.push(`${TOP_GLYPH[top[1].state]} units ${c('gray', `concurrency ${CONCURRENCY}`)}${' '.repeat(Math.max(1, lockCol - 21))}${c('yellow', `┏━ lock merge${sim.locks.merge ? ` (${sim.locks.merge})` : ''} ━`)}`);
-  L.push(h2);
+  const CW = 6; // every node column is 6 wide, glyph centred under the label
+  const center = (s, wd = CW) => { const n = vlen(s); const l = Math.floor((wd - n) / 2); return ' '.repeat(Math.max(0, l)) + s + ' '.repeat(Math.max(0, wd - n - l)); };
+  const nameW = Math.max(...ITEMS.map((i) => i.title.length)) + 8; // "✓ 501 " + title + gap
+  const lockIdx = BODY.map((n, i) => (n.lock ? i : -1)).filter((i) => i >= 0);
+  const [lo, hi] = [lockIdx[0], lockIdx.at(-1)];
+  const sep = (i, side) => (side === 'l' && i === lo) || (side === 'r' && i === hi) ? c('yellow', '│') : '';
+  const used = new Set();
+
+  L.push(`${topGlyph(sim, top[0])} ${pad(c('bold', 'discover'), 10)}${c('gray', top[0].state === 'done' ? `5 items · ${fmtDur(top[0].endedAt - top[0].startedAt)}` : 'shell')}`);
+  L.push(`${topGlyph(sim, top[1])} ${pad(c('bold', 'units'), 10)}${c('gray', `for_each · concurrency ${CONCURRENCY} · ${sim.items.filter((i) => i.status === 'done').length}/5 done`)}`);
+
+  // lock bracket over merge..full_gate
+  const before = BODY.slice(0, lo).length * CW;
+  const span = (hi - lo + 1) * CW;
+  const held = sim.locks.merge ? `lock merge ▸${sim.locks.merge}` : 'lock merge';
+  const label = ` ${held} `;
+  const dash = span - vlen(label);
+  L.push(' '.repeat(nameW + before) + c('yellow', '┌' + '─'.repeat(Math.floor(dash / 2)) + label + '─'.repeat(Math.ceil(dash / 2)) + '┐'));
+  L.push(pad('', nameW) + BODY.map((n, i) => sep(i, 'l') + c('gray', center(ABBR[n.id])) + sep(i, 'r')).join('') + '  ' + c('gray', 'now'));
+
   for (const it of sim.items) {
-    let row = `  ${ITEM_GLYPH[it.status]} ${c('bold', it.id)} ${pad(c('gray', it.title), 14)} `;
-    row = pad(row, lead);
-    for (const n of BODY) {
-      if (n.id === 'merge') row += c('yellow', '┃');
-      const st = it.ns[n.id] || 'pending';
+    let row = pad(`  ${ITEM_GLYPH[it.status]} ${c('bold', it.id)} ${c(it.status === 'pending' ? 'gray' : 'white', it.title)}`, nameW);
+    used.add(it.status === 'lock' ? 'lock' : null);
+    BODY.forEach((n, i) => {
+      let st = it.ns[n.id] || 'pending';
       let g = NODE_GLYPH[st];
-      if (it.cur?.kind === 'onfail' && it.onfail.node.id === n.id) g = c('red bold', '⚑');
-      const cnt = it.exec[n.id] > 1 ? c('yellow', String(it.exec[n.id])) : '';
-      row += pad(g + cnt, ABBR[n.id].length + 1);
-      if (n.id === 'full_gate') row += c('yellow', '┃');
-    }
-    L.push(`${row} ${itemNow(sim, it)}`);
+      if (it.cur?.kind === 'onfail' && it.onfail.node.id === n.id) { g = c('red bold', '⚑'); st = 'onfail'; }
+      if (it.status === 'lock' && i === lo) { g = c('yellow', '⧗'); st = 'lock'; }
+      used.add(st);
+      const cnt = SUP[it.exec[n.id] || 0] || '';
+      row += sep(i, 'l') + center(g + (cnt ? c('yellow', cnt) : ' ')) + sep(i, 'r');
+    });
+    L.push(`${row}  ${itemNow(sim, it)}`);
   }
-  L.push(c('gray', `  ✓ done  ● running  ✗ failed  ↻ will re-run  ⏸ needs you  ⧗ waiting for lock  ⚑ on_failure running  ◌ interrupted  2,3 = execution #`));
-  L.push(`${TOP_GLYPH[top[2].state]} parallel  ${sim.reports.map((r) => `${TOP_GLYPH[r.state]} ${r.id}`).join('  ')}`);
-  L.push(`${TOP_GLYPH[top[3].state]} pr        ${sim.prUrl || c('gray', top[3].state === 'skipped' ? 'skipped: units failed' : 'gh pr create')}`);
+  const legend = Object.keys(LEGEND).filter((k) => used.has(k) && k !== 'pending' && k !== 'done').map((k) => LEGEND[k]);
+  L.push(c('gray', `  ${['✓ done', ...legend].join('  ')}  ·  ² = 2nd execution`));
+  L.push(`${topGlyph(sim, top[2])} ${pad(c('bold', 'parallel'), 10)}${sim.reports.map((r) => `${TOP_GLYPH[r.state]} ${r.id}${r.state === 'running' ? c('gray', ` ${fmtDur(r.cur.elapsed)}`) : ''}`).join('   ')}`);
+  L.push(`${topGlyph(sim, top[3])} ${pad(c('bold', 'pr'), 10)}${sim.prUrl || c('gray', top[3].state === 'skipped' ? 'skipped: units failed' : 'gh pr create · when inputs.pr')}`);
   L.push('');
-  L.push(c('gray', '── recent ──'));
+  L.push(c('gray', '── recent ' + '─'.repeat(40)));
   for (const e of sim.events.filter((e) => !['tool', 'progress'].includes(e.kind)).slice(-6)) L.push(fmtEvent(e));
   return L;
 }
