@@ -59,3 +59,19 @@ _Avoid_: Mutex, merge slot, queue
 **Last green commit**:
 The newest commit on the run branch that is known to have passed its checks; new items start from it.
 _Avoid_: Green SHA, bookmark, base
+
+**Quarantined**:
+An item that has given up: it failed with no retries left, or something it depends on can't complete. Its work is kept for a human, and the items that depend on it don't run.
+_Avoid_: Failed, blocked, dead
+
+**Waiting**:
+A run or item that can't go further until a human acts: answering an approval, or fixing quarantined work.
+_Avoid_: Paused, blocked, stopped
+
+**Stopped**:
+A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
+_Avoid_: Cancelled, aborted, paused
+
+**Resume**:
+Continuing an unfinished run from where it left off, reusing everything that already completed.
+_Avoid_: Restart, retry, rerun
