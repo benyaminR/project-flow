@@ -1,0 +1,33 @@
+# project-flow
+
+A deterministic dev-harness builder: developers describe software factories as YAML flows, and project-flow runs them with Claude doing the work inside individual steps. ("project-flow" is a working name.)
+
+## Language
+
+**Flow**:
+A YAML definition of a harness: the nodes to run and the deterministic rules for ordering, branching, looping and fanning out between them.
+_Avoid_: Workflow, pipeline, profile
+
+**Node**:
+One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, git, approval).
+_Avoid_: Step, stage, task
+
+**Agent node**:
+A node whose work is done by one Claude Code session, using the developer's Claude subscription.
+_Avoid_: Prompt node, AI step
+
+**Gate**:
+A deterministic check whose verdict alone decides whether work passes; an agent never decides its own success.
+_Avoid_: Validation, test step
+
+**Run**:
+One execution of a flow, with its own state, logs and lifecycle (started, stopped, resumed, finished).
+_Avoid_: Job, execution
+
+**Dry run**:
+A run that walks the flow's logic without invoking Claude or making changes, to test the flow itself.
+_Avoid_: Simulation, preview
+
+**Orchestrator**:
+The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts.
+_Avoid_: Runner, engine, harness
