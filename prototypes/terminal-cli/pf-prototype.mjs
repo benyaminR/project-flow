@@ -788,7 +788,7 @@ const args = parseArgs(process.argv.slice(2));
 if (args._[0] === 'print') {
   const screen = args._[1] || 'start';
   const sim = simulate(parseAt(args.at), args.scenario || 'happy', { autoApprove: !!args['auto-approve'] });
-  const opts = { variant: (args.variant || 'A').toUpperCase(), item: args.item, sel: 0 };
+  const opts = { variant: (args.variant || 'B').toUpperCase(), item: args.item, sel: 0 };
   let out = render(screen, sim, opts, 200, 200).join('\n');
   if (!process.stdout.isTTY || args['no-color']) out = strip(out);
   console.log(out);
@@ -803,7 +803,7 @@ if (!process.stdout.isTTY) {
 }
 const SCREENS = ['start', 'status', 'runs', 'logs', 'approval', 'exits', 'dryrun'];
 const SCENARIOS = ['happy', 'quarantine', 'usage-limit'];
-const st = { screen: 'start', variant: (args.variant || 'A').toUpperCase(), speed: 20, paused: false, scenario: args.scenario || 'happy', sel: 0, item: null, scroll: 0, acc: 0 };
+const st = { screen: 'start', variant: (args.variant || 'B').toUpperCase(), speed: 20, paused: false, scenario: args.scenario || 'happy', sel: 0, item: null, scroll: 0, acc: 0 };
 let sim = new Sim(st.scenario);
 
 const out = process.stdout;

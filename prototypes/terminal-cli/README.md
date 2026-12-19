@@ -1,6 +1,8 @@
 # PROTOTYPE: how does a run look in the terminal?
 
-Throwaway. Answers [How does a run look in the terminal?](https://github.com/benyaminR/project-flow/issues/13), which feeds [What does the terminal show?](https://github.com/benyaminR/project-flow/issues/12). Not project-flow code; nothing here should be merged into main.
+Throwaway. Answers [How does a run look in the terminal?](https://github.com/benyaminR/project-flow/issues/13), which feeds [What does the terminal show?](https://github.com/benyaminR/project-flow/issues/12). Not project-flow code.
+
+**Verdict: variant B (item × node grid)** is the live `start` view, and `status` prints the same grid. See the [resolution](https://github.com/benyaminR/project-flow/issues/13). The other variants are kept for reference.
 
 A fake Stone run (5 items, the flow sketched in issue 7) is simulated in memory. No disk, no Claude, no git.
 
