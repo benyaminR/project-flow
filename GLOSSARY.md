@@ -31,3 +31,11 @@ _Avoid_: Simulation, preview
 **Orchestrator**:
 The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts.
 _Avoid_: Runner, engine, harness
+
+**Invariant**:
+A rule the orchestrator always enforces and no flow can configure away, such as "only the orchestrator commits".
+_Avoid_: Built-in, hard-coded behaviour
+
+**Retry target**:
+The node a failing node sends work back to; it holds the budget of how many times it may run per item.
+_Avoid_: Attempt, retry step
