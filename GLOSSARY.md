@@ -5,11 +5,11 @@ A deterministic dev-harness builder: developers describe software factories as Y
 ## Language
 
 **Flow**:
-A YAML definition of a harness: the nodes to run and the deterministic rules for ordering, branching, looping and fanning out between them.
+A YAML definition of a harness: the nodes to run and the deterministic rules for ordering, branching, retrying and running for-each groups between them.
 _Avoid_: Workflow, pipeline, profile
 
 **Node**:
-One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, git, approval).
+One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, merge, approval).
 _Avoid_: Step, stage, task
 
 **Agent node**:
@@ -39,3 +39,15 @@ _Avoid_: Built-in, hard-coded behaviour
 **Retry target**:
 The node a failing node sends work back to; it holds the budget of how many times it may run per item.
 _Avoid_: Attempt, retry step
+
+**For-each**:
+A group of nodes that runs once per item of a list, items in parallel where their dependencies allow.
+_Avoid_: Fan-out, loop, map
+
+**Run branch**:
+The one branch per run that every item's work is merged into, and from which the run's pull request is opened.
+_Avoid_: Spec branch, integration branch, target branch
+
+**Item branch**:
+The branch a single for-each item's work happens on before it is merged into the run branch.
+_Avoid_: Unit branch, feature branch
