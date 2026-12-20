@@ -30,7 +30,7 @@ nodes:
   assert.equal(repo.exists('touched.txt'), false)
 })
 
-test('a dry run never calls Claude: an agent prints its rendered prompt, a gate its checks, and both pass with placeholder output', () => {
+test('a dry run never calls Claude: an agent prints its rendered prompt, a gate its checks, and both pass with stub output', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 inputs:
@@ -59,7 +59,7 @@ nodes:
   assert.deepEqual(repo.claudeCalls(), [])
   assert.match(r.stdout, /STUBBED\s+run\s+implement\s+agent prompt:\n\s+Implement spec 412\./)
   assert.match(r.stdout, /STUBBED\s+run\s+check\s+gate unit: build → \(lint \| tests\) · pass/)
-  assert.match(r.stdout, /STUBBED\s+run\s+report\s+\$ echo "<dry run: implement output> done"/)
+  assert.match(r.stdout, /STUBBED\s+run\s+report\s+\$ echo "<dry run: implement\.output> done"/)
   assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
 })
 
@@ -96,7 +96,7 @@ nodes:
   assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
 })
 
-test('a for-each over a stubbed node iterates over one placeholder item, and still walks its body', () => {
+test('a for-each over a stubbed node iterates over one stub item, and still walks its body', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -116,9 +116,9 @@ nodes:
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /STUBBED\s+run\s+discover\s+\$ \.\/discover\.sh/)
-  assert.match(r.stdout, /units\s+for_each over 1 item: placeholder/)
-  assert.match(r.stdout, /STUBBED\s+placeholder\s+implement\s+agent prompt:\n\s+Do <dry run: item\.title>/)
-  assert.match(r.stdout, /STUBBED\s+placeholder\s+close\s+\$ gh issue close placeholder/)
+  assert.match(r.stdout, /units\s+for-each over 1 item: stub/)
+  assert.match(r.stdout, /STUBBED\s+stub\s+implement\s+agent prompt:\n\s+Do <dry run: item\.title>/)
+  assert.match(r.stdout, /STUBBED\s+stub\s+close\s+\$ gh issue close stub/)
   assert.match(r.stdout, /dry run ok/)
 })
 
@@ -145,7 +145,7 @@ nodes:
   const r = repo.cli('start', 'hello', '--no-pr', '--dry-run')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.match(r.stdout, /SKIPPED\s+placeholder\s+ui_check\s+when \{\{inputs\.pr\}\} is false/)
+  assert.match(r.stdout, /SKIPPED\s+stub\s+ui_check\s+when \{\{inputs\.pr\}\} is false/)
   assert.match(r.stdout, /SKIPPED\s+run\s+pr\s+when \{\{inputs\.pr\}\} is false/)
   assert.doesNotMatch(r.stdout, /gh pr create/)
 })
@@ -156,7 +156,8 @@ test('a dry run whose logic does not complete, such as on a template render erro
 run_branch: pf/hello
 nodes:
   - id: discover
-    shell: ./discover.sh
+    shell: echo hello
+    dry_run: run
   - id: report
     shell: echo {{discover.output.missing}}
   - id: after
@@ -170,6 +171,68 @@ nodes:
   assert.doesNotMatch(r.stdout, /echo after/)
   assert.match(r.stdout, /dry run failed/)
   assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+})
+
+test('a dry run walks templates into stub output: a dotted path renders a stub, and a when over it is taken as true', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: review
+    agent: Review it.
+  - id: fix
+    when: "{{review.output.changes_requested}}"
+    shell: echo fixing
+  - id: units
+    for_each: "{{review.output}}"
+    nodes:
+      - id: note
+        shell: echo {{item.meta.title}}
+`)
+
+  const r = repo.cli('start', 'hello', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /STUBBED\s+run\s+fix\s+when \{\{review\.output\.changes_requested\}\} renders stub output · taken as true/)
+  assert.match(r.stdout, /STUBBED\s+run\s+fix\s+\$ echo fixing/)
+  assert.match(r.stdout, /STUBBED\s+stub\s+note\s+\$ echo <dry run: item\.meta\.title>/)
+  assert.deepEqual(repo.claudeCalls(), [])
+})
+
+test('a failing dry_run: run shell fails the dry run with exit 1', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: exit 3
+    dry_run: run
+  - id: after
+    shell: echo after
+`)
+
+  const r = repo.cli('start', 'hello', '--dry-run')
+
+  assert.equal(r.code, 1, r.stderr + r.stdout)
+  assert.match(r.stdout, /RUN\s+run\s+discover\s+\$ exit 3 .*· exit 3/)
+  assert.match(r.stdout, /FAILED\s+run\s+discover\s+exit 3/)
+  assert.doesNotMatch(r.stdout, /echo after/)
+  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+})
+
+test('a dry_run value other than run is a validation error, with exit 2', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+nodes:
+  - id: a
+    shell: "true"
+    dry_run: yes
+`)
+
+  const r = repo.cli('start', 'hello', '--dry-run')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /dry_run must be run/)
 })
 
 test('a dry run of an invalid flow is refused before it starts, with exit 2', () => {

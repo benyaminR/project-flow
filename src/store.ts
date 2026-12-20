@@ -14,6 +14,8 @@ export interface NodeState {
   status: NodeStatus
   runs: number
   output?: string
+  /** A dry run stubbed it: templates see its output as a stub. */
+  stubbed?: boolean
   failure?: string
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
   lastFailure?: string

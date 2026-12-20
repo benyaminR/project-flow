@@ -11,7 +11,7 @@ import { runGate } from './gate.ts'
 import { runShell, tail } from './shell.ts'
 import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
 import { isAlive, killStrays, readRunProcesses, Supervisor, type ChildResult } from './supervisor.ts'
-import { references, render } from './template.ts'
+import { references, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, traceLine, type TraceTag } from './views.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
@@ -133,7 +133,7 @@ export async function startRun(
       }
       const sources = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && references(b.for_each)[0][0] === node.id)
       const outcome = await runNode(run, node, topLevel, () => {
-        // A stubbed node's placeholder output is no item list: its for-each gets a placeholder item.
+        // A stubbed node's stub output is no item list: its for-each iterates over the stub item.
         if (dryRun && !runsInDryRun(node)) return undefined
         for (const block of sources) {
           const list = itemList(block, templateScope(state))
@@ -236,7 +236,7 @@ async function runNode(
   store.writeState(state)
   // A handler's place already carries its caller's failure as last_failure.
   const scope = { last_failure: nodeState.lastFailure ?? '', ...place.scope() }
-  const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
+  const when: RenderResult = node.when === undefined ? { ok: true, text: 'true' } : render(node.when, scope)
   if (when.ok && when.text === 'false') {
     nodeState.status = 'skipped'
     store.event({ item, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
@@ -266,8 +266,11 @@ async function runNode(
     return 'stopped'
   }
   const whenError = !when.ok ? when.error
+    : when.stubbed ? undefined
     : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
     : undefined
+  // A dry run can't decide a `when` over stub output; it walks the node, as more of the logic gets checked.
+  if (when.ok && when.stubbed) run.trace(traceLine('STUBBED', item, node.id, `when ${node.when} renders stub output · taken as true`))
   if (run.dryRun) return dryRunNode(run, node, place, scope, whenError, pass, fail)
   const logFolder = store.makeLogFolder(item, node.id, n)
   const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
@@ -378,11 +381,8 @@ async function runNode(
   return pass(`exit 0${committed}`)
 }
 
-/** A placeholder for a stubbed node's output in a dry run. */
-const placeholder = (id: string): string => `<dry run: ${id} output>`
-
 /**
- * Runs one node of a dry run: prints what it would do and passes it with placeholder output.
+ * Runs one node of a dry run: prints what it would do and passes it with stub output.
  * A template that doesn't render still fails it, so a broken flow is caught.
  */
 async function dryRunNode(
@@ -425,14 +425,14 @@ async function dryRunNode(
       return pass('exit 0')
     }
     trace('STUBBED', `$ ${command.text}`)
-    nodeState.output = placeholder(node.id)
+    nodeState.stubbed = true
     return pass('stubbed')
   }
   if ('agent' in node) {
     const prompt = render(node.prompt, scope)
     if (!prompt.ok) return failed(prompt.error)
     trace('STUBBED', ['agent prompt:', ...prompt.text.trimEnd().split('\n').map((line) => `    ${line}`)].join('\n'))
-    nodeState.output = placeholder(node.id)
+    nodeState.stubbed = true
     return pass('stubbed')
   }
   if ('gate' in node) {
@@ -459,15 +459,16 @@ function describeChecks(checks: CheckOrGroup[], together = false): string {
 }
 
 /** The one item a dry run's for-each over a stubbed node iterates over. */
-const PLACEHOLDER_ITEM = 'placeholder'
+const STUB_ITEM = 'stub'
 
-/** The placeholder item's fields: any `{{item.*}}` the list would have given renders a placeholder. */
-function anyField(fields: Record<string, unknown>): Record<string, unknown> {
+/** The stub item's fields: any `{{item.*}}` the list would have given is stub output. */
+function stubFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const stub = (target: Record<string, unknown>, key: string | symbol): unknown =>
+    Object.hasOwn(target, key) ? target[key as string] : typeof key === 'string' ? new Stub() : undefined
   return new Proxy(fields, {
     getOwnPropertyDescriptor: (target, key) => Object.getOwnPropertyDescriptor(target, key)
-      ?? (typeof key === 'string' ? { value: `<dry run: item.${key}>`, configurable: true, enumerable: false, writable: false } : undefined),
-    get: (target, key) => Object.hasOwn(target, key) ? target[key as string]
-      : typeof key === 'string' ? `<dry run: item.${key}>` : undefined,
+      ?? (typeof key === 'string' ? { value: stub(target, key), configurable: true, enumerable: false, writable: false } : undefined),
+    get: stub,
   })
 }
 
@@ -525,7 +526,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     store.writeState(state)
     return false
   }
-  const when = block.when === undefined ? { ok: true as const, text: 'true' } : render(block.when, templateScope(state))
+  const when: RenderResult = block.when === undefined ? { ok: true, text: 'true' } : render(block.when, templateScope(state))
   if (when.ok && when.text === 'false') {
     blockState.status = 'skipped'
     store.event({ item: RUN_ITEM, node: block.id, n, mark: 'skip', text: `when ${block.when} is false` })
@@ -533,15 +534,16 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     return true
   }
   if (!when.ok) return fail(`not rendered · ${when.error}`)
-  if (when.text !== 'true') return fail(`when must render true or false, got "${when.text}"`)
-  // In a dry run, a for-each over a stubbed node iterates over one placeholder item.
+  if (when.stubbed) run.trace(traceLine('STUBBED', RUN_ITEM, block.id, `when ${block.when} renders stub output · taken as true`))
+  else if (when.text !== 'true') return fail(`when must render true or false, got "${when.text}"`)
+  // In a dry run, a for-each over a stubbed node iterates over the one stub item.
   const source = run.flow.nodes.find((node) => node.id === references(block.for_each)[0][0])
   const stubbed = run.dryRun && (source === undefined || !runsInDryRun(source))
   const list = stubbed
-    ? { ok: true as const, items: [{ id: PLACEHOLDER_ITEM, dependsOn: [], fields: { id: PLACEHOLDER_ITEM } }] }
+    ? { ok: true as const, items: [{ id: STUB_ITEM, dependsOn: [], fields: { id: STUB_ITEM } }] }
     : itemList(block, templateScope(state))
   if (!list.ok) return fail(list.error)
-  if (run.dryRun) run.trace(traceLine('', RUN_ITEM, block.id, `for_each over ${list.items.length} item${list.items.length === 1 ? '' : 's'}: ${list.items.map((i) => i.id).join(' ')}`))
+  if (run.dryRun) run.trace(traceLine('', RUN_ITEM, block.id, `for-each over ${list.items.length} item${list.items.length === 1 ? '' : 's'}: ${list.items.map((i) => i.id).join(' ')}`))
 
   const items: Record<string, ItemState> = {}
   blockState.items = items
@@ -626,7 +628,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
-  placeholder = false,
+  stubItem = false,
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
@@ -650,7 +652,7 @@ async function runItem(
     branch: item.branch,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
-      return { ...templateScope(state), ...nodeScope(item.nodes), item: placeholder ? anyField(fields) : fields }
+      return { ...templateScope(state), ...nodeScope(item.nodes), item: stubItem ? stubFields(fields) : fields }
     },
   }
   // The body as it runs, each node with the locked section it belongs to, if any.
@@ -783,7 +785,7 @@ function nodeScope(nodes: Record<string, NodeState>): Record<string, unknown> {
   for (const [id, node] of Object.entries(nodes)) {
     // A merge's own rescue handlers see its pre_sha while it still runs.
     if (node.status === 'pending' || (node.status === 'running' && node.preSha === undefined)) continue
-    scope[id] = { status: node.status, output: node.status === 'done' ? node.output ?? '' : '' }
+    scope[id] = { status: node.status, output: node.status !== 'done' ? '' : node.stubbed ? new Stub() : node.output ?? '' }
     if (node.preSha !== undefined) Object.assign(scope[id] as object, { pre_sha: node.preSha, merged_sha: node.mergedSha ?? '' })
   }
   return scope

@@ -48,6 +48,14 @@ _Avoid_: Job, execution
 A run that walks the flow's logic without invoking Claude or making changes, to test the flow itself.
 _Avoid_: Simulation, preview
 
+**Stub**:
+What a dry run puts in place of a node it doesn't run for real: the node passes with stub output, which every template path into it renders as `<dry run: path>`; a for-each over a stubbed node iterates over one stub item. Only a `shell` with `dry_run: run` runs for real.
+_Avoid_: Placeholder, mock, fake
+
+**Trace**:
+What a dry run prints instead of writing a run home: each node and item with its rendered prompt or command, tagged STUBBED, RUN (a `dry_run: run` shell), SKIPPED or FAILED.
+_Avoid_: Plan, preview
+
 **Orchestrator**:
 The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts.
 _Avoid_: Runner, engine, harness

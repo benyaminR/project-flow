@@ -128,6 +128,7 @@ export function dryRunExitCode(state: Pick<RunState, 'status' | 'reason'>): numb
   return state.status === 'finished' ? EXIT_CODES.finished : EXIT_CODES.crashed
 }
 
+/** A dry run's last lines: whether the flow's logic completes, and the exit code. */
 export function dryRunSummary(state: RunState): string[] {
   const code = dryRunExitCode(state)
   const how = state.status === 'finished' ? '✓ dry run ok · flow logic completes'
