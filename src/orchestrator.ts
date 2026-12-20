@@ -3,9 +3,9 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
+import { flatten, parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
 import type { AgentRunner } from './agent.ts'
-import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
+import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { tail } from './shell.ts'
@@ -99,7 +99,7 @@ export async function startRun(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal }
+  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map() }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
   try {
@@ -174,6 +174,25 @@ interface RunContext {
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
+  /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
+  locks: Map<string, { holder?: string, behind: { item: string, admit: () => void }[] }>
+}
+
+/** Waits until `item` holds the lock `name`; items are let through first come, first served. */
+async function acquireLock(run: RunContext, name: string, item: string, node: string, n: number): Promise<void> {
+  const lock = run.locks.get(name) ?? { behind: [] }
+  run.locks.set(name, lock)
+  if (lock.holder === undefined) { lock.holder = item; return }
+  run.store.event({ item, node, n, mark: 'wait', text: `waiting for lock ${name} · held by ${lock.holder}` })
+  await new Promise<void>((admit) => lock.behind.push({ item, admit }))
+}
+
+/** Hands the lock `name` to the item that has waited longest, if any. */
+function releaseLock(run: RunContext, name: string): void {
+  const lock = run.locks.get(name)!
+  const next = lock.behind.shift()
+  lock.holder = next?.item
+  next?.admit()
 }
 
 /** Whether the run is stopping: by the user, or on a usage limit. */
@@ -187,6 +206,8 @@ function stopping(run: RunContext): boolean {
  */
 interface Place {
   item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
+  /** The item branch a merge merges into the run branch; top-level nodes have none. */
+  branch?: string
 }
 
 /**
@@ -248,6 +269,28 @@ async function runNode(
     if (halt.aborted) return interrupt()
     if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
     return pass(`gate ${node.gate} passed`)
+  }
+  if ('merge' in node) {
+    store.event({ item, node: node.id, n, mark: 'start', text: `merge ${place.branch} into ${state.branch}` })
+    if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
+    // A merge always runs in the run worktree, whichever place it is called from.
+    const at: Place = { ...place, worktree: state.worktree }
+    nodeState.preSha = git(at.worktree, 'rev-parse', 'HEAD')
+    nodeState.mergedSha = ''
+    const merged = mergeBranch(at.worktree, place.branch!, commitMessage)
+    writeFileSync(join(logFolder, 'output.log'), merged.ok ? '' : merged.output + '\n')
+    if (merged.ok) {
+      nodeState.mergedSha = merged.sha
+      return pass(`merged ${merged.sha.slice(0, 7)}`)
+    }
+    // A conflict: the on_failure handlers are a rescue, run in the run worktree with the merge in progress.
+    const conflict = `merge conflict in ${merged.conflicts.join(', ')}`
+    store.writeState(state)
+    if (await runHandlers(run, node, at, conflict) === 'stopped') return interrupt()
+    const concluded = concludeMerge(at.worktree, merged.conflicts, commitMessage, nodeState.preSha)
+    if (!concluded.ok) return fail(`${conflict} · ${concluded.reason} · merge aborted`, `${conflict}\n${concluded.reason}`)
+    nodeState.mergedSha = concluded.sha
+    return pass(`conflict resolved · merged ${concluded.sha.slice(0, 7)}`)
   }
   if ('agent' in node) {
     let prompt = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.prompt, scope)
@@ -404,7 +447,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       dependsOn,
       branch: branch.ok ? branch.text : '',
       worktree: join(runHome, 'worktrees', id),
-      nodes: Object.fromEntries(block.nodes.map((node) => [node.id, { status: 'pending', runs: 0 }])),
+      nodes: Object.fromEntries(flatten(block.nodes).map((node) => [node.id, { status: 'pending', runs: 0 }])),
       ...(!branch.ok && { failure: `item_branch: ${branch.error}` }),
       ...(owner !== undefined && { failure: `item_branch: "${branch.ok ? branch.text : ''}" is already item ${owner}'s branch` }),
     }
@@ -493,26 +536,80 @@ async function runItem(
     worktree: item.worktree,
     nodes: item.nodes,
     startSha: item.startSha,
+    branch: item.branch,
     scope: () => ({
       ...templateScope(state),
       ...nodeScope(item.nodes),
       item: { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha },
     }),
   }
-  for (let i = 0; i < block.nodes.length; i++) {
-    const node = block.nodes[i]
-    const outcome = await runNode(run, node, place)
-    if (outcome === 'stopped') return
-    if (outcome === 'failed' && !node.continue_on_error) {
-      const failure = item.nodes[node.id].failure ?? ''
-      if (await runHandlers(run, node, place, failure) === 'stopped') return
-      const target = sendBack(node, block.nodes, item.nodes, failure)
-      if (target !== undefined) { i = target - 1; continue }
-      item.failure = failure
-      quarantine(id, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
-      store.writeState(state)
-      return
+  // The body as it runs, each node with the locked section it belongs to, if any.
+  const body = block.nodes.flatMap((node) => 'lock' in node && 'nodes' in node
+    ? node.nodes.map((inner) => ({ node: inner, section: { id: node.id, lock: node.lock, block: true } }))
+    : [{ node, section: node.lock === undefined ? undefined : { id: node.id, lock: node.lock, block: false } }])
+  /** The locked section this item is inside, holding its lock, and the nodes of it whose last run failed. */
+  let held: { id: string, lock: string, n: number, red: Set<string> } | undefined
+  /** Leaves the locked section: the lock goes to the next item, and the last green commit moves up if everything passed. */
+  const leave = (): void => {
+    if (held === undefined) return
+    const { id: section, lock, n, red } = held
+    held = undefined
+    // The lock goes to the next item even if recording the exit throws.
+    try {
+      const green = red.size === 0
+      let text = `lock ${lock} released`
+      if (green) {
+        state.lastGreen = git(state.worktree, 'rev-parse', 'HEAD')
+        text += ` · last green ${state.lastGreen.slice(0, 7)}`
+      }
+      if (item.nodes[section].status === 'running') item.nodes[section].status = green ? 'done' : 'failed'
+      store.event({ item: id, node: section, n, mark: green ? 'ok' : 'fail', text })
+    } finally {
+      releaseLock(run, lock)
     }
+    store.writeState(state)
+  }
+  const nodes = body.map((b) => b.node)
+  try {
+    for (let i = 0; i < body.length; i++) {
+      const { node, section } = body[i]
+      if (held !== undefined && held.id !== section?.id) leave()
+      if (section !== undefined && held === undefined) {
+        const sectionState = item.nodes[section.id]
+        if (section.block) {
+          sectionState.status = 'running'
+          sectionState.runs += 1
+        }
+        const n = section.block ? sectionState.runs : sectionState.runs + 1
+        await acquireLock(run, section.lock, id, section.id, n)
+        held = { id: section.id, lock: section.lock, n, red: new Set() }
+        if (stopping(run)) return
+        if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
+      }
+      // Nodes of a lock block run in the run worktree: they work on what was merged there.
+      const at = section?.block ? { ...place, worktree: state.worktree } : place
+      const outcome = await runNode(run, node, at)
+      if (outcome === 'stopped') return
+      // A node sent back to and passing on its next run no longer counts against the section.
+      if (outcome === 'failed') held?.red.add(node.id)
+      else held?.red.delete(node.id)
+      if (outcome === 'failed' && !node.continue_on_error) {
+        const failure = item.nodes[node.id].failure ?? ''
+        // A merge's handlers already ran, as its rescue.
+        if (!('merge' in node) && await runHandlers(run, node, at, failure) === 'stopped') return
+        const target = sendBack(node, nodes, item.nodes, failure)
+        if (target !== undefined) { i = target - 1; continue }
+        leave()
+        item.failure = failure
+        quarantine(id, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
+        store.writeState(state)
+        return
+      }
+    }
+    leave()
+  } finally {
+    // A stopping item lets go of its lock, so no item waits behind it forever.
+    if (held !== undefined) releaseLock(run, held.lock)
   }
   item.status = 'done'
   let removed = 'worktree and branch removed'
@@ -574,8 +671,10 @@ function dependencyCycles(items: Record<string, ItemState>): string[][] {
 function nodeScope(nodes: Record<string, NodeState>): Record<string, unknown> {
   const scope: Record<string, unknown> = {}
   for (const [id, node] of Object.entries(nodes)) {
-    if (node.status === 'pending' || node.status === 'running') continue
+    // A merge's own rescue handlers see its pre_sha while it still runs.
+    if (node.status === 'pending' || (node.status === 'running' && node.preSha === undefined)) continue
     scope[id] = { status: node.status, output: node.status === 'done' ? node.output ?? '' : '' }
+    if (node.preSha !== undefined) Object.assign(scope[id] as object, { pre_sha: node.preSha, merged_sha: node.mergedSha ?? '' })
   }
   return scope
 }

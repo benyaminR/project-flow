@@ -18,6 +18,9 @@ export interface NodeState {
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
   lastFailure?: string
   sessions?: SessionRecord[]
+  /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
+  preSha?: string
+  mergedSha?: string
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
 }
