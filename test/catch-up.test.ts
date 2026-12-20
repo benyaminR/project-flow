@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TestRepo } from './test-repo.ts'
+import { TestRepo, waitFor } from './test-repo.ts'
 
 /** A shell loop that waits until `pattern` shows up in the run's events.log. */
 const until = (repo: TestRepo, pattern: string): string =>
@@ -107,7 +107,7 @@ test('a catch-up conflict runs the catch_up_on_failure handlers in the item\'s w
   assert.equal(s.nodes.units.items.a.nodes.resolve, undefined)
 })
 
-test('an unresolved catch-up conflict aborts the catch-up merge and counts as a failed attempt against the budget', () => {
+test('an unresolved catch-up conflict aborts the catch-up merge and uses up a run of the retry target\'s budget', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', conflictOnRetry(repo, 'true', 2))
 
@@ -124,4 +124,26 @@ test('an unresolved catch-up conflict aborts the catch-up merge and counts as a 
   assert.equal(repo.git('show', `${b.branch}:shared.txt`), 'b', 'the item branch is as it was')
   assert.equal(repo.git('rev-list', '--merges', '--count', `${s.base}..${b.branch}`), '0')
   assert.match(repo.runFile('hello', 'events.log'), / {2}b +.*catch-up conflict in shared\.txt · conflict markers left in shared\.txt · catch-up aborted/)
+})
+
+test('a catch-up stopped while its conflict handler runs is done again on resume, before the retry target runs', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', conflictOnRetry(repo, `if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; printf "a\\\\nb\\\\n" > shared.txt`))
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the conflict handler to be ready', () => existsSync(join(h, 'ready')))
+  live.child.kill('SIGINT')
+  const stopped = await live.done
+  assert.equal(stopped.code, 130, stopped.stderr + stopped.stdout)
+  const b = JSON.parse(repo.runFile('hello', 'state.json')).nodes.units.items.b
+  assert.equal(repo.git('-C', b.worktree, 'status', '--porcelain'), '', 'the halfway catch-up merge was undone')
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.git('show', 'pf/hello:shared.txt'), 'a\nb')
+  assert.equal(readFileSync(join(h, 'b-runs'), 'utf8'), 'b\nb\n', 'the retry ran once, after the catch-up')
+  const s = JSON.parse(repo.runFile('hello', 'state.json'))
+  assert.equal(s.nodes.units.items.b.nodes.resolve.runs, 2)
+  assert.equal(s.nodes.units.items.b.catchingUpFor, undefined)
 })

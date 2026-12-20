@@ -124,6 +124,10 @@ _Avoid_: Critical section, merge window
 A merge node's `on_failure` handlers, run on a conflict in the run worktree with the merge still in progress; if no conflict markers remain the orchestrator commits the merge and the node passes.
 _Avoid_: Conflict hook, recovery step
 
+**Catch-up**:
+A for-each with `catch_up: true` merging the last green commit into an item branch before its retry target runs again; a conflict runs the `catch_up_on_failure` handlers in the item worktree, and one they don't clear is undone and uses up a run of the retry target's budget.
+_Avoid_: Rebase, sync, refresh
+
 **Last green commit**:
 The newest commit on the run branch that is known to have passed its checks; new items start from it.
 _Avoid_: Green SHA, bookmark, base

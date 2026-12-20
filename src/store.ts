@@ -44,6 +44,8 @@ export interface ItemState {
   failure?: string
   /** The lock this item holds while inside a locked section. */
   holds?: string
+  /** The retry target this item is catching up for, while the catch-up runs: a stopped catch-up is done again on resume. */
+  catchingUpFor?: string
   nodes: Record<string, NodeState>
 }
 

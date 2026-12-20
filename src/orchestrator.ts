@@ -818,8 +818,52 @@ async function runItem(
     store.writeState(state)
   }
   const nodes = body.map((b) => b.node)
+  /** Gives the item up: it is quarantined, its failure kept for a human. */
+  const giveUp = (failure: string, reason: string): void => {
+    leave()
+    item.failure = failure
+    quarantine(id, reason)
+    store.writeState(state)
+  }
+  /**
+   * Catches the item up before its retry target runs again. A catch-up that fails uses up the
+   * target's run it was for, and is done again while the target's budget lasts.
+   */
+  const catchUpBefore = async (target: number): Promise<'done' | 'stopped' | { failure: string }> => {
+    const targetNode = nodes[target]
+    const targetState = item.nodes[targetNode.id]
+    for (;;) {
+      item.catchingUpFor = targetNode.id
+      store.writeState(state)
+      const caught = await catchUp(run, block, place)
+      if (caught === 'stopped') return caught
+      delete item.catchingUpFor
+      if (caught !== 'done') {
+        targetState.runs += 1
+        targetState.status = 'failed'
+        targetState.failure = caught.failure
+        targetState.lastFailure = caught.failure
+      }
+      store.writeState(state)
+      if (caught === 'done' || !budgetLeft(targetNode, targetState)) return caught
+    }
+  }
   try {
-    for (let i = resumeAt(nodes, item.nodes); i < body.length; i++) {
+    let start = resumeAt(nodes, item.nodes)
+    // An item stopped while catching up catches up again on resume, then runs its retry target.
+    if (item.catchingUpFor !== undefined) {
+      const target = nodes.findIndex((n) => n.id === item.catchingUpFor)
+      delete item.catchingUpFor
+      if (target !== -1) {
+        start = target
+        // A crash may have left the catch-up merge halfway.
+        if (!run.dryRun) undoHalfwayMerge(item.worktree)
+        const caught = block.catch_up && !run.dryRun ? await catchUpBefore(target) : 'done'
+        if (caught === 'stopped') return
+        if (caught !== 'done') return giveUp(caught.failure, BUDGET_USED_UP)
+      }
+    }
+    for (let i = start; i < body.length; i++) {
       const { node, section } = body[i]
       if (held !== undefined && held.id !== section?.id) leave()
       if (section !== undefined && held === undefined) {
@@ -847,28 +891,16 @@ async function runItem(
         const failure = item.nodes[node.id].failure ?? ''
         // A merge's handlers already ran, as its rescue.
         if (!('merge' in node) && await runHandlers(run, node, at, failure) === 'stopped') return
-        let target = sendBack(node, nodes, item.nodes, failure)
-        let lastFailure = failure
-        // Catching up before a retry; a catch-up that fails uses up the retry target's run it was for.
-        while (target !== undefined && block.catch_up && !run.dryRun) {
+        const target = sendBack(node, nodes, item.nodes, failure)
+        // The item leaves its locked section first, so no lock is held while it catches up.
+        if (target !== undefined && block.catch_up && !run.dryRun) {
           leave()
-          const caught = await catchUp(run, block, place)
+          const caught = await catchUpBefore(target)
           if (caught === 'stopped') return
-          if (caught === 'done') break
-          const targetState = item.nodes[nodes[target].id]
-          targetState.runs += 1
-          targetState.status = 'failed'
-          targetState.failure = caught.failure
-          lastFailure = caught.failure
-          store.writeState(state)
-          target = sendBack(node, nodes, item.nodes, lastFailure)
+          if (caught !== 'done') return giveUp(caught.failure, BUDGET_USED_UP)
         }
         if (target !== undefined) { i = target - 1; continue }
-        leave()
-        item.failure = lastFailure
-        quarantine(id, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
-        store.writeState(state)
-        return
+        return giveUp(failure, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
       }
     }
     leave()
@@ -900,7 +932,15 @@ async function catchUp(run: RunContext, block: ForEachBlock, place: Place): Prom
   const green = state.lastGreen
   const message = `catch up: ${state.id}/${item}`
   const preSha = git(worktree, 'rev-parse', 'HEAD')
-  const merged = mergeBranch(worktree, green, message)
+  let merged: ReturnType<typeof mergeBranch>
+  try {
+    merged = mergeBranch(worktree, green, message)
+  } catch (err) {
+    // A merge git refused to start, such as over untracked files it would overwrite.
+    const failure = `catch-up not started · ${(err as Error).message}`
+    store.event({ item, mark: 'fail', text: failure })
+    return { failure }
+  }
   if (merged.ok) {
     store.event({ item, mark: 'ok', text: `caught up with last green ${green.slice(0, 7)}` })
     return 'done'
@@ -928,9 +968,14 @@ function sendBack(node: TopNode, body: TopNode[], nodes: Record<string, NodeStat
   if (node.retry_from === undefined) return undefined
   const target = body.findIndex((n) => n.id === node.retry_from)
   const targetState = nodes[node.retry_from]
-  if (targetState.runs - (targetState.uncharged ?? 0) >= (body[target].max_runs ?? 1)) return undefined
+  if (!budgetLeft(body[target], targetState)) return undefined
   targetState.lastFailure = failure
   return target
+}
+
+/** Whether a retry target may run again: its charged runs are fewer than its max_runs. */
+function budgetLeft(target: TopNode, targetState: NodeState): boolean {
+  return targetState.runs - (targetState.uncharged ?? 0) < (target.max_runs ?? 1)
 }
 
 /**
