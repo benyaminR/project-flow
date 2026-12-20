@@ -176,15 +176,15 @@ nodes:
         shell: 'gh issue close {{item.id}} --comment "Merged in {{merge.merged_sha}} into {{run.branch}}"'
         continue_on_error: true
 
-  # Reports change no code. They run together after every Unit merged green.
-  - id: reports
-    parallel:
-      - id: spec_review
-        agent: prompts/spec-review.md        # {{discover.output}}, diff {{run.base}}...{{run.branch}}
-        continue_on_error: true
-      - id: naming_audit
-        agent: prompts/naming-audit.md
-        continue_on_error: true
+  # Reports change no code. They run one after the other once every Unit has merged green
+  # (top-level `parallel:` blocks were cut from v1 in "What can v1 cut?").
+  - id: spec_review
+    agent: prompts/spec-review.md            # {{discover.output}}, diff {{run.base}}...{{run.branch}}
+    continue_on_error: true
+
+  - id: naming_audit
+    agent: prompts/naming-audit.md
+    continue_on_error: true
 
   - id: pr                                   # push, open or update the PR; never auto-merge
     when: "{{inputs.pr}}"
