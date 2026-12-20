@@ -33,7 +33,8 @@ export type AgentResult = {
   durationMs: number
 }
 
-export interface AgentRunner {
+/** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
+export interface SessionLauncher {
   /** Null if the user is logged in, else why not. */
   checkLogin(): string | null
   run(request: AgentRequest): Promise<AgentResult>
@@ -53,7 +54,7 @@ export function preamble(worktree: string): string {
 /** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
-export class ClaudeCli implements AgentRunner {
+export class ClaudeCli implements SessionLauncher {
   checkLogin(): string | null {
     const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
     if (r.error) return `could not run claude auth status: ${r.error.message}`

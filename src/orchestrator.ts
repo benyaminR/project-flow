@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { flatten, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
-import type { AgentRunner } from './agent.ts'
+import type { SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, branchExists, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
@@ -24,7 +24,7 @@ export function runsRoot(repo: string): string {
 }
 
 export async function startRun(
-  flow: Flow, repo: string, inputs: Record<string, InputValue>, agents: AgentRunner, onEvent: (line: string) => void = () => {},
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onEvent: (line: string) => void = () => {},
   { dryRun = false, onStarted }: { dryRun?: boolean, onStarted?: (runHome: string) => void } = {},
 ): Promise<StartResult> {
   const started = Date.now()
@@ -58,7 +58,7 @@ export async function startRun(
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
     startedAt: new Date(started).toISOString(),
   }
-  return drive(flow, repo, runHome, state, agents, onEvent, started, dryRun, (store) => {
+  return drive(flow, repo, runHome, state, sessionLauncher, onEvent, started, dryRun, (store) => {
     if (dryRun) onEvent(`DRY RUN · nothing written under ${runHome}, no worktrees, no branches, no Claude`)
     else addRunWorktree(repo, state.worktree, state.branch, state.base)
     store.snapshotFlow(flow.source)
@@ -75,7 +75,7 @@ export async function startRun(
  * the run home once Ctrl-C and `stop` are already being listened for.
  */
 async function drive(
-  flow: Flow, repo: string, runHome: string, state: RunState, agents: AgentRunner,
+  flow: Flow, repo: string, runHome: string, state: RunState, sessionLauncher: SessionLauncher,
   onEvent: (line: string) => void, started: number, dryRun: boolean, prepare: (store: Store) => void,
 ): Promise<StartResult> {
   const store: Store = dryRun
@@ -84,7 +84,7 @@ async function drive(
   const supervisor = new Supervisor(dryRun ? undefined : runHome)
   // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
   // Listening before the worktree exists means an early stop is still a stop, not a crash.
-  // Every child runs under the supervisor, so a second signal reaches agents and gate checks too.
+  // Every child runs under the supervisor, so a second signal reaches sessionLauncher and gate checks too.
   const halt = new AbortController()
   const sessions = new AbortController()
   const onSignal = (): void => {
@@ -123,7 +123,7 @@ async function drive(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(), dryRun, trace: onEvent, sessions,
+  const run: RunContext = { flow, repo, runHome, state, store, sessionLauncher, supervisor, halt: halt.signal, locks: new Map(), dryRun, trace: onEvent, sessions,
     resuming: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
   const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
@@ -197,7 +197,7 @@ async function drive(
 }
 
 export async function resumeRun(
-  repo: string, given: string | undefined, acceptFlowChanges: boolean, agents: AgentRunner, onEvent?: (line: string) => void,
+  repo: string, given: string | undefined, acceptFlowChanges: boolean, sessionLauncher: SessionLauncher, onEvent?: (line: string) => void,
 ): Promise<StartResult> {
   const started = Date.now()
   const resolved = resolveRun(repo, given)
@@ -222,7 +222,7 @@ export async function resumeRun(
   }
   const missing = missingWorkspace(repo, state)
   if (missing.length) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" can't be resumed:`, ...missing.map((m) => `  - ${m}`)] }
-  const loginError = agents.checkLogin()
+  const loginError = sessionLauncher.checkLogin()
   if (loginError) return { ok: false, errors: [`${NAMES.cli}: ${loginError}`] }
 
   for (const node of flow.nodes) state.nodes[node.id] ??= { status: 'pending', runs: 0 }
@@ -236,7 +236,7 @@ export async function resumeRun(
   delete state.reason
   delete state.resetsAt
   delete state.endedAt
-  return drive(flow, repo, runHome, state, agents, onEvent ?? (() => {}), started, false, (store) => {
+  return drive(flow, repo, runHome, state, sessionLauncher, onEvent ?? (() => {}), started, false, (store) => {
     killStrays(runHome)
     store.snapshotFlow(flow.source)
     store.writeState(state)
@@ -275,7 +275,7 @@ function resumeAt(body: TopNode[], nodes: Record<string, NodeState>): number {
 
 interface RunContext {
   flow: Flow, repo: string, runHome: string, state: RunState, store: Store
-  agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
+  sessionLauncher: SessionLauncher, supervisor: Supervisor, halt: AbortSignal
   /** A dry run stubs every node but `dry_run: run` shells, and prints a trace through `trace`. */
   dryRun: boolean
   trace: (line: string) => void
@@ -348,7 +348,7 @@ interface Caller {
 async function runNode(
   run: RunContext, node: FlowNode, caller: Caller, validate?: () => string | undefined,
 ): Promise<'done' | 'failed' | 'skipped' | 'stopped'> {
-  const { flow, state, store, agents, supervisor, halt } = run
+  const { flow, state, store, sessionLauncher, supervisor, halt } = run
   const { item } = caller
   const nodeState = caller.nodes[node.id]
   // An interrupted node runs again on resume without charging its budget.
@@ -460,7 +460,7 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: continuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
-    const session = await agents.run({ prompt: prompt.text, cwd: caller.worktree, env, logFolder, timeoutMs,
+    const session = await sessionLauncher.run({ prompt: prompt.text, cwd: caller.worktree, env, logFolder, timeoutMs,
       onTool: (summary) => store.event({ item, node: node.id, n, mark: 'tool', text: summary }),
       signal: caller.deadline === undefined ? run.sessions.signal : AbortSignal.any([run.sessions.signal, caller.deadline]),
       supervisor, item, node: node.id,

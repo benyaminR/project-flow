@@ -28,12 +28,12 @@ async function start(target: string, args: string[]): Promise<void> {
   const live = process.stdout.isTTY === true && !args.includes('--plain') && !dryRun
   const inputs = parseInputs(loaded.flow.inputs, args.filter((a) => a !== '--dry-run' && a !== '--plain'))
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
-  const agents = new ClaudeCli()
+  const sessionLauncher = new ClaudeCli()
   // A dry run never calls Claude, so it doesn't need a login either.
-  const loginError = dryRun ? null : agents.checkLogin()
+  const loginError = dryRun ? null : sessionLauncher.checkLogin()
   if (loginError) return refuse([`${NAMES.cli}: ${loginError}`])
   const view = live ? new LiveGrid() : undefined
-  const started = await startRun(loaded.flow, repo, inputs.values, agents,
+  const started = await startRun(loaded.flow, repo, inputs.values, sessionLauncher,
     (line) => view ? view.changed() : console.log(line), { dryRun, onStarted: (runHome) => view?.watch(runHome) })
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
