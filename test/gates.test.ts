@@ -471,3 +471,21 @@ nodes:
     assert.match(node.failure, /timed out after 1s/)
   })
 }
+
+test('a gate check gets PROJECT_FLOW_DRY_RUN=0 in a real run', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  env:
+    checks:
+      - { id: dry, run: 'test "$PROJECT_FLOW_DRY_RUN" = 0' }
+nodes:
+  - id: check
+    gate: env
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+})

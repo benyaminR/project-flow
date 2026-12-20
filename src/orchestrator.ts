@@ -408,6 +408,7 @@ async function runNode(
     const signals = [halt, place.deadline, gateDeadline].filter((signal) => signal !== undefined)
     const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, {
       supervisor, item, node: node.id, signal: AbortSignal.any(signals), changed,
+      env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
       onSkip: (text) => store.event({ item, node: node.id, n, mark: 'skip', text }),
     })
     if (halt.aborted || place.deadline?.aborted) return interrupt()
