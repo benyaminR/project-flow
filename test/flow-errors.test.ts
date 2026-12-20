@@ -178,3 +178,14 @@ nodes:
   - { id: run, shell: "true" }
 `, /node "inputs": id "inputs" is reserved[\s\S]*node "run": id "run" is reserved/)
 })
+
+test('a template must name a field of inputs or run, and only an output has fields of its own', () => {
+  refuses(`
+inputs:
+  spec: { type: string, default: "x" }
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo hi" }
+  - { id: b, shell: "echo {{inputs}} {{run}} {{inputs.spec.x}} {{a.status.x}} {{a.output.x}}" }
+`, /\{\{inputs\}\}: name an input[\s\S]*\{\{run\}\}: name a field of run[\s\S]*\{\{inputs\.spec\.x\}\}: an input has no fields[\s\S]*\{\{a\.status\.x\}\}: a node's status has no fields/)
+})

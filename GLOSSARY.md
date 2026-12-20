@@ -52,6 +52,14 @@ _Avoid_: Fan-out, loop, map
 The one branch per run that every item's work is merged into, and from which the run's pull request is opened.
 _Avoid_: Spec branch, integration branch, target branch
 
+**Input**:
+A typed value (string, number or boolean) a flow declares and the developer gives as a CLI flag when starting a run; an input without a default is required and is part of the run id.
+_Avoid_: Parameter, argument, option
+
+**Template**:
+A `{{ dotted.path }}` in a flow value, rendered before the value is used against the inputs, the run and the nodes that have already run; no expressions, filters or defaults.
+_Avoid_: Variable, placeholder, interpolation
+
 **Run id**:
 The name a run is addressed by: the flow name, followed by the run's required input values.
 _Avoid_: Job id, run name

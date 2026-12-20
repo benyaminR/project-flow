@@ -142,7 +142,7 @@ export function loadFlow(path: string): LoadResult {
 const INPUT_TYPES = ['string', 'number', 'boolean']
 const INPUT_KEYS = ['type', 'default', 'description']
 /** The CLI's own flags on `start`; an input can't take their names, or a flag would be ambiguous. */
-export const ENGINE_FLAGS = ['dry-run', 'plain', 'help']
+const CLI_FLAGS = ['dry-run', 'plain', 'help']
 
 function checkInputs(raw: unknown, errors: string[]): Input[] {
   if (raw === undefined) return []
@@ -151,7 +151,7 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
   for (const [name, spec] of Object.entries(raw)) {
     const label = `input "${name}"`
     if (!isMap(spec)) { errors.push(`${label}: must be a map`); continue }
-    if (ENGINE_FLAGS.includes(name)) errors.push(`${label}: collides with the engine flag --${name}`)
+    if (CLI_FLAGS.includes(name)) errors.push(`${label}: collides with the CLI flag --${name}`)
     for (const key of Object.keys(spec)) if (!INPUT_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
     if (typeof spec.type !== 'string' || !INPUT_TYPES.includes(spec.type)) {
       errors.push(`${label}: type must be one of ${INPUT_TYPES.join(', ')}`)
@@ -173,15 +173,21 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
   const check = (text: unknown, label: string, runFields: string[], earlier: Set<string>): void => {
     if (typeof text !== 'string') return
     for (const path of references(text)) {
-      const [root, field] = path
+      const [root, field, ...rest] = path
       const ref = `${label}: {{${path.join('.')}}}`
       if (root === 'inputs') {
-        if (!inputNames.has(field)) errors.push(`${ref}: no input "${field}"`)
+        if (field === undefined) errors.push(`${ref}: name an input, as in {{inputs.<name>}}`)
+        else if (!inputNames.has(field)) errors.push(`${ref}: no input "${field}"`)
+        else if (rest.length) errors.push(`${ref}: an input has no fields`)
       } else if (root === 'run') {
-        if (!RUN_FIELDS.includes(field)) errors.push(`${ref}: run has no "${field}"`)
+        if (field === undefined) errors.push(`${ref}: name a field of run, one of ${RUN_FIELDS.join(', ')}`)
+        else if (!RUN_FIELDS.includes(field)) errors.push(`${ref}: run has no "${field}"`)
         else if (!runFields.includes(field)) errors.push(`${ref}: run has no "${field}" yet`)
+        else if (rest.length) errors.push(`${ref}: run.${field} has no fields`)
       } else if (earlier.has(root)) {
-        if (!NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
+        if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
+        // Only an output can be a JSON document to walk into.
+        else if (field === 'status' && rest.length) errors.push(`${ref}: a node's status has no fields`)
       } else if (ids.has(root)) {
         errors.push(`${ref} refers to "${root}", which can't have run yet`)
       } else {

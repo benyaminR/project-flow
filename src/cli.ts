@@ -36,7 +36,7 @@ function flowPath(repo: string, target: string): string {
 
 /** `start <flow> --help`: the flow's inputs as flags, with their descriptions. */
 function help(flow: Flow): void {
-  console.log(`usage: ${NAMES.cli} start ${flow.name}${flow.inputs.length ? ' [inputs]' : ''} [--dry-run] [--plain]`)
+  console.log(`usage: ${NAMES.cli} start ${flow.name}${flow.inputs.length ? ' [inputs]' : ''}`)
   if (!flow.inputs.length) return
   console.log('')
   console.log('inputs:')
@@ -65,7 +65,8 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
     const input = byName.get(name)
     if (!input) { errors.push(`unknown flag "--${name}"`); continue }
     if (input.type === 'boolean' && inline === undefined) { values[name] = true; continue }
-    const raw = inline ?? args[++i]
+    // The next argument is the value, unless it is another flag.
+    const raw = inline ?? (args[i + 1]?.startsWith('--') ? undefined : args[++i])
     if (raw === undefined) { errors.push(`--${name} needs a value`); continue }
     const value = convert(input, raw)
     if (value === undefined) errors.push(`--${name} must be a ${input.type}, got "${raw}"`)
@@ -81,7 +82,7 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
 
 function convert(input: Input, raw: string): InputValue | undefined {
   if (input.type === 'string') return raw
-  if (input.type === 'number') return raw.trim() !== '' && Number.isFinite(Number(raw)) ? Number(raw) : undefined
+  if (input.type === 'number') return /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : undefined
   return raw === 'true' ? true : raw === 'false' ? false : undefined
 }
 

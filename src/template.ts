@@ -1,7 +1,7 @@
 // Templates: renders `{{ dotted.path }}` against a scope. No expressions, filters or defaults.
 // A missing path is an error, non-strings render as JSON, and the result is pasted raw.
 
-export const TEMPLATE = /\{\{\s*([^{}]*?)\s*\}\}/g
+const TEMPLATE = /\{\{\s*([^{}]*?)\s*\}\}/g
 
 export type RenderResult = { ok: true, text: string } | { ok: false, error: string }
 

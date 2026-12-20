@@ -158,6 +158,40 @@ nodes:
   assert.match(r.stderr, /node "a": continue_on_error must be true or false/)
 })
 
+test("a node's env can't override PROJECT_FLOW_DRY_RUN", () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: show
+    env: { PROJECT_FLOW_DRY_RUN: "1" }
+    shell: 'echo "dry=$PROJECT_FLOW_DRY_RUN"'
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(JSON.parse(repo.runFile('hello', 'state.json')).nodes.show.output, 'dry=0')
+})
+
+test('a timeout counts as a failure even when the command catches TERM and exits 0', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: stuck
+    timeout: 1s
+    shell: "trap 'exit 0' TERM; sleep 30 & wait"
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const state = JSON.parse(repo.runFile('hello', 'state.json'))
+  assert.equal(state.nodes.stuck.status, 'failed')
+  assert.match(state.nodes.stuck.failure, /timed out after 1s/)
+})
+
 test('a node past its timeout is killed, with everything it started, and counts as a failure', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `

@@ -82,24 +82,24 @@ test('an unknown flag is refused', () => {
   refusesToStart(SPEC_FLOW, ['--spec', '1', '--colour', 'red'], /unknown flag "--colour"/)
 })
 
-test('an input whose name collides with an engine flag is a flow error', () => {
+test('an input whose name collides with a CLI flag is a flow error', () => {
   refusesToStart(`
 inputs:
   dry-run: { type: boolean, default: false }
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran" }
-`, [], /input "dry-run": collides with the engine flag --dry-run/)
+`, [], /input "dry-run": collides with the CLI flag --dry-run/)
 })
 
-test('--help is an engine flag too', () => {
+test('--help is a CLI flag too', () => {
   refusesToStart(`
 inputs:
   help: { type: string, default: "x" }
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran" }
-`, [], /input "help": collides with the engine flag --help/)
+`, [], /input "help": collides with the CLI flag --help/)
 })
 
 test('an input default of the wrong type is a flow error', () => {
@@ -122,4 +122,22 @@ test('start <flow> --help lists the inputs with their descriptions and starts no
   assert.match(r.stdout, /--spec <number> +Spec issue number \(required\)/)
   assert.match(r.stdout, /--pr, --no-pr +\(default: true\)/)
   assert.ok(!existsSync(join(repo.home, NAMES.runHome)), 'no run home is created')
+})
+
+test('a string flag does not take the next flag as its value', () => {
+  refusesToStart(SPEC_FLOW, ['--spec', '--pr'], /--spec needs a value/)
+})
+
+test('a number input takes only a decimal number', () => {
+  refusesToStart(SPEC_FLOW, ['--spec', '0x10'], /--spec must be a number, got "0x10"/)
+})
+
+test('an input value that would make the run id an unsafe path is refused', () => {
+  refusesToStart(`
+inputs:
+  name: { type: string }
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "touch ran" }
+`, ['--name', '../../x'], /run id "bad-\.\.\/\.\.\/x" may only use letters, digits/)
 })

@@ -19,6 +19,10 @@ export async function startRun(
 ): Promise<StartResult> {
   const started = Date.now()
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
+  // The run id names the run home and the default run branch, so it must be one safe path segment.
+  if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
+    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
+  }
   const runHome = join(homedir(), NAMES.runHome, repoName(repo), runId)
   const earlier = readState(runHome)
   if (earlier) return { ok: false, errors: runExists(earlier, runHome) }
@@ -62,7 +66,7 @@ export async function startRun(
       continue
     }
     const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
-    const env: Record<string, string> = { [`${NAMES.envPrefix}DRY_RUN`]: '0' }
+    const env: Record<string, string> = {}
     let command = !when.ok ? when
       : when.text !== 'true' ? { ok: false as const, error: `when must render true or false, got "${when.text}"` }
       : render(node.shell, scope)
@@ -71,6 +75,8 @@ export async function startRun(
       if (rendered.ok) env[name] = rendered.text
       else if (command.ok) command = rendered
     }
+    // Set last: a node's env can't pretend this is a dry run.
+    env[`${NAMES.envPrefix}DRY_RUN`] = '0'
     let result: ShellResult
     if (command.ok) {
       writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
@@ -85,7 +91,8 @@ export async function startRun(
     }
     const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
-    if (result.exitCode !== 0) {
+    // A timeout is a failure even if the command caught TERM and exited 0.
+    if (result.exitCode !== 0 || result.timedOut) {
       nodeState.status = 'failed'
       nodeState.failure = tail(result.combined)
       const lastLine = nodeState.failure.split('\n').at(-1) ?? ''
