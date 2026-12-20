@@ -14,7 +14,7 @@ export interface AgentRequest {
   timeoutMs?: number
   /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
   onTool?: (summary: string) => void
-  /** Aborted when the run stops: the session's process group gets TERM, then KILL after 5 s. */
+  /** Fires when the run stops: the session's process group gets TERM, then KILL after 5 s. */
   signal?: AbortSignal
 }
 
@@ -89,16 +89,18 @@ export class ClaudeCli implements AgentRunner {
           // the group has already gone
         }
       }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        timedOut = true
+      const terminate = (): void => {
         killGroup('SIGTERM')
         killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_AFTER_MS)
+      }
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+        timedOut = true
+        terminate()
       }, timeoutMs)
       let stopped = false
       const onAbort = (): void => {
         stopped = true
-        killGroup('SIGTERM')
-        killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_AFTER_MS)
+        terminate()
       }
       if (signal?.aborted) onAbort()
       else signal?.addEventListener('abort', onAbort, { once: true })

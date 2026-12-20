@@ -269,7 +269,7 @@ interface RunContext {
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
-  /** Aborted when the run stops, by the user or on a usage limit: every running session is stopped. */
+  /** Fires when the run stops, by the user or on a usage limit: every running session is stopped. */
   sessions: AbortController
   /** The for-eaches that already had items when the run resumed: they pick their items up again, once. */
   resuming: Set<string>
@@ -353,7 +353,7 @@ async function runNode(
     store.writeState(state)
     return 'done'
   }
-  /** Records the node as interrupted; its changes stay uncommitted for resume. */
+  /** Records the node as interrupted: it runs again on resume, without charging its budget. */
   const interrupt = (text = 'interrupted'): 'stopped' => {
     nodeState.status = 'interrupted'
     store.event({ item, node: node.id, n, mark: 'stop', text })

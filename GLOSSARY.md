@@ -24,10 +24,6 @@ _Avoid_: Conversation, agent run, chat
 The fixed instructions the orchestrator appends to every session's system prompt (non-interactive, don't commit, don't push, don't defer work, the worktree path); no flow can change it.
 _Avoid_: System prompt, header
 
-**Usage limit**:
-The developer's Claude subscription refusing a session until a reset time; it stops the run and never counts against a retry budget.
-_Avoid_: Rate limit, quota, overage
-
 **Gate**:
 A deterministic check whose verdict alone decides whether work passes; an agent never decides its own success.
 _Avoid_: Validation, test step
@@ -133,11 +129,11 @@ A run that was interrupted (by the user, a usage limit or a crash) with nothing 
 _Avoid_: Cancelled, aborted, paused
 
 **Usage limit**:
-The cap on the developer's Claude subscription; hitting it stops the run (exit 75) until the limit resets, and never uses up a retry target's budget.
+The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. An overage status alone is not a usage limit.
 _Avoid_: Rate limit, quota, overage
 
 **Interrupted**:
-A node whose process was killed because its run stopped; its changes stay uncommitted in the worktree for resume.
+A node whose process was killed because its run stopped; it runs again on resume without charging its budget. Its changes stay uncommitted in the worktree, except after a usage limit, when the orchestrator commits them.
 _Avoid_: Cancelled, killed, aborted
 
 **Supervisor**:
