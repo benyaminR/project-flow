@@ -44,7 +44,7 @@ export interface ItemState {
   startedAt?: string
   endedAt?: string
   failure?: string
-  /** The lock the item is queued for, while it waits. */
+  /** The lock the item is waiting for, until another item lets go of it. */
   waitingFor?: string
   nodes: Record<string, NodeState>
 }

@@ -155,3 +155,11 @@ _Avoid_: Orphan, zombie, leftover
 **Resume**:
 Continuing an unfinished run from where it left off, reusing everything that already completed.
 _Avoid_: Restart, retry, rerun
+
+**Grid**:
+The picture of a run that `status` prints and a live `start` redraws: one line per top-level node, and under a for-each one row per item with a column per node, the marks of each node's latest run and a `now` column saying what the item is doing or why it isn't moving.
+_Avoid_: Dashboard, board, table
+
+**Plain stream**:
+The `events.log` lines printed one after another as they happen, with no redraw; what `start` prints with `--plain` or when its output is no terminal.
+_Avoid_: Raw output, log tail

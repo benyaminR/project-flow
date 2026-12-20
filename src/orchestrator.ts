@@ -198,10 +198,13 @@ function releaseLock(run: RunContext, name: string): void {
   const lock = run.locks.get(name)!
   const next = lock.behind.shift()
   lock.holder = next?.item
-  const locks = { ...run.state.locks }
-  if (next === undefined) delete locks[name]
-  else locks[name] = next.item
-  run.state.locks = locks
+  // A stopping run keeps who held each lock on record: the grid of the stopped run still shows it.
+  if (!stopping(run)) {
+    const locks = { ...run.state.locks }
+    if (next === undefined) delete locks[name]
+    else locks[name] = next.item
+    run.state.locks = locks
+  }
   next?.admit()
 }
 
@@ -604,9 +607,10 @@ async function runItem(
           store.writeState(state)
         }
         await acquireLock(run, section.lock, id, section.id, n)
-        delete item.waitingFor
         held = { id: section.id, lock: section.lock, n, red: new Set() }
+        // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
         if (stopping(run)) return
+        delete item.waitingFor
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
       }
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
