@@ -2,31 +2,38 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Flow } from './flow.ts'
-import { addRunWorktree, commitIfChanged, defaultBranch, repoName } from './git.ts'
+import { parseDuration, type Flow, type InputValue } from './flow.ts'
+import { addRunWorktree, commitIfChanged, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
-import { runShell, tail } from './shell.ts'
+import { runShell, tail, type ShellResult } from './shell.ts'
 import { RUN_ITEM, RunStore, type RunState } from './store.ts'
+import { render } from './template.ts'
 import { formatDuration } from './views.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
 
 export type StartResult = { ok: true, run: RunResult } | { ok: false, errors: string[] }
 
-export async function startRun(flow: Flow, repo: string, onEvent?: (line: string) => void): Promise<StartResult> {
+export async function startRun(
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, onEvent?: (line: string) => void,
+): Promise<StartResult> {
   const started = Date.now()
-  const runId = flow.name
+  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
   const runHome = join(homedir(), NAMES.runHome, repoName(repo), runId)
   const earlier = readState(runHome)
   if (earlier) return { ok: false, errors: runExists(earlier, runHome) }
 
+  const base = renderOrThrow(flow.base ?? defaultBranch(repo), { inputs, run: { id: runId } })
+  const branch = renderOrThrow(flow.runBranch ?? `${NAMES.product}/${runId}`, { inputs, run: { id: runId, base } })
   const state: RunState = {
     id: runId,
     flow: flow.name,
     status: 'running',
-    base: flow.base ?? defaultBranch(repo),
-    branch: flow.runBranch ?? `${NAMES.product}/${runId}`,
+    inputs,
+    base,
+    branch,
     worktree: join(runHome, 'run'),
+    lastGreen: git(repo, 'rev-parse', `${base}^{commit}`),
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
   }
   addRunWorktree(repo, state.worktree, state.branch, state.base)
@@ -46,18 +53,48 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
     nodeState.runs += 1
     const n = nodeState.runs
     store.writeState(state)
+    const scope = templateScope(state)
+    const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
+    if (when.ok && when.text === 'false') {
+      nodeState.status = 'skipped'
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
+      store.writeState(state)
+      continue
+    }
     const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
-    writeFileSync(join(logFolder, 'command.sh'), node.shell + '\n')
-    store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${node.shell}` })
-    const result = await runShell(node.shell, state.worktree)
-    writeFileSync(join(logFolder, 'output.log'), result.combined)
+    const env: Record<string, string> = { [`${NAMES.envPrefix}DRY_RUN`]: '0' }
+    let command = !when.ok ? when
+      : when.text !== 'true' ? { ok: false as const, error: `when must render true or false, got "${when.text}"` }
+      : render(node.shell, scope)
+    for (const [name, value] of Object.entries(node.env ?? {})) {
+      const rendered = render(value, scope)
+      if (rendered.ok) env[name] = rendered.text
+      else if (command.ok) command = rendered
+    }
+    let result: ShellResult
+    if (command.ok) {
+      writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
+      const timeout = node.timeout ?? flow.defaults.timeout
+      result = await runShell(command.text, state.worktree, env, timeout === undefined ? undefined : parseDuration(timeout)!)
+      if (result.timedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
+      writeFileSync(join(logFolder, 'output.log'), result.combined)
+    } else {
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: node.shell })
+      result = { exitCode: -1, stdout: '', combined: command.error }
+    }
     const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     if (result.exitCode !== 0) {
       nodeState.status = 'failed'
       nodeState.failure = tail(result.combined)
       const lastLine = nodeState.failure.split('\n').at(-1) ?? ''
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text: `exit ${result.exitCode}${committed} · ${lastLine}` })
+      const how = !command.ok ? 'not rendered' : result.timedOut ? 'timed out' : `exit ${result.exitCode}`
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text: `${how}${committed} · ${lastLine}` })
+      if (node.continue_on_error) {
+        store.writeState(state)
+        continue
+      }
       state.status = 'waiting'
       state.reason = 'needs-you'
       store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
@@ -71,6 +108,25 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
   state.status = 'finished'
   store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
   return finish()
+}
+
+/** What templates can see: inputs, the run, and the status and output of every node that has run. */
+function templateScope(state: RunState): Record<string, unknown> {
+  const scope: Record<string, unknown> = {}
+  for (const [id, node] of Object.entries(state.nodes)) {
+    if (node.status === 'pending' || node.status === 'running') continue
+    scope[id] = { status: node.status, output: node.status === 'done' ? node.output ?? '' : '' }
+  }
+  scope.inputs = state.inputs
+  scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree }
+  return scope
+}
+
+/** For templates the flow loader has already checked can always render. */
+function renderOrThrow(text: string, scope: Record<string, unknown>): string {
+  const rendered = render(text, scope)
+  if (!rendered.ok) throw new Error(rendered.error)
+  return rendered.text
 }
 
 function readState(runHome: string): RunState | null {

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 export type RunStatus = 'running' | 'waiting' | 'finished'
 export type RunReason = 'needs-you'
-export type NodeStatus = 'pending' | 'running' | 'done' | 'failed'
+export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export interface NodeState {
   status: NodeStatus
@@ -18,9 +18,11 @@ export interface RunState {
   flow: string
   status: RunStatus
   reason?: RunReason
+  inputs: Record<string, string | number | boolean>
   base: string
   branch: string
   worktree: string
+  lastGreen: string
   nodes: Record<string, NodeState>
 }
 
