@@ -502,6 +502,22 @@ nodes:
 `, /node "check": on_failure names no handler "nope"[\s\S]*node "other": on_failure names no handler "implement"/)
 })
 
+test('catch_up must be true or false, and catch_up_on_failure must name handlers by id', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: resolve, shell: "true" }
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    catch_up: yes please
+    catch_up_on_failure: [resolve, nope]
+    nodes:
+      - { id: implement, shell: "true" }
+`, /node "units": catch_up must be true or false[\s\S]*node "units": catch_up_on_failure names no handler "nope"/)
+})
+
 test('a handler\'s templates are checked', () => {
   refuses(`
 run_branch: pf/bad
