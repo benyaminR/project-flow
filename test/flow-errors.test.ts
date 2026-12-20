@@ -89,7 +89,7 @@ test('a timeout that is not a duration is refused', () => {
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran", timeout: 5 minutes }
-`, /node "a": timeout must be a duration like 45m, got "5 minutes"/)
+`, /node "a": timeout must be a duration like 30s, 45m or 2h, got "5 minutes"/)
 })
 
 test('a node with two payload keys is refused', () => {
@@ -378,7 +378,7 @@ gates:
       - { id: a, run: "true", timeout: 90 }
 nodes:
   - { id: check, gate: quick }
-`, /gate "quick": timeout must be a duration like 30s, 45m or 2h[\s\S]*gate "quick": check "a": timeout must be a duration/)
+`, /gate "quick": timeout must be a duration like 30s, 45m or 2h, got "[^"]*"[\s\S]*gate "quick": check "a": timeout must be a duration like 30s, 45m or 2h, got/)
 })
 
 test('a check whose run or cwd is not a string is refused', () => {

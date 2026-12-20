@@ -322,9 +322,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
         errors.push(`${label}: retry_on is not a valid regex`)
       }
     }
-    if (map.timeout !== undefined && (typeof map.timeout !== 'string' || parseDuration(map.timeout) === null)) {
-      errors.push(`${label}: timeout must be a duration like 30s, 45m or 2h`)
-    }
+    checkDuration(map.timeout, label, errors)
   }
   const checkGate = (name: string, gate: unknown): void => {
     if (!isMap(gate)) { errors.push(`gate "${name}": must be a map`); return }
@@ -552,6 +550,6 @@ export function parseDuration(text: string): number | null {
 function checkDuration(value: unknown, label: string, errors: string[]): void {
   if (value === undefined) return
   if (typeof value !== 'string' || parseDuration(value) === null) {
-    errors.push(`${label}: timeout must be a duration like 45m, got "${value}"`)
+    errors.push(`${label}: timeout must be a duration like 30s, 45m or 2h, got "${value}"`)
   }
 }

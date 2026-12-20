@@ -250,6 +250,6 @@ nodes:
   const r = repo.cli('start', 'bad')
 
   assert.equal(r.code, 2, r.stderr + r.stdout)
-  assert.match(r.stderr, /"defaults": timeout must be a duration like 45m, got "soon"/)
-  assert.match(r.stderr, /node "a": timeout must be a duration like 45m, got "5"/)
+  assert.match(r.stderr, /"defaults": timeout must be a duration like 30s, 45m or 2h, got "soon"/)
+  assert.match(r.stderr, /node "a": timeout must be a duration like 30s, 45m or 2h, got "5"/)
 })
