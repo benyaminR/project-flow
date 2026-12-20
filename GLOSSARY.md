@@ -41,7 +41,7 @@ One execution of a flow, with its own state, logs and lifecycle (started, stoppe
 _Avoid_: Job, execution
 
 **Dry run**:
-A run that walks the flow's logic without invoking Claude or making changes, to test the flow itself.
+A run that walks the flow's logic without invoking Claude or making changes, to test the flow itself. Its `dry_run: run` shells run in the developer's own checkout, on whatever is checked out there, so that local changes to the flow's scripts can be tried before they are committed; they are read-only by contract.
 _Avoid_: Simulation, preview
 
 **Stub**:

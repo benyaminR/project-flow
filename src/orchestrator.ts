@@ -555,7 +555,8 @@ async function dryRunNode(
     const command = render(node.shell, scope)
     if (!command.ok) return failed(command.error)
     if (runsInDryRun(node)) {
-      // Read-only, like discovery: it runs in the repo, as no worktree exists.
+      // Read-only, like discovery: it runs in the developer's own checkout, as no worktree exists,
+      // so a dry run tries the flow's scripts as they are there, committed or not.
       const timeout = node.timeout ?? run.flow.defaults.timeout
       const result = await run.supervisor.run(command.text, {
         cwd: run.repo, item: place.item, node: node.id,
