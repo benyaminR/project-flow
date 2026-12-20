@@ -1,19 +1,24 @@
 // Terminal views: the plain exit summary printed when `start` ends.
 import { NAMES } from './names.ts'
-import { logFolder, RUN_ITEM, type RunState, type RunStatus } from './store.ts'
+import { logFolder, RUN_ITEM, type RunReason, type RunState, type RunStatus } from './store.ts'
 
 /** One exit code per outcome. A run still `running` when `start` exits has crashed. */
-export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4 } as const
+export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, 'usage-limit': 75 } as const
 
-export function exitCode(status: RunStatus): number {
+export function exitCode(status: RunStatus, reason?: RunReason): number {
+  if (status === 'stopped') return reason === 'usage-limit' ? EXIT_CODES['usage-limit'] : EXIT_CODES.crashed
   return status === 'running' ? EXIT_CODES.crashed : EXIT_CODES[status]
 }
 
 export function exitSummary(state: RunState, runHome: string, elapsedMs: number): string[] {
-  const code = exitCode(state.status)
+  const code = exitCode(state.status, state.reason)
   const lines = ['━'.repeat(72)]
   if (state.status === 'finished') {
     lines.push(`finished  ${state.id} in ${formatDuration(elapsedMs)}   exit ${code}`)
+  } else if (state.status === 'stopped') {
+    const resets = state.resetsAt ? `resets ${new Date(state.resetsAt).toLocaleString()}` : 'reset time unknown'
+    lines.push(`stopped · ${state.reason}  ${state.id} · ${resets}   exit ${code}`)
+    lines.push(`  next     after the reset, ${NAMES.cli} resume ${state.id}`)
   } else {
     lines.push(`${state.status} · ${state.reason}  ${state.id} · a top-level node failed   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) {

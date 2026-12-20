@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseDuration, type Flow, type InputValue } from './flow.ts'
+import type { AgentRunner } from './agent.ts'
 import { addRunWorktree, commitIfChanged, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
@@ -16,7 +17,7 @@ export interface RunResult { state: RunState, runHome: string, elapsedMs: number
 export type StartResult = { ok: true, run: RunResult } | { ok: false, errors: string[] }
 
 export async function startRun(
-  flow: Flow, repo: string, inputs: Record<string, InputValue>, onEvent?: (line: string) => void,
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, agents: AgentRunner, onEvent?: (line: string) => void,
 ): Promise<StartResult> {
   const started = Date.now()
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
@@ -100,6 +101,53 @@ export async function startRun(
       }
       nodeState.status = 'done'
       store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `gate ${node.gate} passed` })
+      store.writeState(state)
+      continue
+    }
+    if ('agent' in node) {
+      let prompt = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.prompt, scope)
+      const env: Record<string, string> = {}
+      for (const [name, value] of Object.entries(node.env ?? {})) {
+        const rendered = render(value, scope)
+        if (rendered.ok) env[name] = rendered.text
+        else if (prompt.ok) prompt = rendered
+      }
+      if (!prompt.ok) {
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: 'agent' })
+        const stop = fail(`not rendered · ${prompt.error}`, prompt.error)
+        if (stop) return stop
+        continue
+      }
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: 'agent session' })
+      const timeout = node.timeout ?? flow.defaults.timeout
+      const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
+      const session = await agents.run({ prompt: prompt.text, cwd: state.worktree, env, logFolder, timeoutMs,
+        onTool: (summary) => store.event({ item: RUN_ITEM, node: node.id, n, mark: 'tool', text: summary }),
+      })
+      nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
+      const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
+      const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+      // A usage limit is never an attempt: the node is interrupted, not failed, and the run stops.
+      if (session.result === 'usage-limit') {
+        nodeState.status = 'interrupted'
+        state.status = 'stopped'
+        state.reason = 'usage-limit'
+        if (session.resetsAt) state.resetsAt = session.resetsAt.toISOString()
+        const resets = session.resetsAt ? `resets ${state.resetsAt}` : 'reset time unknown'
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'stop', text: `usage limit · ${resets}${committed}` })
+        store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · usage-limit · ${resets}` })
+        return finish()
+      }
+      if (session.result !== 'success') {
+        const failure = session.result === 'timeout' ? `timed out after ${timeout}`
+          : `session ${session.result}${session.output ? `: ${session.output}` : ''}`
+        const stop = fail(`${failure}${committed}`, failure)
+        if (stop) return stop
+        continue
+      }
+      nodeState.status = 'done'
+      nodeState.output = session.output
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `session success${committed}` })
       store.writeState(state)
       continue
     }

@@ -1,6 +1,7 @@
 // CLI: `project-flow start <flow|path>`.
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { ClaudeCli } from './agent.ts'
 import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
@@ -21,11 +22,14 @@ async function start(target: string, args: string[]): Promise<void> {
   if (args.includes('--help')) return help(loaded.flow)
   const inputs = parseInputs(loaded.flow.inputs, args)
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
-  const started = await startRun(loaded.flow, repo, inputs.values, (line) => console.log(line))
+  const agents = new ClaudeCli()
+  const loggedOut = agents.checkLogin()
+  if (loggedOut) return refuse([`${NAMES.cli}: ${loggedOut}`])
+  const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line))
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
-  process.exitCode = exitCode(state.status)
+  process.exitCode = exitCode(state.status, state.reason)
 }
 
 /** `start <name>` finds the flow in the flows folder; anything that looks like a path is a path. */

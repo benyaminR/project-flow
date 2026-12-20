@@ -1,6 +1,6 @@
 // Flow loader: parses one flow file into a typed flow model, or a list of flow errors.
-import { readFileSync } from 'node:fs'
-import { basename, dirname, extname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, dirname, extname, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { references } from './template.ts'
 
@@ -8,7 +8,10 @@ export interface ShellNode { id: string, shell: string, env?: Record<string, str
 
 export interface GateNode { id: string, gate: string, when?: string, continue_on_error?: boolean, timeout?: string }
 
-export type FlowNode = ShellNode | GateNode
+/** `agent` is the prompt as written: inline, or a `.md` path relative to the flow file. `prompt` is the template to render. */
+export interface AgentNode { id: string, agent: string, prompt: string, env?: Record<string, string>, when?: string, continue_on_error?: boolean, timeout?: string }
+
+export type FlowNode = ShellNode | GateNode | AgentNode
 
 export interface Check { id: string, run: string, cwd?: string, retry_on?: string, timeout?: string }
 
@@ -55,7 +58,7 @@ const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 const CHECK_ID = /^(?!\.\.?$)[\w.-]+$/
 const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'lock']
 /** Node types this build can run; the others are valid schema but refused for now. */
-const SUPPORTED = ['shell', 'gate']
+const SUPPORTED = ['shell', 'gate', 'agent']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
@@ -123,6 +126,14 @@ export function loadFlow(path: string): LoadResult {
     for (const key of Object.keys(node)) if (!NODE_KEYS[type].includes(key)) errors.push(`${label}: unknown key "${key}"`)
     if (!SUPPORTED.includes(type)) errors.push(`${label}: ${type} nodes are not supported yet`)
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
+    if (type === 'agent') {
+      if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
+      else if (/^[^\n]*\.md$/.test(node.agent.trim())) {
+        const file = resolve(dirname(path), node.agent.trim())
+        if (existsSync(file)) node.prompt = readFileSync(file, 'utf8')
+        else errors.push(`${label}: no prompt file ${file}`)
+      } else node.prompt = node.agent
+    }
     if (type === 'gate') {
       if (typeof node.gate !== 'string') errors.push(`${label}: gate must be a gate name`)
       else if (!isMap(doc.gates) || !Object.hasOwn(doc.gates, node.gate)) errors.push(`${label}: no gate named "${node.gate}"`)
@@ -279,6 +290,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     const label = `node "${node.id}"`
     check(node.when, label, RUN_FIELDS, earlier)
     check(node.shell, label, RUN_FIELDS, earlier)
+    check(node.prompt, label, RUN_FIELDS, earlier)
     for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier)
     earlier.add(node.id as string)
   }
