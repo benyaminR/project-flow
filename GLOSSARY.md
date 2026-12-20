@@ -9,7 +9,7 @@ A YAML definition of a harness: the nodes to run and the deterministic rules for
 _Avoid_: Workflow, pipeline, profile
 
 **Node**:
-One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, merge, approval).
+One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, merge).
 _Avoid_: Step, stage, task
 
 **Agent node**:
@@ -69,7 +69,7 @@ An item that has given up: it failed with no retries left, or something it depen
 _Avoid_: Failed, blocked, dead
 
 **Waiting**:
-A run or item that can't go further until a human acts: answering an approval, or fixing quarantined work.
+A run that can't go further until a human acts, such as fixing quarantined work.
 _Avoid_: Paused, blocked, stopped
 
 **Stopped**:
