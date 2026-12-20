@@ -36,6 +36,10 @@ _Avoid_: Validation, test step
 One command of a gate, with its own id and log file; checks run in order or together in groups, and the first failing check fails the gate.
 _Avoid_: Gate step, job
 
+**Path filter**:
+A gate with `changed_only: true` skipping each check or group whose `paths` globs match none of the files its item changed since the item started; an item that changed nothing runs every check.
+_Avoid_: Change detection, affected checks
+
 **Run**:
 One execution of a flow, with its own state, logs and lifecycle (started, stopped, resumed, finished).
 _Avoid_: Job, execution

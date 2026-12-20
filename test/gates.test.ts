@@ -280,7 +280,7 @@ nodes:
 })
 
 /** A flow whose one item changes the given files, then runs a changed_only gate recording each check it runs. */
-const pathFilterFlow = (ran: string, touch: string, gate: string): string => `
+const pathFilterFlow = (touch: string, gate: string): string => `
 run_branch: pf/g
 gates:
   ci:
@@ -303,7 +303,7 @@ const ranChecks = (ran: string): string[] =>
 test('a changed_only gate skips checks whose paths match none of the files the item changed', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow(ran, 'mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     changed_only: true
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
@@ -320,7 +320,7 @@ test('a changed_only gate skips checks whose paths match none of the files the i
 test('a skipped group skips everything inside it, and skipped checks show as skipped in the logs', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow(ran, 'mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     changed_only: true
     checks:
       - id: backend
@@ -340,7 +340,7 @@ test('a skipped group skips everything inside it, and skipped checks show as ski
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.deepEqual(ranChecks(ran), ['lint'])
   const events = repo.runFile('g', 'events.log')
-  assert.match(events, / {2}a +check#1 +skip +check backend skipped · no changed file matches src\/\*\*/)
+  assert.match(events, / {2}a +check#1 +skip +group backend skipped · no changed file matches src\/\*\*/)
   assert.match(events, / {2}a +check#1 +skip +check e2e skipped · no changed file matches e2e\/\*\*/)
   for (const id of ['build', 'tests', 'e2e']) {
     assert.match(repo.runFile('g', `logs/a/check-1/${id}.log`), /skipped/, id)
@@ -376,10 +376,42 @@ nodes:
   assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
 })
 
+test('paths match dotfiles, globs starting with ./, and the old path of a moved file', () => {
+  const repo = new TestRepo()
+  const ran = join(repo.home, 'ran.txt')
+  repo.write('src/api.txt', 'x\n')
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'api')
+  repo.writeFlow('g', `
+run_branch: pf/g
+gates:
+  ci:
+    changed_only: true
+    checks:
+      - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
+      - { id: mobile, paths: ["./app/**"], run: "echo mobile >> ${ran}" }
+      - { id: docs, paths: ["docs/**"], run: "echo docs >> ${ran}" }
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: move, shell: "mkdir -p lib && git mv src/api.txt lib/api.txt" }
+      - { id: dotfile, shell: "mkdir -p app && echo x > app/.eslintrc" }
+      - { id: check, gate: ci }
+`)
+
+  const r = repo.cli('start', 'g')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
+})
+
 test('an item that changed no files runs every check', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow(ran, 'true', `
+  repo.writeFlow('g', pathFilterFlow('true', `
     changed_only: true
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
@@ -399,7 +431,7 @@ test('an item that changed no files runs every check', () => {
 test('a gate without changed_only ignores paths', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow(ran, 'mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
       - { id: mobile, paths: ["app/**"], run: "echo mobile >> ${ran}" }
