@@ -24,9 +24,9 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string): Promi
     const checkCwd = check.cwd === undefined ? cwd : resolve(cwd, check.cwd)
     const run = async (): Promise<{ exitCode: number, combined: string }> => {
       if (!existsSync(checkCwd)) return { exitCode: 1, combined: `cwd ${check.cwd} does not exist\n` }
-      if (timeoutMs === undefined) return runShell(check.run, checkCwd, abort.signal)
+      if (timeoutMs === undefined) return runShell(check.run, checkCwd, { signal: abort.signal })
       const timer = AbortSignal.timeout(timeoutMs)
-      const result = await runShell(check.run, checkCwd, AbortSignal.any([abort.signal, timer]))
+      const result = await runShell(check.run, checkCwd, { signal: AbortSignal.any([abort.signal, timer]) })
       if (!timer.aborted) return result
       return { exitCode: result.exitCode || 1, combined: `${result.combined}timed out after ${timeout}\n` }
     }

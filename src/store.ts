@@ -1,10 +1,11 @@
 // Run store: owns the run home `<run home>/<repo>/<run-id>/` and its state.json.
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { InputValue } from './flow.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'finished'
 export type RunReason = 'needs-you'
-export type NodeStatus = 'pending' | 'running' | 'done' | 'failed'
+export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export interface NodeState {
   status: NodeStatus
@@ -18,9 +19,11 @@ export interface RunState {
   flow: string
   status: RunStatus
   reason?: RunReason
+  inputs: Record<string, InputValue>
   base: string
   branch: string
   worktree: string
+  lastGreen: string
   nodes: Record<string, NodeState>
 }
 

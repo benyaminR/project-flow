@@ -1,7 +1,7 @@
 // CLI: `project-flow start <flow|path>`.
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { loadFlow } from './flow.ts'
+import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { startRun } from './orchestrator.ts'
@@ -12,13 +12,16 @@ function refuse(lines: string[]): void {
   process.exitCode = EXIT_CODES.refused
 }
 
-async function start(target: string): Promise<void> {
+async function start(target: string, args: string[]): Promise<void> {
   const repo = repoRoot(process.cwd())
   const path = flowPath(repo, target)
   if (!existsSync(path)) return refuse([`${NAMES.cli}: no flow "${target}" (looked for ${path})`])
   const loaded = loadFlow(path)
   if (!loaded.ok) return refuse([`${NAMES.cli}: ${path} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)])
-  const started = await startRun(loaded.flow, repo, (line) => console.log(line))
+  if (args.includes('--help')) return help(loaded.flow)
+  const inputs = parseInputs(loaded.flow.inputs, args)
+  if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
+  const started = await startRun(loaded.flow, repo, inputs.values, (line) => console.log(line))
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
@@ -31,13 +34,65 @@ function flowPath(repo: string, target: string): string {
   return join(repo, NAMES.flowsDir, `${target}.yaml`)
 }
 
-const [command, target] = process.argv.slice(2)
+/** `start <flow> --help`: the flow's inputs as flags, with their descriptions. */
+function help(flow: Flow): void {
+  console.log(`usage: ${NAMES.cli} start ${flow.name}${flow.inputs.length ? ' [inputs]' : ''}`)
+  if (!flow.inputs.length) return
+  console.log('')
+  console.log('inputs:')
+  const flags = flow.inputs.map((i) => i.type === 'boolean' ? `--${i.name}, --no-${i.name}` : `--${i.name} <${i.type}>`)
+  const width = Math.max(...flags.map((f) => f.length))
+  for (const [n, input] of flow.inputs.entries()) {
+    const notes = [input.description, input.default === undefined ? '(required)' : `(default: ${input.default})`]
+    console.log(`  ${flags[n].padEnd(width)}  ${notes.filter(Boolean).join(' ')}`)
+  }
+}
+
+type ParsedInputs = { ok: true, values: Record<string, InputValue> } | { ok: false, errors: string[] }
+
+/** The flow's inputs as flags: `--name value` (or `--name=value`), and `--x` / `--no-x` for booleans. */
+function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
+  const errors: string[] = []
+  const values: Record<string, InputValue> = {}
+  const byName = new Map(inputs.map((i) => [i.name, i]))
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    const flag = /^--([^=]+)(?:=(.*))?$/.exec(arg)
+    if (!flag) { errors.push(`unexpected argument "${arg}"`); continue }
+    const [, name, inline] = flag
+    const negated = name.startsWith('no-') ? byName.get(name.slice(3)) : undefined
+    if (negated?.type === 'boolean' && inline === undefined) { values[negated.name] = false; continue }
+    const input = byName.get(name)
+    if (!input) { errors.push(`unknown flag "--${name}"`); continue }
+    if (input.type === 'boolean' && inline === undefined) { values[name] = true; continue }
+    // The next argument is the value, unless it is another flag.
+    const raw = inline ?? (args[i + 1]?.startsWith('--') ? undefined : args[++i])
+    if (raw === undefined) { errors.push(`--${name} needs a value`); continue }
+    const value = convert(input, raw)
+    if (value === undefined) errors.push(`--${name} must be a ${input.type}, got "${raw}"`)
+    else values[name] = value
+  }
+  for (const input of inputs) {
+    if (values[input.name] !== undefined) continue
+    if (input.default === undefined) errors.push(`missing required input --${input.name}`)
+    else values[input.name] = input.default
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, values }
+}
+
+function convert(input: Input, raw: string): InputValue | undefined {
+  if (input.type === 'string') return raw
+  if (input.type === 'number') return /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : undefined
+  return raw === 'true' ? true : raw === 'false' ? false : undefined
+}
+
+const [command, target, ...rest] = process.argv.slice(2)
 
 if (command === 'start' && target) {
   try {
-    await start(target)
+    await start(target, rest)
   } catch (err) {
     console.error(`${NAMES.cli}: crashed: ${(err as Error).message}`)
     process.exitCode = EXIT_CODES.crashed
   }
-} else refuse([`usage: ${NAMES.cli} start <flow|path>`])
+} else refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …]`])

@@ -112,12 +112,82 @@ test('a flow that does not exist is refused', () => {
   assert.ok(r.stderr.includes(`${NAMES.flowsDir}/nope.yaml`))
 })
 
-test('a template in run_branch is refused until templates are built', () => {
+test("a template that refers to a node that can't have run yet is refused", () => {
   refuses(`
-run_branch: "pf/{{run.id}}"
+run_branch: pf/bad
 nodes:
-  - { id: a, shell: "touch ran" }
-`, /"run_branch": templates are not supported yet/)
+  - { id: a, shell: "echo {{b.output}}" }
+  - { id: b, shell: "echo hi" }
+`, /node "a": \{\{b\.output\}\} refers to "b", which can't have run yet/)
+})
+
+test('a template that refers to the node itself is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo {{a.status}}" }
+`, /node "a": \{\{a\.status\}\} refers to "a", which can't have run yet/)
+})
+
+test('a template that refers to an unknown name is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo {{nope.output}}" }
+`, /node "a": \{\{nope\.output\}\} refers to nothing named "nope"/)
+})
+
+test('a template that refers to an undeclared input is refused', () => {
+  refuses(`
+run_branch: "pf/{{inputs.spec}}"
+nodes:
+  - { id: a, shell: "true" }
+`, /"run_branch": \{\{inputs\.spec\}\}: no input "spec"/)
+})
+
+test('a template that refers to a run field that does not exist is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo {{run.colour}}" }
+`, /node "a": \{\{run\.colour\}\}: run has no "colour"/)
+})
+
+test("a template into a node needs that node's output or status", () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo hi" }
+  - { id: b, shell: "echo {{a.stdout}}" }
+`, /node "b": \{\{a\.stdout\}\}: a node has only "output" and "status"/)
+})
+
+test("run_branch can't refer to the run branch itself", () => {
+  refuses(`
+run_branch: "pf/{{run.branch}}"
+nodes:
+  - { id: a, shell: "true" }
+`, /"run_branch": \{\{run\.branch\}\}: run has no "branch" yet/)
+})
+
+test('a node can not take a name templates already use', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: inputs, shell: "true" }
+  - { id: run, shell: "true" }
+`, /node "inputs": id "inputs" is reserved[\s\S]*node "run": id "run" is reserved/)
+})
+
+test('a template must name a field of inputs or run, and only an output has fields of its own', () => {
+  refuses(`
+inputs:
+  spec: { type: string, default: "x" }
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo hi" }
+  - { id: b, shell: "echo {{inputs}} {{run}} {{inputs.spec.x}} {{a.status.x}} {{a.output.x}}" }
+`, /\{\{inputs\}\}: name an input[\s\S]*\{\{run\}\}: name a field of run[\s\S]*\{\{inputs\.spec\.x\}\}: an input has no fields[\s\S]*\{\{a\.status\.x\}\}: a node's status has no fields/)
 })
 
 test('a gate node naming an undefined gate is refused', () => {
