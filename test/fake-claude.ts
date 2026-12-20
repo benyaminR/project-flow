@@ -2,7 +2,7 @@
 // It reads its script from `$FAKE_CLAUDE_DIR/script.json` and appends every session it is asked
 // to run (argv, cwd, prompt, the env it cares about) to `$FAKE_CLAUDE_DIR/calls.jsonl`.
 // The nth session plays `sessions[n]`; past the end of the list it plays the last one.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -21,6 +21,8 @@ export interface FakeSession {
   usageLimit?: { resetsAt: number }
   /** Report the overage as rejected while the usage limit itself still allows the session. */
   overageRejected?: boolean
+  /** A shell command to run in the session's cwd, with the prompt in `$FAKE_CLAUDE_PROMPT`: its stdout is the result text, and a non-zero exit a failure result. */
+  run?: string
   /** Hang until killed, with a child process in the same group (its pid goes to `hang-<n>.pid`). */
   hang?: boolean
 }
@@ -80,13 +82,19 @@ if (session.hang) {
   emit({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached', num_turns: session.turns ?? 1, duration_ms: 10 })
   process.exit(1)
 } else {
-  const ok = session.result !== 'failure'
-  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: session.text ?? 'done' }] } })
+  let ok = session.result !== 'failure'
+  let text = session.text ?? 'done'
+  if (session.run !== undefined) {
+    const r = spawnSync('sh', ['-c', session.run], { encoding: 'utf8', env: { ...process.env, FAKE_CLAUDE_PROMPT: prompt }, stdio: ['ignore', 'pipe', 'inherit'] })
+    ok = r.status === 0
+    text = session.text ?? r.stdout.trim()
+  }
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
   emit({
     type: 'result',
     subtype: ok ? 'success' : 'error_during_execution',
     is_error: !ok,
-    result: session.text ?? 'done',
+    result: text,
     num_turns: session.turns ?? 1,
     duration_ms: 10,
     total_cost_usd: 0.42,
