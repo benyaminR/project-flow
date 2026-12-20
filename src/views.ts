@@ -113,3 +113,25 @@ export function formatEventForTty(e: LoggedEvent): string {
 function localTime(at: Date): string {
   return `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
 }
+
+/** What a dry run did with a node: stubbed it, ran it for real (`dry_run: run`), skipped it, or failed it. */
+export type TraceTag = 'STUBBED' | 'RUN' | 'SKIPPED' | 'FAILED' | ''
+
+/** One dry-run trace line: `TAG  item  node  text`, in fixed columns. */
+export function traceLine(tag: TraceTag, item: string, node: string, text: string): string {
+  return `${tag.padEnd(7)}  ${item.padEnd(11)}  ${node.padEnd(14)}  ${text}`
+}
+
+/** A dry run completes only if the flow's logic reached its end. */
+export function dryRunExitCode(state: Pick<RunState, 'status' | 'reason'>): number {
+  if (state.status === 'stopped' && state.reason === 'user') return EXIT_CODES.stopped
+  return state.status === 'finished' ? EXIT_CODES.finished : EXIT_CODES.crashed
+}
+
+export function dryRunSummary(state: RunState): string[] {
+  const code = dryRunExitCode(state)
+  const how = state.status === 'finished' ? '✓ dry run ok · flow logic completes'
+    : state.status === 'stopped' ? `■ dry run stopped · ${state.reason}`
+    : '✗ dry run failed · flow logic does not complete'
+  return ['━'.repeat(72), `${how}   exit ${code}`]
+}

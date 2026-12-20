@@ -76,11 +76,12 @@ function writeRunProcesses(runHome: string, processes: RunProcesses): void {
 }
 
 export class Supervisor {
-  private readonly runHome: string
+  /** Undefined in a dry run: nothing is recorded. */
+  private readonly runHome: string | undefined
   private readonly live = new Set<Live>()
   stopping = false
 
-  constructor(runHome: string) {
+  constructor(runHome?: string) {
     this.runHome = runHome
     this.record()
   }
@@ -135,6 +136,7 @@ export class Supervisor {
   }
 
   private record(): void {
+    if (this.runHome === undefined) return
     writeRunProcesses(this.runHome, {
       pid: process.pid,
       children: [...this.live].map(({ pid, item, node }) => ({ pid, item, node })),

@@ -3,16 +3,16 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { flatten, parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
+import { flatten, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
 import type { AgentRunner } from './agent.ts'
 import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
-import { tail } from './shell.ts'
-import { RUN_ITEM, RunStore, type ItemState, type NodeState, type RunState } from './store.ts'
+import { runShell, tail } from './shell.ts'
+import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
 import { isAlive, killStrays, readRunProcesses, Supervisor, type ChildResult } from './supervisor.ts'
 import { references, render } from './template.ts'
-import { formatDuration } from './views.ts'
+import { formatDuration, traceLine, type TraceTag } from './views.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
 
@@ -24,7 +24,8 @@ export function runsRoot(repo: string): string {
 }
 
 export async function startRun(
-  flow: Flow, repo: string, inputs: Record<string, InputValue>, agents: AgentRunner, onEvent?: (line: string) => void,
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, agents: AgentRunner, onEvent: (line: string) => void = () => {},
+  { dryRun = false }: { dryRun?: boolean } = {},
 ): Promise<StartResult> {
   const started = Date.now()
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
@@ -33,7 +34,8 @@ export async function startRun(
     return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
   }
   const runHome = join(runsRoot(repo), runId)
-  const earlier = readState(runHome)
+  // A dry run writes nothing, so it can't clash with a run, live or not.
+  const earlier = dryRun ? null : readState(runHome)
   if (earlier) {
     const pid = liveOrchestrator(runHome, earlier)
     if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${runId}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${runId}`] }
@@ -55,8 +57,10 @@ export async function startRun(
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
     startedAt: new Date(started).toISOString(),
   }
-  const store = new RunStore(runHome, onEvent)
-  const supervisor = new Supervisor(runHome)
+  const store: Store = dryRun
+    ? new DryRunStore((e) => onEvent(traceLine(e.mark === 'skip' ? 'SKIPPED' : 'FAILED', e.item, e.node ?? '', e.text)))
+    : new RunStore(runHome, onEvent)
+  const supervisor = new Supervisor(dryRun ? undefined : runHome)
   // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
   // Listening before the worktree exists means an early stop is still a stop, not a crash.
   // Gate checks run outside the supervisor; aborting `halt` kills them the same way.
@@ -67,7 +71,8 @@ export async function startRun(
   }
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
-  addRunWorktree(repo, state.worktree, state.branch, state.base)
+  if (dryRun) onEvent(`DRY RUN · nothing written under ${runHome}, no worktrees, no branches, no Claude`)
+  else addRunWorktree(repo, state.worktree, state.branch, state.base)
   store.snapshotFlow(flow.source)
   store.writeState(state)
   store.event({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
@@ -80,7 +85,7 @@ export async function startRun(
     return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
   }
   const stop = (): StartResult => {
-    const undone = undoHalfwayMerge(state.worktree) ? ' · merge undone' : ''
+    const undone = !dryRun && undoHalfwayMerge(state.worktree) ? ' · merge undone' : ''
     state.status = 'stopped'
     state.reason = 'user'
     store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · user${undone}` })
@@ -99,7 +104,7 @@ export async function startRun(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map() }
+  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(), dryRun, trace: onEvent }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
   try {
@@ -128,6 +133,8 @@ export async function startRun(
       }
       const sources = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && references(b.for_each)[0][0] === node.id)
       const outcome = await runNode(run, node, topLevel, () => {
+        // A stubbed node's placeholder output is no item list: its for-each gets a placeholder item.
+        if (dryRun && !runsInDryRun(node)) return undefined
         for (const block of sources) {
           const list = itemList(block, templateScope(state))
           if (!list.ok) return `for-each "${block.id}": ${list.error}`
@@ -170,8 +177,11 @@ export async function startRun(
 }
 
 interface RunContext {
-  flow: Flow, repo: string, runHome: string, state: RunState, store: RunStore
+  flow: Flow, repo: string, runHome: string, state: RunState, store: Store
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
+  /** A dry run stubs every node but `dry_run: run` shells, and prints a trace through `trace`. */
+  dryRun: boolean
+  trace: (line: string) => void
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
   /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
@@ -233,7 +243,6 @@ async function runNode(
     store.writeState(state)
     return 'skipped'
   }
-  const logFolder = store.makeLogFolder(item, node.id, n)
   const fail = (text: string, failure: string): 'failed' => {
     nodeState.status = 'failed'
     nodeState.failure = failure
@@ -256,10 +265,12 @@ async function runNode(
     store.writeState(state)
     return 'stopped'
   }
-  const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
   const whenError = !when.ok ? when.error
     : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
     : undefined
+  if (run.dryRun) return dryRunNode(run, node, place, scope, whenError, pass, fail)
+  const logFolder = store.makeLogFolder(item, node.id, n)
+  const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
   if ('gate' in node) {
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
@@ -367,6 +378,99 @@ async function runNode(
   return pass(`exit 0${committed}`)
 }
 
+/** A placeholder for a stubbed node's output in a dry run. */
+const placeholder = (id: string): string => `<dry run: ${id} output>`
+
+/**
+ * Runs one node of a dry run: prints what it would do and passes it with placeholder output.
+ * A template that doesn't render still fails it, so a broken flow is caught.
+ */
+async function dryRunNode(
+  run: RunContext, node: FlowNode, place: Place, scope: Record<string, unknown>, whenError: string | undefined,
+  pass: (text: string) => 'done' | 'failed', fail: (text: string, failure: string) => 'failed',
+): Promise<'done' | 'failed' | 'stopped'> {
+  const nodeState = place.nodes[node.id]
+  const trace = (tag: TraceTag, text: string): void => run.trace(traceLine(tag, place.item, node.id, text))
+  const failed = (error: string): 'failed' => fail(`not rendered · ${error}`, error)
+  if (whenError !== undefined) return failed(whenError)
+  const env: Record<string, string> = {}
+  let error: string | undefined
+  for (const [name, value] of Object.entries(('env' in node ? node.env : undefined) ?? {})) {
+    const rendered = render(value, scope)
+    if (rendered.ok) env[name] = rendered.text
+    else error ??= rendered.error
+  }
+  if (error !== undefined) return failed(error)
+  if ('shell' in node) {
+    const command = render(node.shell, scope)
+    if (!command.ok) return failed(command.error)
+    if (runsInDryRun(node)) {
+      // Read-only, like discovery: it runs in the repo, as no worktree exists.
+      const timeout = node.timeout ?? run.flow.defaults.timeout
+      const result = await runShell(command.text, run.repo, {
+        env: { ...env, [`${NAMES.envPrefix}DRY_RUN`]: '1' },
+        timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
+        signal: run.halt,
+      })
+      if (run.halt.aborted) {
+        nodeState.status = 'interrupted'
+        return 'stopped'
+      }
+      trace('RUN', `$ ${command.text}   (dry_run: run) · exit ${result.exitCode}${result.timedOut ? ' · timed out' : ''}`)
+      if (result.exitCode !== 0 || result.timedOut) {
+        const failure = tail(result.combined)
+        return fail(`exit ${result.exitCode} · ${failure.split('\n').at(-1) ?? ''}`, failure)
+      }
+      nodeState.output = result.stdout.trim()
+      return pass('exit 0')
+    }
+    trace('STUBBED', `$ ${command.text}`)
+    nodeState.output = placeholder(node.id)
+    return pass('stubbed')
+  }
+  if ('agent' in node) {
+    const prompt = render(node.prompt, scope)
+    if (!prompt.ok) return failed(prompt.error)
+    trace('STUBBED', ['agent prompt:', ...prompt.text.trimEnd().split('\n').map((line) => `    ${line}`)].join('\n'))
+    nodeState.output = placeholder(node.id)
+    return pass('stubbed')
+  }
+  if ('gate' in node) {
+    trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)
+    return pass('stubbed')
+  }
+  trace('STUBBED', `merge ${place.branch} into ${run.state.branch} · pass`)
+  nodeState.preSha = run.state.lastGreen
+  nodeState.mergedSha = run.state.lastGreen
+  return pass('stubbed')
+}
+
+/** Whether a dry run runs this node for real: a `dry_run: run` shell. */
+function runsInDryRun(node: TopNode): boolean {
+  return 'shell' in node && node.dry_run === 'run'
+}
+
+/** A gate's check tree on one line: in order with `→`, together with `|`. */
+function describeChecks(checks: CheckOrGroup[], together = false): string {
+  const parts = checks.map((check) => 'run' in check ? check.id
+    : 'parallel' in check ? `(${describeChecks(check.parallel, true)})`
+    : `(${describeChecks(check.checks)})`)
+  return parts.join(together ? ' | ' : ' → ')
+}
+
+/** The one item a dry run's for-each over a stubbed node iterates over. */
+const PLACEHOLDER_ITEM = 'placeholder'
+
+/** The placeholder item's fields: any `{{item.*}}` the list would have given renders a placeholder. */
+function anyField(fields: Record<string, unknown>): Record<string, unknown> {
+  return new Proxy(fields, {
+    getOwnPropertyDescriptor: (target, key) => Object.getOwnPropertyDescriptor(target, key)
+      ?? (typeof key === 'string' ? { value: `<dry run: item.${key}>`, configurable: true, enumerable: false, writable: false } : undefined),
+    get: (target, key) => Object.hasOwn(target, key) ? target[key as string]
+      : typeof key === 'string' ? `<dry run: item.${key}>` : undefined,
+  })
+}
+
 interface Item { id: string, dependsOn: string[], fields: Record<string, unknown> }
 
 /** The for-each's list: a JSON array of maps, each with a unique `id` and an optional `depends_on` list of ids. */
@@ -430,8 +534,14 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   }
   if (!when.ok) return fail(`not rendered · ${when.error}`)
   if (when.text !== 'true') return fail(`when must render true or false, got "${when.text}"`)
-  const list = itemList(block, templateScope(state))
+  // In a dry run, a for-each over a stubbed node iterates over one placeholder item.
+  const source = run.flow.nodes.find((node) => node.id === references(block.for_each)[0][0])
+  const stubbed = run.dryRun && (source === undefined || !runsInDryRun(source))
+  const list = stubbed
+    ? { ok: true as const, items: [{ id: PLACEHOLDER_ITEM, dependsOn: [], fields: { id: PLACEHOLDER_ITEM } }] }
+    : itemList(block, templateScope(state))
   if (!list.ok) return fail(list.error)
+  if (run.dryRun) run.trace(traceLine('', RUN_ITEM, block.id, `for_each over ${list.items.length} item${list.items.length === 1 ? '' : 's'}: ${list.items.map((i) => i.id).join(' ')}`))
 
   const items: Record<string, ItemState> = {}
   blockState.items = items
@@ -459,7 +569,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const item = items[id]
     item.status = 'quarantined'
     item.reason = reason
-    const kept = item.startSha === undefined ? '' : ' · worktree kept'
+    const kept = item.startSha === undefined || run.dryRun ? '' : ' · worktree kept'
     store.event({ item: id, mark: 'fail', text: `quarantined: ${reason}${kept}` })
     for (const [other, dependent] of Object.entries(items)) {
       if (dependent.status === 'pending' && dependent.dependsOn.includes(id)) quarantine(other, `blocked by ${id}`)
@@ -487,7 +597,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     for (const [id, item] of Object.entries(items)) {
       if (running.size >= concurrency || stopping(run)) break
       if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
-      running.set(id, runItem(run, block, id, item, quarantine).finally(() => running.delete(id)))
+      running.set(id, runItem(run, block, id, item, quarantine, stubbed).finally(() => running.delete(id)))
     }
     if (!running.size) break
     await Promise.race(running.values())
@@ -516,11 +626,12 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
+  placeholder = false,
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
   try {
-    addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
+    if (!run.dryRun) addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
   } catch (err) {
     item.failure = (err as Error).message
     quarantine(id, 'item worktree not created')
@@ -537,11 +648,10 @@ async function runItem(
     nodes: item.nodes,
     startSha: item.startSha,
     branch: item.branch,
-    scope: () => ({
-      ...templateScope(state),
-      ...nodeScope(item.nodes),
-      item: { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha },
-    }),
+    scope: () => {
+      const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
+      return { ...templateScope(state), ...nodeScope(item.nodes), item: placeholder ? anyField(fields) : fields }
+    },
   }
   // The body as it runs, each node with the locked section it belongs to, if any.
   const body = block.nodes.flatMap((node) => 'lock' in node && 'nodes' in node
@@ -558,7 +668,7 @@ async function runItem(
     try {
       const green = red.size === 0
       let text = `lock ${lock} released`
-      if (green) {
+      if (green && !run.dryRun) {
         state.lastGreen = git(state.worktree, 'rev-parse', 'HEAD')
         text += ` · last green ${state.lastGreen.slice(0, 7)}`
       }
@@ -614,7 +724,7 @@ async function runItem(
   item.status = 'done'
   let removed = 'worktree and branch removed'
   try {
-    removeItemWorktree(repo, item.worktree, item.branch)
+    if (!run.dryRun) removeItemWorktree(repo, item.worktree, item.branch)
   } catch (err) {
     removed = `worktree and branch not removed · ${(err as Error).message}`
   }

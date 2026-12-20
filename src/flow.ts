@@ -20,7 +20,8 @@ export interface NodeCommon {
   lock?: string
 }
 
-export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string> }
+/** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
+export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string>, dry_run?: 'run' }
 
 export interface GateNode extends NodeCommon { gate: string }
 
