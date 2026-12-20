@@ -847,10 +847,25 @@ async function runItem(
         const failure = item.nodes[node.id].failure ?? ''
         // A merge's handlers already ran, as its rescue.
         if (!('merge' in node) && await runHandlers(run, node, at, failure) === 'stopped') return
-        const target = sendBack(node, nodes, item.nodes, failure)
+        let target = sendBack(node, nodes, item.nodes, failure)
+        let lastFailure = failure
+        // Catching up before a retry; a catch-up that fails uses up the retry target's run it was for.
+        while (target !== undefined && block.catch_up && !run.dryRun) {
+          leave()
+          const caught = await catchUp(run, block, place)
+          if (caught === 'stopped') return
+          if (caught === 'done') break
+          const targetState = item.nodes[nodes[target].id]
+          targetState.runs += 1
+          targetState.status = 'failed'
+          targetState.failure = caught.failure
+          lastFailure = caught.failure
+          store.writeState(state)
+          target = sendBack(node, nodes, item.nodes, lastFailure)
+        }
         if (target !== undefined) { i = target - 1; continue }
         leave()
-        item.failure = failure
+        item.failure = lastFailure
         quarantine(id, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
         store.writeState(state)
         return
@@ -875,6 +890,36 @@ async function runItem(
 const BUDGET_USED_UP = 'budget used up'
 
 /**
+ * Merges the last green commit into an item branch, in its worktree, before its retry target runs
+ * again. A conflict runs the for-each's catch_up_on_failure handlers there; if they clear it, the
+ * merge is committed, otherwise it is aborted and the catch-up fails.
+ */
+async function catchUp(run: RunContext, block: ForEachBlock, place: Place): Promise<'done' | 'stopped' | { failure: string }> {
+  const { state, store } = run
+  const { item, worktree } = place
+  const green = state.lastGreen
+  const message = `catch up: ${state.id}/${item}`
+  const preSha = git(worktree, 'rev-parse', 'HEAD')
+  const merged = mergeBranch(worktree, green, message)
+  if (merged.ok) {
+    store.event({ item, mark: 'ok', text: `caught up with last green ${green.slice(0, 7)}` })
+    return 'done'
+  }
+  const conflict = `catch-up conflict in ${merged.conflicts.join(', ')}`
+  if (await runHandlers(run, block, place, conflict, block.catch_up_on_failure ?? []) === 'stopped') {
+    undoHalfwayMerge(worktree)
+    return 'stopped'
+  }
+  const concluded = concludeMerge(worktree, merged.conflicts, message, preSha)
+  if (!concluded.ok) {
+    store.event({ item, mark: 'fail', text: `${conflict} · ${concluded.reason} · catch-up aborted` })
+    return { failure: `${conflict}\n${concluded.reason}` }
+  }
+  store.event({ item, mark: 'ok', text: `conflict resolved · caught up with last green ${green.slice(0, 7)}` })
+  return 'done'
+}
+
+/**
  * Sends a failed node's work back to its retry target while the target's max_runs budget lasts,
  * and gives the target the failure as its last_failure. Returns the target's index in the body,
  * or undefined when the node has no retry_from or the budget is used up.
@@ -892,8 +937,8 @@ function sendBack(node: TopNode, body: TopNode[], nodes: Record<string, NodeStat
  * Runs a failed node's on_failure handlers in its place (same item, same worktree), with the
  * failure as their last_failure. Whether a handler passes or fails, the node's failure still counts.
  */
-async function runHandlers(run: RunContext, node: TopNode, place: Place, failure: string): Promise<'done' | 'stopped'> {
-  for (const id of node.on_failure ?? []) {
+async function runHandlers(run: RunContext, node: TopNode, place: Place, failure: string, ids = node.on_failure ?? []): Promise<'done' | 'stopped'> {
+  for (const id of ids) {
     const handler = run.flow.handlers.find((h) => h.id === id)!
     place.nodes[id] ??= { status: 'pending', runs: 0 }
     const outcome = await runNode(run, handler, { ...place, scope: () => ({ ...place.scope(), last_failure: failure }) })

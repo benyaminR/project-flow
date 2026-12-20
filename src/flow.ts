@@ -41,6 +41,10 @@ export interface ForEachBlock extends NodeCommon {
   for_each: string
   concurrency?: number
   item_branch?: string
+  /** Merge the last green commit into the item branch before its retry target runs again. */
+  catch_up?: boolean
+  /** Handlers to run, in the item's worktree, when a catch-up merge conflicts. */
+  catch_up_on_failure?: string[]
   nodes: (FlowNode | LockBlock)[]
 }
 
@@ -265,7 +269,13 @@ export function loadFlow(path: string): LoadResult {
       errors.push(`${label}: concurrency must be a whole number above 0`)
     }
     if (block.item_branch !== undefined && typeof block.item_branch !== 'string') errors.push(`${label}: item_branch must be a string`)
-    for (const key of ['catch_up', 'catch_up_on_failure']) if (key in block) errors.push(`${label}: ${key} is not supported yet`)
+    if (block.catch_up !== undefined && typeof block.catch_up !== 'boolean') errors.push(`${label}: catch_up must be true or false`)
+    if (block.catch_up_on_failure !== undefined) {
+      if (!Array.isArray(block.catch_up_on_failure)) errors.push(`${label}: catch_up_on_failure must be a list of handler ids`)
+      else for (const id of block.catch_up_on_failure) {
+        if (!handlerIds.has(id)) errors.push(`${label}: catch_up_on_failure names no handler "${String(id)}"`)
+      }
+    }
     if (!Array.isArray(block.nodes) || !block.nodes.length) errors.push(`${label}: nodes must be a non-empty list`)
     if (block.continue_on_error !== undefined && typeof block.continue_on_error !== 'boolean') {
       errors.push(`${label}: continue_on_error must be true or false`)
@@ -463,6 +473,12 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     if ('nodes' in node) {
       const label = `node "${node.id}"`
       addCaller(node, earlier)
+      // A catch-up runs inside the for-each, before any node of the body is sure to have run again.
+      if (Array.isArray(node.catch_up_on_failure)) {
+        for (const id of node.catch_up_on_failure) {
+          callers.set(id, [...callers.get(id) ?? [], { caller: node.id as string, earlier: new Set(earlier), forEach: node.id as string }])
+        }
+      }
       check(node.when, label, RUN_FIELDS, earlier)
       check(node.for_each, label, RUN_FIELDS, earlier)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
