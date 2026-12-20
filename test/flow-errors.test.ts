@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { TestRepo } from './test-repo.ts'
@@ -118,4 +118,212 @@ run_branch: "pf/{{run.id}}"
 nodes:
   - { id: a, shell: "touch ran" }
 `, /"run_branch": templates are not supported yet/)
+})
+
+test('a gate node naming an undefined gate is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: a, run: "true" }
+nodes:
+  - { id: check, gate: full }
+`, /node "check": no gate named "full"/)
+})
+
+test('a check id used twice within one gate is refused, even across nested groups', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: build, run: "true" }
+      - id: all
+        parallel:
+          - { id: build, run: "true" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": duplicate check id "build"/)
+})
+
+test('two gates can share checks through a YAML anchor', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ok', `
+run_branch: pf/ok
+gates:
+  unit:
+    checks:
+      - &lint { id: lint, run: echo lint >> lint.txt }
+  full:
+    checks:
+      - *lint
+      - { id: tests, run: "true" }
+nodes:
+  - { id: unit_gate, gate: unit }
+  - { id: full_gate, gate: full }
+`)
+
+  const r = repo.cli('start', 'ok')
+
+  assert.equal(r.code, 0, r.stdout + r.stderr)
+  assert.equal(readFileSync(join(repo.runHome('ok'), 'run', 'lint.txt'), 'utf8'), 'lint\nlint\n')
+})
+
+test('a check without an id is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { run: "true" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check 1: missing id/)
+})
+
+test('a check id that is not a plain file name is refused, since it names the check\'s log file', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: ../escape, run: "true" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check 1: id "\.\.\/escape" may only use letters, digits/)
+})
+
+test('a check without run is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: build }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check "build": needs run, parallel or checks/)
+})
+
+test('an unknown key on a check is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: build, run: "true", retries: 2 }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check "build": unknown key "retries"/)
+})
+
+test('a group with both parallel and checks is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - id: all
+        parallel: [{ id: a, run: "true" }]
+        checks: [{ id: b, run: "true" }]
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check "all": needs run, parallel or checks \(has parallel, checks\)/)
+})
+
+test('a group whose parallel is not a list is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: all, parallel: "true" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check "all": parallel must be a list/)
+})
+
+test('a gate without checks is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    retry_on: crashed
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": checks must be a list/)
+})
+
+test('an unknown key on a gate is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    mode: fast
+    checks: [{ id: a, run: "true" }]
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": unknown key "mode"/)
+})
+
+test('gates that are not a map of named gates are refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  - { id: a, run: "true" }
+nodes:
+  - { id: a, shell: "true" }
+`, /"gates" must be a map of named gates/)
+})
+
+test('a retry_on that is not a valid regex is refused, on a gate or a check', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    retry_on: "crashed("
+    checks:
+      - { id: a, run: "true", retry_on: "[aborted" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": retry_on is not a valid regex[\s\S]*gate "quick": check "a": retry_on is not a valid regex/)
+})
+
+test('a timeout that is not a duration is refused, on a gate or a check', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    timeout: soon
+    checks:
+      - { id: a, run: "true", timeout: 90 }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": timeout must be a duration like 30s, 45m or 2h[\s\S]*gate "quick": check "a": timeout must be a duration/)
+})
+
+test('a check whose run or cwd is not a string is refused', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: a, run: [npm, test], cwd: 3 }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check "a": run must be a string[\s\S]*check "a": cwd must be a string/)
+})
+
+test('changed_only and paths are refused until path filters are built', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    changed_only: true
+    checks:
+      - { id: a, run: "true", paths: ["src/**"] }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": changed_only is not supported yet[\s\S]*check "a": paths is not supported yet/)
 })
