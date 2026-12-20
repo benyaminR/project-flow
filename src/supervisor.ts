@@ -10,17 +10,27 @@ export const KILL_AFTER_MS = 5_000
 /** `run.json`: the orchestrator's pid and the process groups of the children it has running. */
 export interface RunProcesses { pid: number, children: { pid: number, item: string, node: string }[] }
 
-export interface ChildResult {
+export interface CommandResult {
   exitCode: number
+  /** Empty when the caller reads stdout itself through `onStdout`. */
   stdout: string
+  /** Empty when the caller reads the output itself through `onStdout` or `onStderr`. */
   combined: string
   /** Set when the child was killed because it ran past its timeout. */
   timedOut: boolean
-  /** Set when the child was killed because the run is stopping. */
+  /** Set when the child was killed because the run is stopping, or its `signal` fired. */
   stopped: boolean
 }
 
-export interface SpawnOptions { cwd: string, item: string, node: string, timeoutMs?: number, env?: NodeJS.ProcessEnv }
+export interface SpawnOptions {
+  cwd: string, item: string, node: string, timeoutMs?: number, env?: NodeJS.ProcessEnv
+  /** Aborting this stops the child as a stop does: TERM, then KILL after 5 s. */
+  signal?: AbortSignal
+  /** Written to the child's stdin, which is then closed. */
+  stdin?: string
+  onStdout?: (chunk: string) => void
+  onStderr?: (chunk: string) => void
+}
 
 interface Live { pid: number, item: string, node: string, stop: (now: boolean) => void }
 
@@ -87,20 +97,43 @@ export class Supervisor {
   }
 
   /** Runs `sh -c command` in its own process group until it exits, times out or the run stops. */
-  run(command: string, opts: SpawnOptions): Promise<ChildResult> {
+  run(command: string, opts: SpawnOptions): Promise<CommandResult> {
+    return this.spawn('sh', ['-c', command], opts)
+  }
+
+  /**
+   * Runs `file` in its own process group, its pid recorded in run.json, until it exits, times out,
+   * its `signal` fires or the run stops. Every child process of a run starts here.
+   */
+  spawn(file: string, args: string[], opts: SpawnOptions): Promise<CommandResult> {
     return new Promise((resolve, reject) => {
-      const child = spawn('sh', ['-c', command], { cwd: opts.cwd, env: opts.env ?? process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(file, args, {
+        cwd: opts.cwd, env: opts.env ?? process.env, detached: true,
+        stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      })
+      const isOutputKept = opts.onStdout === undefined && opts.onStderr === undefined
       let stdout = ''
       let combined = ''
       let timedOut = false
       let stopped = false
       let terminating: Promise<void> = Promise.resolve()
-      child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; combined += d })
-      child.stderr.setEncoding('utf8').on('data', (d: string) => { combined += d })
+      child.stdout!.setEncoding('utf8').on('data', (d: string) => {
+        opts.onStdout?.(d)
+        if (isOutputKept) { stdout += d; combined += d }
+      })
+      child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+        opts.onStderr?.(d)
+        if (isOutputKept) combined += d
+      })
       const pid = child.pid
       if (pid === undefined) {
         child.on('error', reject)
         return
+      }
+      if (opts.stdin !== undefined) {
+        // A child that exits without reading its stdin must not crash the orchestrator.
+        child.stdin!.on('error', () => {})
+        child.stdin!.end(opts.stdin)
       }
       const entry: Live = {
         pid, item: opts.item, node: opts.node,
@@ -116,9 +149,14 @@ export class Supervisor {
         timedOut = true
         terminating = terminateGroup(pid)
       }, opts.timeoutMs)
+      const onAbort = (): void => entry.stop(false)
+      if (opts.signal?.aborted) onAbort()
+      else opts.signal?.addEventListener('abort', onAbort, { once: true })
       child.on('error', reject)
       child.on('close', (code) => {
         clearTimeout(timer)
+        opts.signal?.removeEventListener('abort', onAbort)
+        // A stopped or timed-out child is done only once its whole process group is gone.
         void terminating.then(() => {
           this.live.delete(entry)
           this.record()

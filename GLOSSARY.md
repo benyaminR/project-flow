@@ -149,7 +149,7 @@ A node whose process was killed because its run stopped; it runs again on resume
 _Avoid_: Cancelled, killed, aborted
 
 **Supervisor**:
-The part of the orchestrator that runs every child process in its own process group, records it in the run's `run.json`, and kills it TERM-then-KILL on stop or timeout.
+The part of the orchestrator that runs every child process (shell nodes, gate checks and agent sessions) in its own process group, records it in the run's `run.json`, and kills it TERM-then-KILL on stop or timeout.
 _Avoid_: Process manager, watchdog
 
 **Live run**:

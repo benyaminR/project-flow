@@ -25,6 +25,8 @@ export interface FakeSession {
   run?: string
   /** Hang until killed, with a child process in the same group (its pid goes to `hang-<n>.pid`). */
   hang?: boolean
+  /** With `hang`: ignore TERM, so only KILL ends the session. */
+  isTermIgnored?: boolean
 }
 
 export interface FakeScript {
@@ -74,6 +76,7 @@ if (session.overageRejected) {
   emit({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled' } })
 }
 if (session.hang) {
+  if (session.isTermIgnored) process.on('SIGTERM', () => {})
   const child = spawn('sleep', ['600'], { stdio: 'ignore' })
   writeFileSync(join(dir, `hang-${n}.pid`), String(child.pid))
   setInterval(() => {}, 1000)

@@ -1,7 +1,8 @@
 // Agent sessions: one session of the user's own `claude` CLI each time an agent node runs.
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createWriteStream, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Supervisor } from './supervisor.ts'
 
 export interface AgentRequest {
   prompt: string
@@ -16,6 +17,11 @@ export interface AgentRequest {
   onTool?: (summary: string) => void
   /** Fires when the run stops: the session's process group gets TERM, then KILL after 5 s. */
   signal?: AbortSignal
+  /** Starts the session, so that it is recorded and killed like every other child of the run. */
+  supervisor: Supervisor
+  /** The item and node the session runs for, as recorded in run.json. */
+  item: string
+  node: string
 }
 
 export type AgentResult = {
@@ -47,9 +53,6 @@ export function preamble(worktree: string): string {
 /** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
-/** How long a killed process group gets after TERM before it is sent KILL. */
-const KILL_AFTER_MS = 5000
-
 export class ClaudeCli implements AgentRunner {
   checkLogin(): string | null {
     const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
@@ -63,7 +66,7 @@ export class ClaudeCli implements AgentRunner {
     return r.status === 0 && loggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onTool, signal }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onTool, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
@@ -74,90 +77,58 @@ export class ClaudeCli implements AgentRunner {
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
     const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
-    return new Promise((resolve, reject) => {
-      const child = spawn('claude', args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
-      const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
-      // A CLI that dies before its first stream-json line says why only here.
-      const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
-      let buffer = ''
-      let timedOut = false
-      let killTimer: NodeJS.Timeout | undefined
-      const killGroup = (sig: NodeJS.Signals): void => {
-        try {
-          process.kill(-child.pid!, sig)
-        } catch {
-          // the group has already gone
+    const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
+    // A CLI that dies before its first stream-json line says why only here.
+    const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
+    let buffer = ''
+    let final: Record<string, unknown> | undefined
+    let rejection: { resetsAt?: Date } | undefined
+    const onLine = (line: string): void => {
+      if (!line.trim().startsWith('{')) return
+      let event: Record<string, unknown>
+      try {
+        event = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (event.type === 'result') final = event
+      // Only the limit itself being rejected stops a session; a rejected overage (with the
+      // limit still allowed) is not a usage limit.
+      if (event.type === 'rate_limit_event') {
+        const info = (event.rate_limit_info ?? {}) as { status?: unknown, resetsAt?: unknown }
+        if (info.status === 'rejected') rejection = { resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000) : undefined }
+      }
+      if (event.type === 'assistant' && onTool) {
+        const content = (event.message as { content?: unknown } | undefined)?.content
+        for (const block of Array.isArray(content) ? content : []) {
+          if (block?.type === 'tool_use') onTool(summariseTool(String(block.name), block.input ?? {}, cwd))
         }
       }
-      const terminate = (): void => {
-        killGroup('SIGTERM')
-        killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_AFTER_MS)
-      }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        timedOut = true
-        terminate()
-      }, timeoutMs)
-      let stopped = false
-      const onAbort = (): void => {
-        stopped = true
-        terminate()
-      }
-      if (signal?.aborted) onAbort()
-      else signal?.addEventListener('abort', onAbort, { once: true })
-      let final: Record<string, unknown> | undefined
-      let rejection: { resetsAt?: Date } | undefined
-      const onLine = (line: string): void => {
-        if (!line.trim().startsWith('{')) return
-        let event: Record<string, unknown>
-        try {
-          event = JSON.parse(line)
-        } catch {
-          return
-        }
-        if (event.type === 'result') final = event
-        // Only the limit itself being rejected stops a session; a rejected overage (with the
-        // limit still allowed) is not a usage limit.
-        if (event.type === 'rate_limit_event') {
-          const info = (event.rate_limit_info ?? {}) as { status?: unknown, resetsAt?: unknown }
-          if (info.status === 'rejected') rejection = { resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000) : undefined }
-        }
-        if (event.type === 'assistant' && onTool) {
-          const content = (event.message as { content?: unknown } | undefined)?.content
-          for (const block of Array.isArray(content) ? content : []) {
-            if (block?.type === 'tool_use') onTool(summariseTool(String(block.name), block.input ?? {}, cwd))
-          }
-        }
-      }
-      child.stdout.setEncoding('utf8').on('data', (d: string) => {
+    }
+    const child = await supervisor.spawn('claude', args, {
+      cwd, env, item, node, timeoutMs, signal, stdin: prompt,
+      onStdout: (d) => {
         transcript.write(d)
         buffer += d
         const lines = buffer.split('\n')
         buffer = lines.pop()!
         for (const line of lines) onLine(line)
-      })
-      child.stderr.pipe(stderr)
-      child.on('error', reject)
-      child.on('close', (code) => {
-        clearTimeout(timer)
-        clearTimeout(killTimer)
-        signal?.removeEventListener('abort', onAbort)
-        // The session's own children may outlive it; the group goes with the session.
-        if (timedOut || stopped) killGroup('SIGKILL')
-        onLine(buffer)
-        transcript.end()
-        const ok = code === 0 && final !== undefined && final.is_error !== true
-        const output = typeof final?.result === 'string' ? final.result : ''
-        writeFileSync(join(logFolder, 'output.txt'), output)
-        resolve({
-          result: timedOut ? 'timeout' : ok ? 'success' : rejection ? 'usage-limit' : 'failure',
-          ...(!ok && rejection?.resetsAt && { resetsAt: rejection.resetsAt }),
-          output,
-          turns: typeof final?.num_turns === 'number' ? final.num_turns : null,
-          durationMs: Date.now() - started,
-        })
-      })
-      child.stdin.end(prompt)
+      },
+      onStderr: (d) => { stderr.write(d) },
     })
+    onLine(buffer)
+    transcript.end()
+    stderr.end()
+    const ok = child.exitCode === 0 && final !== undefined && final.is_error !== true
+    const output = typeof final?.result === 'string' ? final.result : ''
+    writeFileSync(join(logFolder, 'output.txt'), output)
+    return {
+      result: child.timedOut ? 'timeout' : ok ? 'success' : rejection ? 'usage-limit' : 'failure',
+      ...(!ok && rejection?.resetsAt && { resetsAt: rejection.resetsAt }),
+      output,
+      turns: typeof final?.num_turns === 'number' ? final.num_turns : null,
+      durationMs: Date.now() - started,
+    }
   }
 }
 

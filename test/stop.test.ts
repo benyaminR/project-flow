@@ -250,3 +250,75 @@ nodes:
   assert.equal(repo.git('rev-parse', 'pf/hello'), repo.git('rev-parse', 'main'))
   assert.match(repo.git('-C', state.worktree, 'status', '--porcelain'), /wip\.txt/)
 })
+
+test('a run whose orchestrator died has its agent sessions killed as strays', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ hang: true }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    agent: Do the thing.
+`)
+  const live = repo.spawnCli('start', 'hello')
+  const pidFile = join(repo.claudeDir, 'hang-0.pid')
+  await waitFor('the session to be running', () => existsSync(pidFile))
+  const sessionChild = Number(readFileSync(pidFile, 'utf8'))
+  live.child.kill('SIGKILL')
+  await live.done
+  assert.ok(alive(sessionChild), 'the session outlives its orchestrator in its own process group')
+
+  const r = await repo.spawnCli('start', 'hello').done
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  await waitFor('the stray session to die', () => !alive(sessionChild), 5_000)
+})
+
+test('a run whose orchestrator died has its gate checks killed as strays', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  slow:
+    checks:
+      - id: hang
+        run: 'sleep 300 & echo $! > "$HOME/sleeper.pid"; touch "$HOME/ready"; wait'
+nodes:
+  - id: check
+    gate: slow
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the check to be ready', () => existsSync(join(repo.home, 'ready')))
+  const sleeper = sleeperPid(repo)
+  live.child.kill('SIGKILL')
+  await live.done
+  assert.ok(alive(sleeper), 'the check outlives its orchestrator in its own process group')
+
+  const r = await repo.spawnCli('start', 'hello').done
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  await waitFor('the stray check to die', () => !alive(sleeper), 5_000)
+})
+
+test('a second Ctrl-C kills an agent session that ignores TERM at once', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ hang: true, isTermIgnored: true }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    agent: Do the thing.
+`)
+  const live = repo.spawnCli('start', 'hello')
+  const pidFile = join(repo.claudeDir, 'hang-0.pid')
+  await waitFor('the session to be running', () => existsSync(pidFile))
+
+  live.child.kill('SIGINT')
+  await new Promise((r) => setTimeout(r, 300))
+  const secondAt = Date.now()
+  live.child.kill('SIGINT')
+  const r = await live.done
+
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+  assert.ok(Date.now() - secondAt < 4_500, 'killed without waiting out the 5 s grace')
+})

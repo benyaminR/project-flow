@@ -3,7 +3,8 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join, matchesGlob, resolve } from 'node:path'
 import { parseDuration, type Gate, type CheckOrGroup } from './flow.ts'
-import { runShell, tail } from './shell.ts'
+import { tail } from './shell.ts'
+import type { Supervisor } from './supervisor.ts'
 
 export type GateResult = { ok: true } | { ok: false, check: string, failure: string }
 
@@ -19,16 +20,26 @@ function touches(globs: string[], files: string[]): boolean {
   })
 }
 
-/**
- * Aborting `signal` (the run stopping) kills every check still running, as a failure does.
- * `changed` is the files the item changed: with `changed_only`, a check or group whose `paths`
- * match none of them is skipped. `onSkip` hears of each skip, and each check skipped gets a log
- * file saying so. Undefined or empty, every check runs.
- */
-export async function runGate(
-  gate: Gate, cwd: string, logFolder: string, signal?: AbortSignal, changed?: string[],
-  onSkip?: (text: string) => void,
-): Promise<GateResult> {
+export interface GateOptions {
+  /** Starts every check, so that it is recorded and killed like every other child of the run. */
+  supervisor: Supervisor
+  /** The item and node the gate runs for, as recorded in run.json. */
+  item: string
+  node: string
+  /** Extra environment for every check, on top of this process's. */
+  env?: Record<string, string>
+  /** Aborting this (the run stopping) kills every check still running, as a failure does. */
+  signal?: AbortSignal
+  /**
+   * The files the item changed: with `changed_only`, a check or group whose `paths` match none
+   * of them is skipped. Undefined or empty, every check runs.
+   */
+  changed?: string[]
+  /** Hears of each skip; each check skipped also gets a log file saying so. */
+  onSkip?: (text: string) => void
+}
+
+export async function runGate(gate: Gate, cwd: string, logFolder: string, { supervisor, item, node, env = {}, signal, changed, onSkip }: GateOptions): Promise<GateResult> {
   const abort = new AbortController()
   const stop = (): void => abort.abort()
   if (signal?.aborted) stop()
@@ -59,10 +70,10 @@ export async function runGate(
     const checkCwd = check.cwd === undefined ? cwd : resolve(cwd, check.cwd)
     const run = async (): Promise<{ exitCode: number, combined: string }> => {
       if (!existsSync(checkCwd)) return { exitCode: 1, combined: `cwd ${check.cwd} does not exist\n` }
-      if (timeoutMs === undefined) return runShell(check.run, checkCwd, { signal: abort.signal })
-      const timer = AbortSignal.timeout(timeoutMs)
-      const result = await runShell(check.run, checkCwd, { signal: AbortSignal.any([abort.signal, timer]) })
-      if (!timer.aborted) return result
+      const result = await supervisor.run(check.run, {
+        cwd: checkCwd, item, node, env: { ...process.env, ...env }, timeoutMs, signal: abort.signal,
+      })
+      if (!result.timedOut) return result
       return { exitCode: result.exitCode || 1, combined: `${result.combined}timed out after ${timeout}\n` }
     }
     let result = await run()

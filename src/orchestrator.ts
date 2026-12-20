@@ -8,9 +8,9 @@ import type { AgentRunner } from './agent.ts'
 import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, branchExists, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
-import { runShell, tail } from './shell.ts'
+import { tail } from './shell.ts'
 import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
-import { isAlive, killStrays, readRunProcesses, Supervisor, type ChildResult } from './supervisor.ts'
+import { isAlive, killStrays, readRunProcesses, Supervisor, type CommandResult } from './supervisor.ts'
 import { references, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, traceLine, type TraceTag } from './views.ts'
 
@@ -84,7 +84,7 @@ async function drive(
   const supervisor = new Supervisor(dryRun ? undefined : runHome)
   // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
   // Listening before the worktree exists means an early stop is still a stop, not a crash.
-  // Gate checks run outside the supervisor; aborting `halt` kills them the same way.
+  // Every child runs under the supervisor, so a second signal reaches agents and gate checks too.
   const halt = new AbortController()
   const sessions = new AbortController()
   const onSignal = (): void => {
@@ -401,8 +401,10 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
     const changed = place.startSha === undefined ? undefined : changedFiles(place.worktree, place.startSha)
-    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, halt, changed,
-      (text) => store.event({ item, node: node.id, n, mark: 'skip', text }))
+    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, {
+      supervisor, item, node: node.id, signal: halt, changed,
+      onSkip: (text) => store.event({ item, node: node.id, n, mark: 'skip', text }),
+    })
     if (halt.aborted) return interrupt()
     if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
     return pass(`gate ${node.gate} passed`)
@@ -448,7 +450,7 @@ async function runNode(
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
     const session = await agents.run({ prompt: prompt.text, cwd: place.worktree, env, logFolder, timeoutMs,
       onTool: (summary) => store.event({ item, node: node.id, n, mark: 'tool', text: summary }),
-      signal: run.sessions.signal,
+      signal: run.sessions.signal, supervisor, item, node: node.id,
     })
     nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
     // A user stop leaves the session's changes uncommitted for resume.
@@ -481,7 +483,7 @@ async function runNode(
   }
   // Set last: a node's env can't pretend this is a dry run.
   env[`${NAMES.envPrefix}DRY_RUN`] = '0'
-  let result: ChildResult
+  let result: CommandResult
   if (command.ok) {
     writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
     store.event({ item, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
@@ -541,8 +543,9 @@ async function dryRunNode(
     if (runsInDryRun(node)) {
       // Read-only, like discovery: it runs in the repo, as no worktree exists.
       const timeout = node.timeout ?? run.flow.defaults.timeout
-      const result = await runShell(command.text, run.repo, {
-        env: { ...env, [`${NAMES.envPrefix}DRY_RUN`]: '1' },
+      const result = await run.supervisor.run(command.text, {
+        cwd: run.repo, item: place.item, node: node.id,
+        env: { ...process.env, ...env, [`${NAMES.envPrefix}DRY_RUN`]: '1' },
         timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
         signal: run.halt,
       })
