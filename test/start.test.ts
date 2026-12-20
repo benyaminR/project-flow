@@ -105,7 +105,7 @@ nodes:
   assert.equal(repo.git('show', 'pf/mine:hi.txt'), 'hi')
 })
 
-test('a non-zero exit fails the node, stops the run waiting on you, and records the output tail as the failure', () => {
+test('a non-zero exit fails the node, leaves the run waiting on you, and records the output tail as the failure', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello

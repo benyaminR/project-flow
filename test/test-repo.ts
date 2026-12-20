@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NAMES } from '../src/names.ts'
-import type { FakeCall, FakeScript } from './fake-claude.ts'
+import type { RecordedSession, FakeScript } from './fake-claude.ts'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
 const FAKE_CLAUDE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.ts')
@@ -26,7 +26,7 @@ export async function waitFor(what: string, check: () => boolean, timeoutMs = 30
 }
 
 /** Whether a process (or, with a negative pid, a process group) is alive. */
-export function alive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -78,14 +78,14 @@ export class TestRepo {
   }
 
   /** Every session the fake `claude` was asked to run, in order. */
-  claudeCalls(): FakeCall[] {
+  claudeSessions(): RecordedSession[] {
     const path = join(this.claudeDir, 'calls.jsonl')
     if (!existsSync(path)) return []
-    return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as FakeCall)
+    return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as RecordedSession)
   }
 
   writeFlow(name: string, yaml: string): void {
-    this.write(join(NAMES.flowsDir, `${name}.yaml`), yaml)
+    this.write(join(NAMES.flowsFolder, `${name}.yaml`), yaml)
   }
 
   git(...args: string[]): string {
@@ -141,7 +141,7 @@ export class TestRepo {
   }
 
   runHome(runId: string): string {
-    return join(this.home, NAMES.runHome, this.name, runId)
+    return join(this.home, NAMES.homeFolder, this.name, runId)
   }
 
   runFile(runId: string, path: string): string {

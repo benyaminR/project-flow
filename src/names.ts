@@ -4,7 +4,7 @@ const product = 'project-flow'
 export const NAMES = {
   product,
   cli: product,
-  runHome: `.${product}`,
-  flowsDir: `.${product}/flows`,
-  envPrefix: 'PROJECT_FLOW_',
+  homeFolder: `.${product}`,
+  flowsFolder: `.${product}/flows`,
+  envPrefix: `${product.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_`,
 } as const

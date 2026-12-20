@@ -45,7 +45,7 @@ nodes:
   assert.equal(repo.git('show', 'pf/flags:flags.txt'), 'pr=false draft=true')
 })
 
-function refusesToStart(yaml: string, args: string[], message: RegExp): void {
+function assertRefused(yaml: string, args: string[], message: RegExp): void {
   const repo = new TestRepo()
   repo.writeFlow('bad', yaml)
 
@@ -54,7 +54,7 @@ function refusesToStart(yaml: string, args: string[], message: RegExp): void {
   assert.equal(r.code, 2, r.stdout + r.stderr)
   assert.match(r.stderr, message)
   assert.equal(r.stdout, '', 'nothing ran')
-  assert.ok(!existsSync(join(repo.home, NAMES.runHome)), 'no run home is created')
+  assert.ok(!existsSync(join(repo.home, NAMES.homeFolder)), 'no run home is created')
 }
 
 const SPEC_FLOW = `
@@ -67,23 +67,23 @@ nodes:
 `
 
 test('a missing required input is refused before anything starts', () => {
-  refusesToStart(SPEC_FLOW, [], /missing required input --spec/)
+  assertRefused(SPEC_FLOW, [], /missing required input --spec/)
 })
 
 test('an input value of the wrong type is refused', () => {
-  refusesToStart(SPEC_FLOW, ['--spec', 'abc'], /--spec must be a number, got "abc"/)
+  assertRefused(SPEC_FLOW, ['--spec', 'abc'], /--spec must be a number, got "abc"/)
 })
 
 test('a boolean input given a value that is not true or false is refused', () => {
-  refusesToStart(SPEC_FLOW, ['--spec', '1', '--pr=maybe'], /--pr must be a boolean, got "maybe"/)
+  assertRefused(SPEC_FLOW, ['--spec', '1', '--pr=maybe'], /--pr must be a boolean, got "maybe"/)
 })
 
 test('an unknown flag is refused', () => {
-  refusesToStart(SPEC_FLOW, ['--spec', '1', '--colour', 'red'], /unknown flag "--colour"/)
+  assertRefused(SPEC_FLOW, ['--spec', '1', '--colour', 'red'], /unknown flag "--colour"/)
 })
 
 test('an input whose name collides with a CLI flag is a flow error', () => {
-  refusesToStart(`
+  assertRefused(`
 inputs:
   dry-run: { type: boolean, default: false }
 run_branch: pf/bad
@@ -93,7 +93,7 @@ nodes:
 })
 
 test('an input named no-<x> next to a boolean input <x> is a flow error', () => {
-  refusesToStart(`
+  assertRefused(`
 inputs:
   pr: { type: boolean, default: true }
   no-pr: { type: string, default: "x" }
@@ -104,7 +104,7 @@ nodes:
 })
 
 test('--help is a CLI flag too', () => {
-  refusesToStart(`
+  assertRefused(`
 inputs:
   help: { type: string, default: "x" }
 run_branch: pf/bad
@@ -114,7 +114,7 @@ nodes:
 })
 
 test('an input default of the wrong type is a flow error', () => {
-  refusesToStart(`
+  assertRefused(`
 inputs:
   pr: { type: boolean, default: "yes" }
 run_branch: pf/bad
@@ -132,19 +132,19 @@ test('start <flow> --help lists the inputs with their descriptions and starts no
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /--spec <number> +Spec issue number \(required\)/)
   assert.match(r.stdout, /--pr, --no-pr +\(default: true\)/)
-  assert.ok(!existsSync(join(repo.home, NAMES.runHome)), 'no run home is created')
+  assert.ok(!existsSync(join(repo.home, NAMES.homeFolder)), 'no run home is created')
 })
 
 test('a string flag does not take the next flag as its value', () => {
-  refusesToStart(SPEC_FLOW, ['--spec', '--pr'], /--spec needs a value/)
+  assertRefused(SPEC_FLOW, ['--spec', '--pr'], /--spec needs a value/)
 })
 
 test('a number input takes only a decimal number', () => {
-  refusesToStart(SPEC_FLOW, ['--spec', '0x10'], /--spec must be a number, got "0x10"/)
+  assertRefused(SPEC_FLOW, ['--spec', '0x10'], /--spec must be a number, got "0x10"/)
 })
 
 test('an input value that would make the run id an unsafe path is refused', () => {
-  refusesToStart(`
+  assertRefused(`
 inputs:
   name: { type: string }
 run_branch: pf/bad

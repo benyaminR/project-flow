@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { TestRepo, waitFor } from './test-repo.ts'
 
 /** The lines of `status` output, with trailing spaces dropped. */
-const lines = (stdout: string): string[] => stdout.split('\n').map((line) => line.trimEnd())
+const splitStatusLines = (stdout: string): string[] => stdout.split('\n').map((line) => line.trimEnd())
 
 test('status prints the run\'s two lines and one line per top-level node, once, from another process', () => {
   const repo = new TestRepo()
@@ -28,7 +28,7 @@ nodes:
   const r = repo.cli('status', 'hello-412')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   assert.match(out[0], /^hello-412 {2}✓ finished {2}\d+s elapsed · started \d\d:\d\d:\d\d$/)
   assert.equal(out[1], `flow hello.yaml · spec=412 pr=false · run branch pf/412 · last green ${lastGreen} · items 0/0 done · 0 turns`)
   assert.equal(out[2], '')
@@ -37,7 +37,7 @@ nodes:
 })
 
 /** Stone's shape: implement → unit gate → a locked merge and full gate → close, one item retried once. */
-const stoneShaped = (bBreaks: string): string => `
+const buildStoneShapedFlow = (bBreaks: string): string => `
 run_branch: pf/hello
 nodes:
   - id: discover
@@ -68,13 +68,13 @@ nodes:
 test('status prints one row per item, a column per node, the lock bracket, repeat counts, a legend and the recent events', () => {
   const repo = new TestRepo()
   const h = repo.home
-  repo.writeFlow('hello', stoneShaped(`[ ! -f ${h}/b-red ] && touch ${h}/b-red`))
+  repo.writeFlow('hello', buildStoneShapedFlow(`[ ! -f ${h}/b-red ] && touch ${h}/b-red`))
   assert.equal(repo.cli('start', 'hello').code, 0)
 
   const r = repo.cli('status', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   const at = out.findIndex((line) => line.startsWith('✓ units'))
   assert.equal(out[at], '✓ units     for_each · concurrency 2 · 2/2 done')
   assert.equal(out[at + 1], `${' '.repeat(31)}┌ lock merge ┐`)
@@ -91,9 +91,9 @@ test('status prints one row per item, a column per node, the lock bracket, repea
   assert.match(recent[5], /^\d\d:\d\d:\d\d {2}run {17}✓ run finished in /)
 })
 
-test('status of a run waiting on quarantined items shows why each is stuck, ⏸ on the group, and the exit summary', () => {
+test('status of a run waiting on quarantined items shows why each is stuck, ⏸ on the for-each, and the exit summary', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', stoneShaped('true').replace(
+  repo.writeFlow('hello', buildStoneShapedFlow('true').replace(
     '{"id":"b","title":"Session store","depends_on":["a"]}',
     '{"id":"b","title":"Session store","depends_on":["a"]},{"id":"c","title":"Login form","depends_on":["b"]}',
   ))
@@ -102,7 +102,7 @@ test('status of a run waiting on quarantined items shows why each is stuck, ⏸ 
   const r = repo.cli('status')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   assert.match(out[0], /^hello {2}⏸ waiting · needs-you {2}\d+s elapsed/)
   assert.match(out[1], / · items 1\/3 done · 2 quarantined · 0 turns$/)
   const at = out.findIndex((line) => line.startsWith('⏸ units'))
@@ -148,7 +148,7 @@ nodes:
     const r = repo.cli('status')
 
     assert.equal(r.code, 0, r.stderr + r.stdout)
-    const out = lines(r.stdout)
+    const out = splitStatusLines(r.stdout)
     assert.match(out[0], /^hello {2}● running {2}\d+s elapsed/)
     const at = out.findIndex((line) => line.startsWith('● units'))
     assert.equal(out[at], '● units     for_each · concurrency 2 · 0/3 done')
@@ -166,7 +166,7 @@ nodes:
 
 test('the now column shows a running agent node\'s elapsed time and its session\'s last tool call', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ sessions: [{ tools: [{ name: 'Read', input: { file_path: '__WORKTREE__/GLOSSARY.md' } }], hang: true }] })
+  repo.scriptClaude({ sessions: [{ tools: [{ name: 'Read', input: { file_path: '__WORKTREE__/GLOSSARY.md' } }], isHanging: true }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -193,11 +193,11 @@ nodes:
   await run.done
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const row = lines(r.stdout).find((line) => line.startsWith('  ● a'))
+  const row = splitStatusLines(r.stdout).find((line) => line.startsWith('  ● a'))
   assert.match(row ?? '', /^ {2}● a {2}● {5}implement \d+s {2}▸ Read GLOSSARY\.md$/)
 })
 
-test('once a run is stopped its in-flight group shows ◼ and the interrupted node ◌', { timeout: 60_000 }, async () => {
+test('once a run is stopped its in-flight for-each shows ◼ and the interrupted node ◌', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -218,7 +218,7 @@ nodes:
   const r = repo.cli('status', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   assert.match(out[0], /^hello {2}◼ stopped · user {2}\d+s elapsed/)
   const at = out.findIndex((line) => line.startsWith('◼ units'))
   assert.equal(out[at], '◼ units     for_each · concurrency 1 · 0/1 done')
@@ -266,7 +266,7 @@ nodes:
   }
   assert.equal((await run.done).code, 0)
 
-  const row = (r: { stdout: string }): string => lines(r.stdout).find((line) => line.startsWith('  ● a')) ?? ''
+  const row = (r: { stdout: string }): string => splitStatusLines(r.stdout).find((line) => line.startsWith('  ● a')) ?? ''
   assert.match(row(handling), /^ {2}● a {2}✓ {5}✓ {5}⚑ {5}· {5}reset ← on_failure of unit_gate \d+s$/)
   assert.match(handling.stdout, /^ {2}✓ done {2}⚑ on_failure running {2}· {2}² = 2nd run$/m)
   assert.match(row(retrying), /^ {2}● a {2}●² {4}↻ {5}✗ {5}· {5}implement #2 run 2\/2 \d+s$/)
@@ -293,7 +293,7 @@ nodes:
   const r = repo.cli('status', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   assert.match(out[0], /^hello {2}◼ stopped · usage-limit {2}\d+s elapsed/)
   assert.match(out[1], / · items 0\/1 done · 3 turns$/)
   const at = out.findIndex((line) => line.startsWith('◼ units'))
@@ -332,7 +332,7 @@ nodes:
   const r = repo.cli('status', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = lines(r.stdout)
+  const out = splitStatusLines(r.stdout)
   assert.match(out[0], /^hello {2}◼ stopped · usage-limit {2}\d+s elapsed/)
   const at = out.findIndex((line) => line.startsWith('◼ units'))
   assert.equal(out[at + 1], `${' '.repeat(11)}┌─ lock merge ▸a ──┐`)
@@ -343,16 +343,16 @@ nodes:
 })
 
 /** Terminal output as text: colour and cursor codes dropped. */
-const plain = (text: string): string => text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g'), '')
+const stripTerminalCodes = (text: string): string => text.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, 'g'), '')
 
 test('start on a TTY redraws the grid and then prints the exit summary', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', stoneShaped('false'))
+  repo.writeFlow('hello', buildStoneShapedFlow('false'))
 
   const r = repo.cliOnTty({}, 'start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const out = plain(r.stdout)
+  const out = stripTerminalCodes(r.stdout)
   assert.match(out, /^hello {2}✓ finished {2}\d+s elapsed/m)
   assert.match(out, /^✓ units {5}for_each · concurrency 2 · 2\/2 done$/m)
   assert.match(out, /^── recent ─+$/m)
@@ -363,7 +363,7 @@ test('start on a TTY redraws the grid and then prints the exit summary', () => {
 
 test('start --plain on a TTY prints the plain stream and the exit summary, with no grid', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', stoneShaped('false'))
+  repo.writeFlow('hello', buildStoneShapedFlow('false'))
 
   const r = repo.cliOnTty({}, 'start', 'hello', '--plain')
 

@@ -3,16 +3,16 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join, matchesGlob, resolve } from 'node:path'
 import { parseDuration, type Gate, type CheckOrGroup } from './flow.ts'
-import { tail } from './shell.ts'
+import { readLastLines } from './shell.ts'
 import type { Supervisor } from './supervisor.ts'
 
-export type GateResult = { ok: true } | { ok: false, check: string, failure: string }
+export type GateResult = { ok: true } | { ok: false, checkId: string, failure: string }
 
 /**
  * Whether any of `files` (repo-relative) matches any of `globs`. A leading `./` in a glob is
  * ignored, and `*` and `**` also match names starting with a dot, so `src/**` covers `src/.env`.
  */
-function touches(globs: string[], files: string[]): boolean {
+function isAnyFileMatched(globs: string[], files: string[]): boolean {
   const patterns = globs.map((glob) => glob.replace(/^\.\//, ''))
   return files.some((file) => {
     const undotted = file.replace(/(^|\/)\./g, '$1')
@@ -34,23 +34,23 @@ export interface GateOptions {
    * The files the item changed: with `changed_only`, a check or group whose `paths` match none
    * of them is skipped. Undefined or empty, every check runs.
    */
-  changed?: string[]
+  changedFiles?: string[]
   /** Hears of each skip; each check skipped also gets a log file saying so. */
-  onSkip?: (text: string) => void
+  onCheckSkipped?: (text: string) => void
 }
 
-export async function runGate(gate: Gate, cwd: string, logFolder: string, { supervisor, item, node, env = {}, signal, changed, onSkip }: GateOptions): Promise<GateResult> {
+export async function runGate(gate: Gate, cwd: string, logFolder: string, { supervisor, item, node, env = {}, signal, changedFiles, onCheckSkipped }: GateOptions): Promise<GateResult> {
   const abort = new AbortController()
   const stop = (): void => abort.abort()
   if (signal?.aborted) stop()
   else signal?.addEventListener('abort', stop, { once: true })
   let firstFailure: GateResult | undefined
 
-  const filtered = gate.changed_only === true && changed !== undefined && changed.length > 0
+  const isPathFiltered = gate.changed_only === true && changedFiles !== undefined && changedFiles.length > 0
   const runCheckOrGroup = async (check: CheckOrGroup): Promise<void> => {
-    if (filtered && check.paths !== undefined && !touches(check.paths, changed)) {
+    if (isPathFiltered && check.paths !== undefined && !isAnyFileMatched(check.paths, changedFiles)) {
       const why = `no changed file matches ${check.paths.join(', ')}`
-      onSkip?.(`${'run' in check ? 'check' : 'group'} ${check.id} skipped · ${why}`)
+      onCheckSkipped?.(`${'run' in check ? 'check' : 'group'} ${check.id} skipped · ${why}`)
       const skipAll = (entry: CheckOrGroup): void => {
         if ('run' in entry) writeFileSync(join(logFolder, `${entry.id}.log`), `skipped: ${why}\n`)
         else for (const child of 'parallel' in entry ? entry.parallel : entry.checks) skipAll(child)
@@ -73,7 +73,7 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string, { supe
       const result = await supervisor.run(check.run, {
         cwd: checkCwd, item, node, env: { ...process.env, ...env }, timeoutMs, signal: abort.signal,
       })
-      if (!result.timedOut) return result
+      if (!result.hasTimedOut) return result
       return { exitCode: result.exitCode || 1, combined: `${result.combined}timed out after ${timeout}\n` }
     }
     let result = await run()
@@ -84,7 +84,7 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string, { supe
     }
     writeFileSync(join(logFolder, `${check.id}.log`), log)
     if (result.exitCode !== 0 && !firstFailure) {
-      firstFailure = { ok: false, check: check.id, failure: tail(result.combined) }
+      firstFailure = { ok: false, checkId: check.id, failure: readLastLines(result.combined) }
       abort.abort()
     }
   }

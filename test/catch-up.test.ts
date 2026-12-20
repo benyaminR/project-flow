@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { TestRepo, waitFor } from './test-repo.ts'
 
 /** A shell loop that waits until `pattern` shows up in the run's events.log. */
-const until = (repo: TestRepo, pattern: string): string =>
+const waitForEventCommand = (repo: TestRepo, pattern: string): string =>
   `until grep -Eq "${pattern}" ${repo.runHome('hello')}/events.log; do sleep 0.05; done`
 
 /**
@@ -13,7 +13,7 @@ const until = (repo: TestRepo, pattern: string): string =>
  * so b's retry of implement is the first moment a.txt could reach b's worktree. Each implement
  * notes whether it sees a.txt.
  */
-const retryAfterGreen = (repo: TestRepo, catchUp: string): string => `
+const buildRetryAfterGreenFlow = (repo: TestRepo, catchUp: string): string => `
 run_branch: pf/hello
 nodes:
   - id: discover
@@ -28,7 +28,7 @@ ${catchUp}
         shell: 'if [ -f a.txt ]; then echo yes; else echo no; fi >> ${repo.home}/{{item.id}}-seen; echo {{item.id}} > {{item.id}}.txt'
       - id: check
         retry_from: implement
-        shell: 'if [ {{item.id}} = b ] && [ ! -f ${repo.home}/b-red ]; then touch ${repo.home}/b-red; ${until(repo, '  a +integrate#1 +ok')}; exit 1; fi'
+        shell: 'if [ {{item.id}} = b ] && [ ! -f ${repo.home}/b-red ]; then touch ${repo.home}/b-red; ${waitForEventCommand(repo, '  a +integrate#1 +ok')}; exit 1; fi'
       - id: integrate
         lock: merge
         nodes:
@@ -38,7 +38,7 @@ ${catchUp}
 
 test('with catch_up, the last green commit is merged into the item branch before each retry, not before the first run', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', retryAfterGreen(repo, '    catch_up: true'))
+  repo.writeFlow('hello', buildRetryAfterGreenFlow(repo, '    catch_up: true'))
 
   const r = repo.cli('start', 'hello')
 
@@ -51,7 +51,7 @@ test('with catch_up, the last green commit is merged into the item branch before
 
 test('without catch_up, a retry never merges the last green commit', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', retryAfterGreen(repo, ''))
+  repo.writeFlow('hello', buildRetryAfterGreenFlow(repo, ''))
 
   const r = repo.cli('start', 'hello')
 
@@ -63,7 +63,7 @@ test('without catch_up, a retry never merges the last green commit', () => {
  * a and b both write shared.txt, so b catching up with a's green merge conflicts. b's first check
  * fails only once a's merge went green. `resolve` is the flow's conflict handler.
  */
-const conflictOnRetry = (repo: TestRepo, resolve: string, maxRuns = 2): string => `
+const buildConflictOnRetryFlow = (repo: TestRepo, resolve: string, maxRuns = 2): string => `
 run_branch: pf/hello
 handlers:
   - id: resolve
@@ -82,7 +82,7 @@ nodes:
         shell: 'echo {{item.id}} >> ${repo.home}/{{item.id}}-runs; [ -f {{item.id}}.txt ] || echo {{item.id}} > shared.txt; echo {{item.id}} > {{item.id}}.txt'
       - id: check
         retry_from: implement
-        shell: 'if [ {{item.id}} = b ] && [ ! -f ${repo.home}/b-red ]; then touch ${repo.home}/b-red; ${until(repo, '  a +integrate#1 +ok')}; exit 1; fi'
+        shell: 'if [ {{item.id}} = b ] && [ ! -f ${repo.home}/b-red ]; then touch ${repo.home}/b-red; ${waitForEventCommand(repo, '  a +integrate#1 +ok')}; exit 1; fi'
       - id: integrate
         lock: merge
         nodes:
@@ -92,7 +92,7 @@ nodes:
 
 test('a catch-up conflict runs the catch_up_on_failure handlers in the item\'s worktree; cleared, the merge is committed and the retry goes ahead', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', conflictOnRetry(repo, `printf "a\\\\nb\\\\n" > shared.txt; echo "{{item.id}} {{last_failure}}" > ${repo.home}/resolve-saw; pwd -P`))
+  repo.writeFlow('hello', buildConflictOnRetryFlow(repo, `printf "a\\\\nb\\\\n" > shared.txt; echo "{{item.id}} {{last_failure}}" > ${repo.home}/resolve-saw; pwd -P`))
 
   const r = repo.cli('start', 'hello')
 
@@ -109,7 +109,7 @@ test('a catch-up conflict runs the catch_up_on_failure handlers in the item\'s w
 
 test('an unresolved catch-up conflict aborts the catch-up merge and uses up a run of the retry target\'s budget', () => {
   const repo = new TestRepo()
-  repo.writeFlow('hello', conflictOnRetry(repo, 'true', 2))
+  repo.writeFlow('hello', buildConflictOnRetryFlow(repo, 'true', 2))
 
   const r = repo.cli('start', 'hello')
 
@@ -129,7 +129,7 @@ test('an unresolved catch-up conflict aborts the catch-up merge and uses up a ru
 test('a catch-up stopped while its conflict handler runs is done again on resume, before the retry target runs', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const h = repo.home
-  repo.writeFlow('hello', conflictOnRetry(repo, `if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; printf "a\\\\nb\\\\n" > shared.txt`))
+  repo.writeFlow('hello', buildConflictOnRetryFlow(repo, `if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; printf "a\\\\nb\\\\n" > shared.txt`))
   const live = repo.spawnCli('start', 'hello')
   await waitFor('the conflict handler to be ready', () => existsSync(join(h, 'ready')))
   live.child.kill('SIGINT')
@@ -145,5 +145,5 @@ test('a catch-up stopped while its conflict handler runs is done again on resume
   assert.equal(readFileSync(join(h, 'b-runs'), 'utf8'), 'b\nb\n', 'the retry ran once, after the catch-up')
   const s = JSON.parse(repo.runFile('hello', 'state.json'))
   assert.equal(s.nodes.units.items.b.nodes.resolve.runs, 2)
-  assert.equal(s.nodes.units.items.b.catchingUpFor, undefined)
+  assert.equal(s.nodes.units.items.b.catchUpTarget, undefined)
 })

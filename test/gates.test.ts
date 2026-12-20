@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { TestRepo } from './test-repo.ts'
 
 /** A file a check wrote in the run worktree (gates never commit). */
-function worktreeFile(repo: TestRepo, runId: string, path: string): string {
+function readWorktreeFile(repo: TestRepo, runId: string, path: string): string {
   return readFileSync(join(repo.runHome(runId), 'run', path), 'utf8')
 }
 
@@ -28,7 +28,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(worktreeFile(repo, 'g', 'order.txt'), 'one\ntwo\nthree\n')
+  assert.equal(readWorktreeFile(repo, 'g', 'order.txt'), 'one\ntwo\nthree\n')
   const state = JSON.parse(repo.runFile('g', 'state.json'))
   assert.equal(state.nodes.check.status, 'done')
 })
@@ -67,7 +67,7 @@ nodes:
 })
 
 /** A check that marks itself ready, then waits (bounded) for another check's mark: it passes only if both run at once. */
-const rendezvous = (me: string, other: string): string =>
+const buildRendezvousCommand = (me: string, other: string): string =>
   `"touch ${me}.ready; i=0; while [ ! -f ${other}.ready ]; do i=$((i+1)); [ $i -gt 400 ] && exit 1; sleep 0.05; done; echo ${me} >> order.txt"`
 
 test('a parallel: group runs its checks together, a checks: group runs them in order, and groups nest', () => {
@@ -80,10 +80,10 @@ gates:
       - { id: restore, run: echo restore >> order.txt }
       - id: all
         parallel:
-          - { id: left, run: ${rendezvous('left', 'right')} }
+          - { id: left, run: ${buildRendezvousCommand('left', 'right')} }
           - id: backend
             checks:
-              - { id: right, run: ${rendezvous('right', 'left')} }
+              - { id: right, run: ${buildRendezvousCommand('right', 'left')} }
               - { id: after_right, run: echo after_right >> order.txt }
       - { id: last, run: echo last >> order.txt }
 nodes:
@@ -94,7 +94,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const order = worktreeFile(repo, 'g', 'order.txt').trimEnd().split('\n')
+  const order = readWorktreeFile(repo, 'g', 'order.txt').trimEnd().split('\n')
   assert.equal(order[0], 'restore')
   assert.deepEqual(order.slice(1, 4).sort(), ['after_right', 'left', 'right'])
   assert.ok(order.indexOf('right') < order.indexOf('after_right'), order.join(','))
@@ -135,11 +135,11 @@ nodes:
 })
 
 /** Counts its runs in `<name>.runs`, prints `say`, and fails on its first `failures` runs. */
-const flaky = (name: string, failures: number, say: string): string =>
+const buildFlakyCommand = (name: string, failures: number, say: string): string =>
   `"echo run >> ${name}.runs; [ $(wc -l < ${name}.runs) -gt ${failures} ] && exit 0; echo '${say}'; exit 1"`
 
-const runs = (repo: TestRepo, name: string): number =>
-  worktreeFile(repo, 'g', `${name}.runs`).trimEnd().split('\n').length
+const readRunCount = (repo: TestRepo, name: string): number =>
+  readWorktreeFile(repo, 'g', `${name}.runs`).trimEnd().split('\n').length
 
 test('retry_on runs a check again once when its output matches, and only once', () => {
   const repo = new TestRepo()
@@ -149,8 +149,8 @@ gates:
   ci:
     retry_on: "Test host process crashed|Test Run Aborted"
     checks:
-      - { id: crashes_once, run: ${flaky('crashes_once', 1, 'Test host process crashed')} }
-      - { id: crashes_twice, run: ${flaky('crashes_twice', 2, 'oh no, Test Run Aborted')} }
+      - { id: crashes_once, run: ${buildFlakyCommand('crashes_once', 1, 'Test host process crashed')} }
+      - { id: crashes_twice, run: ${buildFlakyCommand('crashes_twice', 2, 'oh no, Test Run Aborted')} }
 nodes:
   - id: check
     gate: ci
@@ -159,8 +159,8 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  assert.equal(runs(repo, 'crashes_once'), 2)
-  assert.equal(runs(repo, 'crashes_twice'), 2)
+  assert.equal(readRunCount(repo, 'crashes_once'), 2)
+  assert.equal(readRunCount(repo, 'crashes_twice'), 2)
   const state = JSON.parse(repo.runFile('g', 'state.json'))
   assert.match(state.nodes.check.failure, /crashes_twice/)
 })
@@ -173,7 +173,7 @@ gates:
   ci:
     retry_on: "Test host process crashed"
     checks:
-      - { id: real_failure, run: ${flaky('real_failure', 1, 'Assert.Equal failed')} }
+      - { id: real_failure, run: ${buildFlakyCommand('real_failure', 1, 'Assert.Equal failed')} }
 nodes:
   - id: check
     gate: ci
@@ -182,7 +182,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  assert.equal(runs(repo, 'real_failure'), 1)
+  assert.equal(readRunCount(repo, 'real_failure'), 1)
 })
 
 test('a check\'s own retry_on overrides the gate\'s', () => {
@@ -193,9 +193,9 @@ gates:
   ci:
     retry_on: "gate flake"
     checks:
-      - { id: own, retry_on: "check flake", run: ${flaky('own', 1, 'check flake')} }
-      - { id: inherits, run: ${flaky('inherits', 1, 'gate flake')} }
-      - { id: overridden, retry_on: "check flake", run: ${flaky('overridden', 1, 'gate flake')} }
+      - { id: own, retry_on: "check flake", run: ${buildFlakyCommand('own', 1, 'check flake')} }
+      - { id: inherits, run: ${buildFlakyCommand('inherits', 1, 'gate flake')} }
+      - { id: overridden, retry_on: "check flake", run: ${buildFlakyCommand('overridden', 1, 'gate flake')} }
 nodes:
   - id: check
     gate: ci
@@ -204,9 +204,9 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  assert.equal(runs(repo, 'own'), 2)
-  assert.equal(runs(repo, 'inherits'), 2)
-  assert.equal(runs(repo, 'overridden'), 1)
+  assert.equal(readRunCount(repo, 'own'), 2)
+  assert.equal(readRunCount(repo, 'inherits'), 2)
+  assert.equal(readRunCount(repo, 'overridden'), 1)
   assert.match(JSON.parse(repo.runFile('g', 'state.json')).nodes.check.failure, /overridden/)
 })
 
@@ -228,7 +228,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  assert.equal(worktreeFile(repo, 'g', 'patient.txt'), 'patient\n')
+  assert.equal(readWorktreeFile(repo, 'g', 'patient.txt'), 'patient\n')
   const failure = JSON.parse(repo.runFile('g', 'state.json')).nodes.check.failure
   assert.match(failure, /stuck/)
   assert.match(failure, /timed out after 1s/)
@@ -255,7 +255,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(worktreeFile(repo, 'g', 'services/api/where.txt'), join(repo.runHome('g'), 'run', 'services/api') + '\n')
+  assert.equal(readWorktreeFile(repo, 'g', 'services/api/where.txt'), join(repo.runHome('g'), 'run', 'services/api') + '\n')
 })
 
 test('a check whose cwd does not exist fails the gate instead of crashing the run', () => {
@@ -280,7 +280,7 @@ nodes:
 })
 
 /** A flow whose one item changes the given files, then runs a changed_only gate recording each check it runs. */
-const pathFilterFlow = (touch: string, gate: string): string => `
+const buildPathFilterFlow = (touch: string, gate: string): string => `
 run_branch: pf/g
 gates:
   ci:
@@ -297,13 +297,13 @@ nodes:
         gate: ci
 `
 
-const ranChecks = (ran: string): string[] =>
+const readRanChecks = (ran: string): string[] =>
   existsSync(ran) ? readFileSync(ran, 'utf8').trimEnd().split('\n').sort() : []
 
 test('a changed_only gate skips checks whose paths match none of the files the item changed', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', buildPathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     changed_only: true
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
@@ -314,13 +314,13 @@ test('a changed_only gate skips checks whose paths match none of the files the i
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['always', 'mobile'])
+  assert.deepEqual(readRanChecks(ran), ['always', 'mobile'])
 })
 
 test('a skipped group skips everything inside it, and skipped checks show as skipped in the logs', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', buildPathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     changed_only: true
     checks:
       - id: backend
@@ -338,7 +338,7 @@ test('a skipped group skips everything inside it, and skipped checks show as ski
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['lint'])
+  assert.deepEqual(readRanChecks(ran), ['lint'])
   const events = repo.runFile('g', 'events.log')
   assert.match(events, / {2}a +check#1 +skip +group backend skipped · no changed file matches src\/\*\*/)
   assert.match(events, / {2}a +check#1 +skip +check e2e skipped · no changed file matches e2e\/\*\*/)
@@ -373,7 +373,7 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
+  assert.deepEqual(readRanChecks(ran), ['backend', 'mobile'])
 })
 
 test('paths match dotfiles, globs starting with ./, and the old path of a moved file', () => {
@@ -405,13 +405,13 @@ nodes:
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
+  assert.deepEqual(readRanChecks(ran), ['backend', 'mobile'])
 })
 
 test('an item that changed no files runs every check', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow('true', `
+  repo.writeFlow('g', buildPathFilterFlow('true', `
     changed_only: true
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
@@ -424,14 +424,14 @@ test('an item that changed no files runs every check', () => {
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['backend', 'lint'])
+  assert.deepEqual(readRanChecks(ran), ['backend', 'lint'])
   assert.doesNotMatch(repo.runFile('g', 'events.log'), /skip/)
 })
 
 test('a gate without changed_only ignores paths', () => {
   const repo = new TestRepo()
   const ran = join(repo.home, 'ran.txt')
-  repo.writeFlow('g', pathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
+  repo.writeFlow('g', buildPathFilterFlow('mkdir -p app && echo hi > app/screen.txt', `
     checks:
       - { id: backend, paths: ["src/**"], run: "echo backend >> ${ran}" }
       - { id: mobile, paths: ["app/**"], run: "echo mobile >> ${ran}" }
@@ -440,7 +440,7 @@ test('a gate without changed_only ignores paths', () => {
   const r = repo.cli('start', 'g')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
+  assert.deepEqual(readRanChecks(ran), ['backend', 'mobile'])
 })
 
 for (const [where, defaults, nodeTimeout] of [

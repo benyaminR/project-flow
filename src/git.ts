@@ -4,64 +4,64 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
-export function git(cwd: string, ...args: string[]): string {
+export function runGit(cwd: string, ...args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
   if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr.trim()}`)
   return r.stdout.trim()
 }
 
-export function repoRoot(cwd: string): string {
-  return git(cwd, 'rev-parse', '--show-toplevel')
+export function readRepoRoot(cwd: string): string {
+  return runGit(cwd, 'rev-parse', '--show-toplevel')
 }
 
 /** The repo's name, the same from its main checkout and from any linked worktree. */
-export function repoName(repo: string): string {
-  const commonDir = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+export function readRepoName(repo: string): string {
+  const commonDir = runGit(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   return basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
 }
 
 export function addRunWorktree(repo: string, worktree: string, branch: string, base: string): void {
-  git(repo, 'worktree', 'add', '-q', '-b', branch, worktree, base)
+  runGit(repo, 'worktree', 'add', '-q', '-b', branch, worktree, base)
 }
 
 /** An item's worktree on its own item branch, started from `startSha`. */
 export function addItemWorktree(repo: string, worktree: string, branch: string, startSha: string): void {
-  git(repo, 'worktree', 'add', '-q', '-b', branch, worktree, startSha)
+  runGit(repo, 'worktree', 'add', '-q', '-b', branch, worktree, startSha)
 }
 
-/** Removes a finished item's worktree and its item branch. */
-export function removeItemWorktree(repo: string, worktree: string, branch: string): void {
-  git(repo, 'worktree', 'remove', '--force', worktree)
-  git(repo, 'branch', '-D', '-q', branch)
+/** Removes the worktree and item branch of an item that is done. */
+export function removeItemWorktreeAndBranch(repo: string, worktree: string, branch: string): void {
+  runGit(repo, 'worktree', 'remove', '--force', worktree)
+  runGit(repo, 'branch', '-D', '-q', branch)
 }
 
 /** Commits everything the node left behind, if anything. Returns the new sha, or null. */
 export function commitIfChanged(worktree: string, message: string): string | null {
   // A merge in progress is the merge node's to conclude or abort, never a node's commit.
-  if (mergeInProgress(worktree)) return null
-  git(worktree, 'add', '-A')
-  if (git(worktree, 'status', '--porcelain') === '') return null
-  git(worktree, 'commit', '-q', '-m', message)
-  return git(worktree, 'rev-parse', 'HEAD')
+  if (isMergeInProgress(worktree)) return null
+  runGit(worktree, 'add', '-A')
+  if (runGit(worktree, 'status', '--porcelain') === '') return null
+  runGit(worktree, 'commit', '-q', '-m', message)
+  return runGit(worktree, 'rev-parse', 'HEAD')
 }
 
-function refExists(repo: string, ref: string): boolean {
+function hasRef(repo: string, ref: string): boolean {
   return spawnSync('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { cwd: repo }).status === 0
 }
 
-export function branchExists(repo: string, branch: string): boolean {
-  return refExists(repo, `refs/heads/${branch}`)
+export function hasBranch(repo: string, branch: string): boolean {
+  return hasRef(repo, `refs/heads/${branch}`)
 }
 
 /** The repo's default branch: origin's HEAD if known, else `main` or `master`, else HEAD. */
-export function defaultBranch(repo: string): string {
+export function readDefaultBranch(repo: string): string {
   const r = spawnSync('git', ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'], { cwd: repo, encoding: 'utf8' })
   if (r.status === 0 && r.stdout.trim()) return r.stdout.trim().replace(/^origin\//, '')
-  for (const name of ['main', 'master']) if (refExists(repo, `refs/heads/${name}`)) return name
+  for (const name of ['main', 'master']) if (hasRef(repo, `refs/heads/${name}`)) return name
   return 'HEAD'
 }
 
-function mergeInProgress(worktree: string): boolean {
+function isMergeInProgress(worktree: string): boolean {
   return spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status === 0
 }
 
@@ -71,10 +71,10 @@ function mergeInProgress(worktree: string): boolean {
  */
 export function mergeBranch(worktree: string, branch: string, message: string): { ok: true, sha: string } | { ok: false, conflicts: string[], output: string } {
   const r = spawnSync('git', ['merge', '--no-ff', '-m', message, branch], { cwd: worktree, encoding: 'utf8' })
-  if (r.status === 0) return { ok: true, sha: git(worktree, 'rev-parse', 'HEAD') }
+  if (r.status === 0) return { ok: true, sha: runGit(worktree, 'rev-parse', 'HEAD') }
   const output = `${r.stdout}${r.stderr}`.trim()
-  if (!mergeInProgress(worktree)) throw new Error(`git merge ${branch}: ${output}`)
-  return { ok: false, conflicts: git(worktree, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean), output }
+  if (!isMergeInProgress(worktree)) throw new Error(`git merge ${branch}: ${output}`)
+  return { ok: false, conflicts: runGit(worktree, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean), output }
 }
 
 const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m
@@ -85,24 +85,24 @@ const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m
  * A merge something else already ended is undone too: the branch goes back to `preSha`.
  */
 export function concludeMerge(worktree: string, files: string[], message: string, preSha: string): { ok: true, sha: string } | { ok: false, reason: string } {
-  if (!mergeInProgress(worktree)) {
-    git(worktree, 'reset', '-q', '--hard', preSha)
+  if (!isMergeInProgress(worktree)) {
+    runGit(worktree, 'reset', '-q', '--hard', preSha)
     return { ok: false, reason: 'the merge is no longer in progress' }
   }
   const marked = files.filter((f) => existsSync(join(worktree, f)) && CONFLICT_MARKER.test(readFileSync(join(worktree, f), 'utf8')))
   if (marked.length) {
-    git(worktree, 'merge', '--abort')
+    runGit(worktree, 'merge', '--abort')
     return { ok: false, reason: `conflict markers left in ${marked.join(', ')}` }
   }
-  git(worktree, 'add', '-A')
-  git(worktree, 'commit', '-q', '--no-edit', '-m', message)
-  return { ok: true, sha: git(worktree, 'rev-parse', 'HEAD') }
+  runGit(worktree, 'add', '-A')
+  runGit(worktree, 'commit', '-q', '--no-edit', '-m', message)
+  return { ok: true, sha: runGit(worktree, 'rev-parse', 'HEAD') }
 }
 
 /** Undoes a merge caught halfway (`git merge --abort`), so the branch is left clean. Returns whether there was one. */
-export function undoHalfwayMerge(worktree: string): boolean {
-  if (!mergeInProgress(worktree)) return false
-  git(worktree, 'merge', '--abort')
+export function abortMergeInProgress(worktree: string): boolean {
+  if (!isMergeInProgress(worktree)) return false
+  runGit(worktree, 'merge', '--abort')
   return true
 }
 
@@ -110,8 +110,8 @@ export function undoHalfwayMerge(worktree: string): boolean {
  * Every file changed in `worktree` since `sha`: committed, uncommitted and untracked. A moved
  * file counts at both its old and its new path.
  */
-export function changedFiles(worktree: string, sha: string): string[] {
-  const tracked = git(worktree, 'diff', '--name-only', '--no-renames', sha)
-  const untracked = git(worktree, 'ls-files', '--others', '--exclude-standard')
+export function readChangedFiles(worktree: string, sha: string): string[] {
+  const tracked = runGit(worktree, 'diff', '--name-only', '--no-renames', sha)
+  const untracked = runGit(worktree, 'ls-files', '--others', '--exclude-standard')
   return [...new Set([...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean))]
 }

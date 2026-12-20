@@ -63,8 +63,8 @@ test('each time a node runs it gets a log folder with its command and combined o
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.deepEqual(readdirSync(join(repo.runHome('hello'), 'logs', 'run')).sort(), ['first-1', 'second-1'])
   assert.equal(repo.runFile('hello', 'logs/run/second-1/command.sh'), 'echo out; echo err >&2\n')
-  assert.equal(repo.runFile('hello', 'logs/run/second-1/output.log'), 'out\nerr\n')
-  assert.equal(repo.runFile('hello', 'flow.yaml'), repo.read(`${NAMES.flowsDir}/hello.yaml`))
+  assert.equal(repo.runFile('hello', 'logs/run/second-1/combined.log'), 'out\nerr\n')
+  assert.equal(repo.runFile('hello', 'flow.yaml'), repo.read(`${NAMES.flowsFolder}/hello.yaml`))
 })
 
 test('state.json records the run and every node', () => {

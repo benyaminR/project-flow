@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { TestRepo } from './test-repo.ts'
 
-function refuses(yaml: string, message: RegExp): void {
+function assertRefused(yaml: string, message: RegExp): void {
   const repo = new TestRepo()
   repo.writeFlow('bad', yaml)
 
@@ -14,12 +14,12 @@ function refuses(yaml: string, message: RegExp): void {
   assert.equal(r.code, 2, r.stdout + r.stderr)
   assert.match(r.stderr, message)
   assert.equal(r.stdout, '', 'nothing ran')
-  assert.ok(!existsSync(join(repo.home, NAMES.runHome)), 'no run home is created')
+  assert.ok(!existsSync(join(repo.home, NAMES.homeFolder)), 'no run home is created')
   assert.equal(repo.git('branch', '--list', 'pf/bad'), '', 'no run branch is created')
 }
 
 test('an unknown top-level key is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodez: []
 nodes:
@@ -28,7 +28,7 @@ nodes:
 })
 
 test('an unknown key on a node is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran", retries: 3 }
@@ -52,7 +52,7 @@ nodes:
 })
 
 test('an x- key on a node is still unknown', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran", x-note: hi }
@@ -60,7 +60,7 @@ nodes:
 })
 
 test('a node without an id is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { shell: "touch ran" }
@@ -68,7 +68,7 @@ nodes:
 })
 
 test('a duplicate id is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran" }
@@ -77,7 +77,7 @@ nodes:
 })
 
 test('a node with no payload key is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, timeout: 5m }
@@ -85,7 +85,7 @@ nodes:
 })
 
 test('a timeout that is not a duration is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran", timeout: 5 minutes }
@@ -93,7 +93,7 @@ nodes:
 })
 
 test('a node with two payload keys is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran", agent: prompts/a.md }
@@ -101,7 +101,7 @@ nodes:
 })
 
 test('every flow error is reported at once', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodez: []
 nodes:
@@ -117,11 +117,11 @@ test('a flow that does not exist is refused', () => {
 
   assert.equal(r.code, 2)
   assert.match(r.stderr, /no flow "nope"/)
-  assert.ok(r.stderr.includes(`${NAMES.flowsDir}/nope.yaml`))
+  assert.ok(r.stderr.includes(`${NAMES.flowsFolder}/nope.yaml`))
 })
 
 test("a template that refers to a node that can't have run yet is refused", () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo {{b.output}}" }
@@ -130,7 +130,7 @@ nodes:
 })
 
 test('a template that refers to the node itself is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo {{a.status}}" }
@@ -138,7 +138,7 @@ nodes:
 })
 
 test('a template that refers to an unknown name is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo {{nope.output}}" }
@@ -146,7 +146,7 @@ nodes:
 })
 
 test('a template that refers to an undeclared input is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: "pf/{{inputs.spec}}"
 nodes:
   - { id: a, shell: "true" }
@@ -154,7 +154,7 @@ nodes:
 })
 
 test('a template that refers to a run field that does not exist is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo {{run.colour}}" }
@@ -162,7 +162,7 @@ nodes:
 })
 
 test("a template into a node needs that node's output or status", () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo hi" }
@@ -171,7 +171,7 @@ nodes:
 })
 
 test("run_branch can't refer to the run branch itself", () => {
-  refuses(`
+  assertRefused(`
 run_branch: "pf/{{run.branch}}"
 nodes:
   - { id: a, shell: "true" }
@@ -179,7 +179,7 @@ nodes:
 })
 
 test('a node can not take a name templates already use', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: inputs, shell: "true" }
@@ -188,7 +188,7 @@ nodes:
 })
 
 test('a template must name a field of inputs or run, and only an output has fields of its own', () => {
-  refuses(`
+  assertRefused(`
 inputs:
   spec: { type: string, default: "x" }
 run_branch: pf/bad
@@ -199,7 +199,7 @@ nodes:
 })
 
 test('a gate node naming an undefined gate is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -211,7 +211,7 @@ nodes:
 })
 
 test('a check id used twice within one gate is refused, even across nested groups', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -249,7 +249,7 @@ nodes:
 })
 
 test('a check without an id is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -261,7 +261,7 @@ nodes:
 })
 
 test('a check id that is not a plain file name is refused, since it names the check\'s log file', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -273,7 +273,7 @@ nodes:
 })
 
 test('a check without run is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -285,7 +285,7 @@ nodes:
 })
 
 test('an unknown key on a check is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -297,7 +297,7 @@ nodes:
 })
 
 test('a group with both parallel and checks is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -311,7 +311,7 @@ nodes:
 })
 
 test('a group whose parallel is not a list is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -323,7 +323,7 @@ nodes:
 })
 
 test('a gate without checks is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -334,7 +334,7 @@ nodes:
 })
 
 test('an unknown key on a gate is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -346,7 +346,7 @@ nodes:
 })
 
 test('gates that are not a map of named gates are refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   - { id: a, run: "true" }
@@ -356,7 +356,7 @@ nodes:
 })
 
 test('a retry_on that is not a valid regex is refused, on a gate or a check', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -369,7 +369,7 @@ nodes:
 })
 
 test('a timeout that is not a duration is refused, on a gate or a check', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -382,7 +382,7 @@ nodes:
 })
 
 test('a check whose run or cwd is not a string is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -394,7 +394,7 @@ nodes:
 })
 
 test('a changed_only that is not a boolean, or paths that are not a list of globs, are refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 gates:
   quick:
@@ -408,7 +408,7 @@ nodes:
 })
 
 test('referring to a node inside a for-each from outside it is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: discover, shell: "echo []" }
@@ -421,7 +421,7 @@ nodes:
 })
 
 test('item is only defined inside a for-each', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "echo {{item.id}}" }
@@ -429,7 +429,7 @@ nodes:
 })
 
 test('a nested for-each is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: discover, shell: "echo []" }
@@ -444,7 +444,7 @@ nodes:
 })
 
 test("a for-each must name an earlier node's output, and concurrency must be a whole number", () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - id: units
@@ -456,7 +456,7 @@ nodes:
 })
 
 test('retry_from must name an earlier node in the same body', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: setup, shell: "true" }
@@ -474,7 +474,7 @@ nodes:
 })
 
 test('max_runs must be a whole number above 0', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: implement, shell: "true", max_runs: 0 }
@@ -482,7 +482,7 @@ nodes:
 })
 
 test('max_runs is refused where it has no effect: on a block, a handler, or a node no retry_from names', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: cleanup, shell: "true", max_runs: 2 }
@@ -517,7 +517,7 @@ nodes:
 })
 
 test('last_failure anywhere but a retry target or a handler is refused', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: implement, shell: "true" }
@@ -526,7 +526,7 @@ nodes:
 })
 
 test('on_failure must name handlers by id', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: reset, shell: "true" }
@@ -538,7 +538,7 @@ nodes:
 })
 
 test('catch_up must be true or false, and catch_up_on_failure must name handlers by id', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: resolve, shell: "true" }
@@ -554,7 +554,7 @@ nodes:
 })
 
 test('a handler\'s templates are checked', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: reset, shell: "git reset --hard {{nowhere.output}}" }
@@ -564,7 +564,7 @@ nodes:
 })
 
 test('a handler can\'t be a block or send work back itself', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: reset, shell: "true" }
@@ -600,7 +600,7 @@ nodes:
 })
 
 test('retry_from can\'t name a block, and a block can\'t have retry_from', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - id: discover
@@ -615,7 +615,7 @@ nodes:
 })
 
 test('a handler\'s templates must resolve where each caller runs it', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 handlers:
   - { id: report, shell: "echo '{{item.id}} {{later.output}}'" }
@@ -626,7 +626,7 @@ nodes:
 })
 
 test('a merge and a lock only run inside a for-each, and a merge takes no settings', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - { id: merge, merge: {} }
@@ -645,7 +645,7 @@ nodes:
 })
 
 test('a lock block holds only nodes, and nodes inside it can send work back into the body around it', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - id: discover
@@ -664,7 +664,7 @@ nodes:
 })
 
 test('only a merge has pre_sha and merged_sha', () => {
-  refuses(`
+  assertRefused(`
 run_branch: pf/bad
 nodes:
   - id: discover

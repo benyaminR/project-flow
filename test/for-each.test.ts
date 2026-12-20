@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TestRepo } from './test-repo.ts'
 
-const state = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
+const readState = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
 
 test('a for-each runs its body once per item, each in its own item worktree on its own item branch', () => {
   const repo = new TestRepo()
@@ -24,14 +24,14 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   const start = repo.git('rev-parse', 'main')
   for (const [id, title] of [['a', 'Alpha'], ['b', 'Beta']]) {
     const item = s.nodes.units.items[id]
     assert.equal(item.status, 'done')
     const worktree = join(repo.runHome('hello'), 'worktrees', id)
     assert.equal(item.nodes.work.output, `${worktree}\npf/hello-${id}`)
-    assert.match(repo.runFile('hello', `logs/${id}/work-1/output.log`), new RegExp(`pf/hello-${id}`))
+    assert.match(repo.runFile('hello', `logs/${id}/work-1/combined.log`), new RegExp(`pf/hello-${id}`))
     assert.match(repo.runFile('hello', `logs/${id}/work-1/command.sh`), new RegExp(`${title} pf/hello-${id} ${worktree} ${start}`))
     assert.equal(existsSync(worktree), false, 'a done item\'s worktree is removed')
     assert.equal(repo.git('branch', '--list', `pf/hello-${id}`), '', 'a done item\'s branch is removed')
@@ -62,7 +62,7 @@ nodes:
     const r = repo.cli('start', 'hello')
 
     assert.equal(r.code, 4, r.stderr + r.stdout)
-    const s = state(repo, 'hello')
+    const s = readState(repo, 'hello')
     assert.equal(s.nodes.discover.status, 'failed')
     assert.match(s.nodes.discover.failure, error)
     assert.equal(s.nodes.units.status, 'pending')
@@ -100,7 +100,7 @@ nodes:
   assert.ok(existsSync(join(repo.home, 'seen-2')), 'two items ran at once')
 })
 
-test('an item starts only once every item it depends on has finished its whole body', () => {
+test('an item starts only once every item it depends on is done', () => {
   const repo = new TestRepo()
   const log = join(repo.home, 'order')
   repo.writeFlow('hello', `
@@ -122,7 +122,7 @@ nodes:
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['a:first', 'a:second', 'b:first', 'b:second', 'c:first', 'c:second'])
 })
 
-test("inside a for-each, <id>.output and <id>.status refer to this item's execution", () => {
+test("inside a for-each, <id>.output and <id>.status refer to this item's run", () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -139,12 +139,12 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.units.items.a.nodes.use.output, 'name-a done done')
   assert.equal(s.nodes.units.items.b.nodes.use.output, 'name-b done done')
 })
 
-test('a failing body node quarantines its item and everything downstream; unrelated items keep going and the group fails', () => {
+test('a failing body node quarantines its item and everything downstream; unrelated items keep going and the for-each fails', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -164,7 +164,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.status, 'waiting')
   assert.equal(s.reason, 'needs-you')
   const items = s.nodes.units.items
@@ -216,7 +216,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const items = state(repo, 'hello').nodes.units.items
+  const items = readState(repo, 'hello').nodes.units.items
   assert.equal(items.a.status, 'quarantined')
   assert.equal(items.a.reason, 'missing dependency zz')
   assert.equal(items.b.status, 'quarantined')
@@ -242,7 +242,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const items = state(repo, 'hello').nodes.units.items
+  const items = readState(repo, 'hello').nodes.units.items
   for (const id of ['a', 'b', 'c']) {
     assert.equal(items[id].status, 'quarantined')
     assert.match(items[id].reason, /^deadlock: dependency cycle /)
@@ -270,7 +270,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.status, 'waiting')
   assert.equal(s.reason, 'needs-you')
   assert.equal(s.nodes.units.status, 'failed')
@@ -296,7 +296,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const items = state(repo, 'hello').nodes.units.items
+  const items = readState(repo, 'hello').nodes.units.items
   assert.equal(items.a.status, 'done')
   assert.equal(items.b.status, 'quarantined')
   assert.equal(items.b.reason, 'item_branch: "pf/hello-ui" is already item a\'s branch')
@@ -321,7 +321,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const items = state(repo, 'hello').nodes.units.items
+  const items = readState(repo, 'hello').nodes.units.items
   assert.equal(items.a.status, 'quarantined')
   assert.equal(items.a.reason, 'item worktree not created')
   assert.match(items.a.failure, /already exists/)
@@ -349,7 +349,7 @@ nodes:
 
   assert.notEqual(r.code, 0, r.stderr + r.stdout)
   assert.ok(Date.now() - started < 30_000, 'the for-each did not wait for its item')
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.units.status, 'failed')
   assert.match(s.nodes.units.failure, /timed out after 1s/)
   assert.equal(s.nodes.units.items.a.status, 'pending')

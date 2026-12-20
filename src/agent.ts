@@ -14,7 +14,7 @@ export interface AgentRequest {
   logFolder: string
   timeoutMs?: number
   /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
-  onTool?: (summary: string) => void
+  onToolCalled?: (summary: string) => void
   /** Fires when the run stops: the session's process group gets TERM, then KILL after 5 s. */
   signal?: AbortSignal
   /** Starts the session, so that it is recorded and killed like every other child of the run. */
@@ -25,7 +25,7 @@ export interface AgentRequest {
 }
 
 export type AgentResult = {
-  result: 'success' | 'failure' | 'timeout' | 'usage-limit'
+  outcome: 'success' | 'failure' | 'timeout' | 'usage-limit'
   /** When the usage limit resets, if the session said; only with `usage-limit`. */
   resetsAt?: Date
   output: string
@@ -36,12 +36,12 @@ export type AgentResult = {
 /** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
 export interface SessionLauncher {
   /** Null if the user is logged in, else why not. */
-  checkLogin(): string | null
+  readLoginProblem(): string | null
   run(request: AgentRequest): Promise<AgentResult>
 }
 
 /** Appended to every session's system prompt, so no flow can forget or remove it. */
-export function preamble(worktree: string): string {
+export function buildPreamble(worktree: string): string {
   return [
     'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
@@ -55,26 +55,26 @@ export function preamble(worktree: string): string {
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
 export class ClaudeCli implements SessionLauncher {
-  checkLogin(): string | null {
+  readLoginProblem(): string | null {
     const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
     if (r.error) return `could not run claude auth status: ${r.error.message}`
-    let loggedIn = false
+    let isLoggedIn = false
     try {
-      loggedIn = JSON.parse(r.stdout).loggedIn === true
+      isLoggedIn = JSON.parse(r.stdout).loggedIn === true
     } catch {
       // not JSON: not logged in as far as we can tell
     }
-    return r.status === 0 && loggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
+    return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onTool, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
       '--strict-mcp-config',
-      '--append-system-prompt', preamble(cwd),
+      '--append-system-prompt', buildPreamble(cwd),
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
     const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
@@ -82,8 +82,8 @@ export class ClaudeCli implements SessionLauncher {
     // A CLI that dies before its first stream-json line says why only here.
     const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
     let buffer = ''
-    let final: Record<string, unknown> | undefined
-    let rejection: { resetsAt?: Date } | undefined
+    let resultEvent: Record<string, unknown> | undefined
+    let usageLimit: { resetsAt?: Date } | undefined
     const onLine = (line: string): void => {
       if (!line.trim().startsWith('{')) return
       let event: Record<string, unknown>
@@ -92,17 +92,17 @@ export class ClaudeCli implements SessionLauncher {
       } catch {
         return
       }
-      if (event.type === 'result') final = event
+      if (event.type === 'result') resultEvent = event
       // Only the limit itself being rejected stops a session; a rejected overage (with the
       // limit still allowed) is not a usage limit.
       if (event.type === 'rate_limit_event') {
         const info = (event.rate_limit_info ?? {}) as { status?: unknown, resetsAt?: unknown }
-        if (info.status === 'rejected') rejection = { resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000) : undefined }
+        if (info.status === 'rejected') usageLimit = { resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000) : undefined }
       }
-      if (event.type === 'assistant' && onTool) {
+      if (event.type === 'assistant' && onToolCalled) {
         const content = (event.message as { content?: unknown } | undefined)?.content
         for (const block of Array.isArray(content) ? content : []) {
-          if (block?.type === 'tool_use') onTool(summariseTool(String(block.name), block.input ?? {}, cwd))
+          if (block?.type === 'tool_use') onToolCalled(summariseToolCall(String(block.name), block.input ?? {}, cwd))
         }
       }
     }
@@ -120,21 +120,21 @@ export class ClaudeCli implements SessionLauncher {
     onLine(buffer)
     transcript.end()
     stderr.end()
-    const ok = child.exitCode === 0 && final !== undefined && final.is_error !== true
-    const output = typeof final?.result === 'string' ? final.result : ''
+    const isSuccess = child.exitCode === 0 && resultEvent !== undefined && resultEvent.is_error !== true
+    const output = typeof resultEvent?.result === 'string' ? resultEvent.result : ''
     writeFileSync(join(logFolder, 'output.txt'), output)
     return {
-      result: child.timedOut ? 'timeout' : ok ? 'success' : rejection ? 'usage-limit' : 'failure',
-      ...(!ok && rejection?.resetsAt && { resetsAt: rejection.resetsAt }),
+      outcome: child.hasTimedOut ? 'timeout' : isSuccess ? 'success' : usageLimit ? 'usage-limit' : 'failure',
+      ...(!isSuccess && usageLimit?.resetsAt && { resetsAt: usageLimit.resetsAt }),
       output,
-      turns: typeof final?.num_turns === 'number' ? final.num_turns : null,
+      turns: typeof resultEvent?.num_turns === 'number' ? resultEvent.num_turns : null,
       durationMs: Date.now() - started,
     }
   }
 }
 
 /** `Read GLOSSARY.md`, `Bash npm test`, `Grep Session src/`: the tool and what it works on, on one line. */
-export function summariseTool(name: string, input: Record<string, unknown>, cwd: string): string {
+export function summariseToolCall(name: string, input: Record<string, unknown>, cwd: string): string {
   const strings = (...keys: string[]): string[] => keys.map((k) => input[k]).filter((v): v is string => typeof v === 'string' && v !== '')
   const target = strings('file_path', 'notebook_path', 'command', 'pattern', 'path', 'url', 'query', 'description', 'prompt')
     .slice(0, name === 'Grep' || name === 'Glob' ? 2 : 1)

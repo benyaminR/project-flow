@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TestRepo } from './test-repo.ts'
 
-const state = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
+const readState = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
 
 /** A shell loop that waits until `pattern` shows up in the run's events.log. */
-const until = (repo: TestRepo, pattern: string): string =>
+const waitForEventCommand = (repo: TestRepo, pattern: string): string =>
   `until grep -Eq "${pattern}" ${repo.runHome('hello')}/events.log; do sleep 0.05; done`
 
 test('a lock lets one item through at a time, first come first served', () => {
@@ -24,12 +24,12 @@ nodes:
     concurrency: 3
     nodes:
       - id: arrive
-        shell: 'case {{item.id}} in b) until [ -f ${h}/in-c ]; do sleep 0.05; done;; a) ${until(repo, '  b +integrate#1 +wait')};; esac'
+        shell: 'case {{item.id}} in b) until [ -f ${h}/in-c ]; do sleep 0.05; done;; a) ${waitForEventCommand(repo, '  b +integrate#1 +wait')};; esac'
       - id: integrate
         lock: merge
         nodes:
           - id: hold
-            shell: 'echo in-{{item.id}} >> ${h}/order; touch ${h}/in-{{item.id}}; if [ {{item.id}} = c ]; then ${until(repo, '  a +integrate#1 +wait')}; fi; echo out-{{item.id}} >> ${h}/order'
+            shell: 'echo in-{{item.id}} >> ${h}/order; touch ${h}/in-{{item.id}}; if [ {{item.id}} = c ]; then ${waitForEventCommand(repo, '  a +integrate#1 +wait')}; fi; echo out-{{item.id}} >> ${h}/order'
 `)
 
   const r = repo.cli('start', 'hello')
@@ -61,7 +61,7 @@ nodes:
     nodes:
       - id: implement
         max_runs: 2
-        shell: 'echo {{item.id}} > {{item.id}}.txt; if [ {{item.id}} = a ] && [ ! -f ${h}/a-red ]; then touch ${h}/a-red bad; else rm -f bad; fi; [ {{item.id}} = a ] || ${until(repo, '  a +integrate#1 +start')}'
+        shell: 'echo {{item.id}} > {{item.id}}.txt; if [ {{item.id}} = a ] && [ ! -f ${h}/a-red ]; then touch ${h}/a-red bad; else rm -f bad; fi; [ {{item.id}} = a ] || ${waitForEventCommand(repo, '  a +integrate#1 +start')}'
       - id: integrate
         lock: merge
         nodes:
@@ -84,7 +84,7 @@ nodes:
   const files = repo.git('ls-tree', '--name-only', 'pf/hello').split('\n')
   assert.ok(files.includes('a.txt') && files.includes('b.txt'), `both merges are on the run branch: ${files.join(' ')}`)
   assert.ok(!files.includes('bad'), 'the red merge was reset away')
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.units.items.a.nodes.full_gate.runs, 2)
   assert.equal(s.nodes.units.items.a.nodes.reset.runs, 1)
   assert.equal(s.lastGreen, repo.git('rev-parse', 'pf/hello'))
@@ -113,7 +113,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   const aMerge = s.nodes.units.items.a.nodes.merge.mergedSha
   assert.notEqual(aMerge, base)
   assert.equal(s.nodes.units.items.b.startSha, aMerge, 'b starts from a\'s green merge')
@@ -134,7 +134,7 @@ nodes:
     concurrency: 2
     nodes:
       - id: implement
-        shell: 'echo {{item.id}} > {{item.id}}.txt; [ {{item.id}} = a ] || ${until(repo, '  a +integrate#1 +start')}'
+        shell: 'echo {{item.id}} > {{item.id}}.txt; [ {{item.id}} = a ] || ${waitForEventCommand(repo, '  a +integrate#1 +start')}'
       - id: integrate
         lock: merge
         nodes:
@@ -147,7 +147,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   const { a, b } = s.nodes.units.items
   assert.equal(a.status, 'quarantined')
   assert.equal(a.nodes.merge.status, 'done')
@@ -174,7 +174,7 @@ nodes:
         shell: '[ {{item.id}} = a ] || until [ -f ${h}/in-a ]; do sleep 0.05; done'
       - id: hold
         lock: merge
-        shell: 'echo in-{{item.id}} >> ${h}/order; touch ${h}/in-{{item.id}}; if [ {{item.id}} = a ]; then ${until(repo, '  b +hold#1 +wait')}; fi; echo out-{{item.id}} >> ${h}/order'
+        shell: 'echo in-{{item.id}} >> ${h}/order; touch ${h}/in-{{item.id}}; if [ {{item.id}} = a ]; then ${waitForEventCommand(repo, '  b +hold#1 +wait')}; fi; echo out-{{item.id}} >> ${h}/order'
 `)
 
   const r = repo.cli('start', 'hello')
@@ -217,7 +217,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.units.items.a.nodes.merge.runs, 2)
   assert.equal(s.lastGreen, repo.git('rev-parse', 'pf/hello'))
   assert.equal(s.lastGreen, s.nodes.units.items.a.nodes.merge.mergedSha)
@@ -244,7 +244,7 @@ nodes:
     concurrency: 2
     nodes:
       - id: work
-        shell: 'echo {{item.id}} > {{item.id}}.txt; if [ {{item.id}} = b ]; then ${until(repo, '  a +- +ok +item done')}; fi'
+        shell: 'echo {{item.id}} > {{item.id}}.txt; if [ {{item.id}} = b ]; then ${waitForEventCommand(repo, '  a +- +ok +item done')}; fi'
       - id: integrate
         lock: merge
         nodes:

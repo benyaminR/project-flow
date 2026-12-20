@@ -17,9 +17,9 @@ export interface CommandResult {
   /** Empty when the caller reads the output itself through `onStdout` or `onStderr`. */
   combined: string
   /** Set when the child was killed because it ran past its timeout. */
-  timedOut: boolean
+  hasTimedOut: boolean
   /** Set when the child was killed because the run is stopping, or its `signal` fired. */
-  stopped: boolean
+  isInterrupted: boolean
 }
 
 export interface SpawnOptions {
@@ -32,7 +32,7 @@ export interface SpawnOptions {
   onStderr?: (chunk: string) => void
 }
 
-interface Live { pid: number, item: string, node: string, stop: (now: boolean) => void }
+interface RunningChild { pid: number, item: string, node: string, stop: (isImmediate: boolean) => void }
 
 export function readRunProcesses(runHome: string): RunProcesses | null {
   const path = join(runHome, 'run.json')
@@ -88,12 +88,12 @@ function writeRunProcesses(runHome: string, processes: RunProcesses): void {
 export class Supervisor {
   /** Undefined in a dry run: nothing is recorded. */
   private readonly runHome: string | undefined
-  private readonly live = new Set<Live>()
-  stopping = false
+  private readonly live = new Set<RunningChild>()
+  isStopping = false
 
   constructor(runHome?: string) {
     this.runHome = runHome
-    this.record()
+    this.recordChildren()
   }
 
   /** Runs `sh -c command` in its own process group until it exits, times out or the run stops. */
@@ -114,8 +114,8 @@ export class Supervisor {
       const isOutputKept = opts.onStdout === undefined && opts.onStderr === undefined
       let stdout = ''
       let combined = ''
-      let timedOut = false
-      let stopped = false
+      let hasTimedOut = false
+      let isInterrupted = false
       let terminating: Promise<void> = Promise.resolve()
       child.stdout!.setEncoding('utf8').on('data', (d: string) => {
         opts.onStdout?.(d)
@@ -135,18 +135,18 @@ export class Supervisor {
         child.stdin!.on('error', () => {})
         child.stdin!.end(opts.stdin)
       }
-      const entry: Live = {
+      const entry: RunningChild = {
         pid, item: opts.item, node: opts.node,
-        stop: (now) => {
-          stopped = true
-          if (now) signalGroup(pid, 'SIGKILL')
+        stop: (isImmediate) => {
+          isInterrupted = true
+          if (isImmediate) signalGroup(pid, 'SIGKILL')
           else terminating = terminateGroup(pid)
         },
       }
       this.live.add(entry)
-      this.record()
+      this.recordChildren()
       const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => {
-        timedOut = true
+        hasTimedOut = true
         terminating = terminateGroup(pid)
       }, opts.timeoutMs)
       const onAbort = (): void => entry.stop(false)
@@ -159,21 +159,21 @@ export class Supervisor {
         // A stopped or timed-out child is done only once its whole process group is gone.
         void terminating.then(() => {
           this.live.delete(entry)
-          this.record()
-          resolve({ exitCode: code ?? 1, stdout, combined, timedOut, stopped })
+          this.recordChildren()
+          resolve({ exitCode: code ?? 1, stdout, combined, hasTimedOut, isInterrupted })
         })
       })
-      if (this.stopping) entry.stop(false)
+      if (this.isStopping) entry.stop(false)
     })
   }
 
   /** Stops every child: TERM then KILL after 5 s, or KILL at once when `now`. */
-  stopAll(now: boolean): void {
-    this.stopping = true
-    for (const entry of this.live) entry.stop(now)
+  stopAll(isImmediate: boolean): void {
+    this.isStopping = true
+    for (const entry of this.live) entry.stop(isImmediate)
   }
 
-  private record(): void {
+  private recordChildren(): void {
     if (this.runHome === undefined) return
     writeRunProcesses(this.runHome, {
       pid: process.pid,

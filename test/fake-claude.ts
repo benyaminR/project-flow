@@ -20,22 +20,22 @@ export interface FakeSession {
   /** Report a rejected usage limit that resets at this time (epoch seconds), then fail. */
   usageLimit?: { resetsAt: number }
   /** Report the overage as rejected while the usage limit itself still allows the session. */
-  overageRejected?: boolean
+  isOverageRejected?: boolean
   /** A shell command to run in the session's cwd, with the prompt in `$FAKE_CLAUDE_PROMPT`: its stdout is the result text, and a non-zero exit a failure result. */
   run?: string
   /** Hang until killed, with a child process in the same group (its pid goes to `hang-<n>.pid`). */
-  hang?: boolean
+  isHanging?: boolean
   /** With `hang`: ignore TERM, so only KILL ends the session. */
   isTermIgnored?: boolean
 }
 
 export interface FakeScript {
   /** `claude auth status` reports logged out. */
-  loggedOut?: boolean
+  isLoggedOut?: boolean
   sessions?: FakeSession[]
 }
 
-export interface FakeCall { argv: string[], cwd: string, prompt: string, env: Record<string, string | undefined> }
+export interface RecordedSession { argv: string[], cwd: string, prompt: string, env: Record<string, string | undefined> }
 
 const dir = process.env.FAKE_CLAUDE_DIR
 if (!dir) throw new Error('fake claude: FAKE_CLAUDE_DIR is not set')
@@ -44,14 +44,14 @@ const script: FakeScript = existsSync(scriptPath) ? JSON.parse(readFileSync(scri
 const argv = process.argv.slice(2)
 
 if (argv[0] === 'auth' && argv[1] === 'status') {
-  console.log(JSON.stringify({ loggedIn: !script.loggedOut, authMethod: script.loggedOut ? 'none' : 'claude.ai' }, null, 2))
-  process.exit(script.loggedOut ? 1 : 0)
+  console.log(JSON.stringify({ loggedIn: !script.isLoggedOut, authMethod: script.isLoggedOut ? 'none' : 'claude.ai' }, null, 2))
+  process.exit(script.isLoggedOut ? 1 : 0)
 }
 
 const callsPath = join(dir, 'calls.jsonl')
 const n = existsSync(callsPath) ? readFileSync(callsPath, 'utf8').split('\n').filter(Boolean).length : 0
 const prompt = readFileSync(0, 'utf8')
-const call: FakeCall = {
+const call: RecordedSession = {
   argv,
   cwd: process.cwd(),
   prompt,
@@ -72,10 +72,10 @@ for (const [path, content] of Object.entries(session.writes ?? {})) {
   mkdirSync(dirname(join(process.cwd(), path)), { recursive: true })
   writeFileSync(join(process.cwd(), path), content)
 }
-if (session.overageRejected) {
+if (session.isOverageRejected) {
   emit({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled' } })
 }
-if (session.hang) {
+if (session.isHanging) {
   if (session.isTermIgnored) process.on('SIGTERM', () => {})
   const child = spawn('sleep', ['600'], { stdio: 'ignore' })
   writeFileSync(join(dir, `hang-${n}.pid`), String(child.pid))

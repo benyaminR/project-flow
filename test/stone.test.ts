@@ -8,12 +8,12 @@ import { TestRepo, waitFor } from './test-repo.ts'
 
 const STONE = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'flow-schema', 'stone.yaml')
 
-test('Stone\'s draft flow loads unchanged and its dry run completes with stub prompts and scripts', () => {
+test('Stone\'s draft flow loads unchanged and its dry run completes with sample prompts and scripts', () => {
   const repo = new TestRepo()
   repo.git('branch', 'master')
   repo.writeFlow('stone', readFileSync(STONE, 'utf8'))
   for (const prompt of ['implement', 'review', 'conflict', 'spec-review', 'naming-audit']) {
-    repo.write(join(NAMES.flowsDir, 'prompts', `${prompt}.md`), `Stub ${prompt} prompt for spec {{inputs.spec}}.\n`)
+    repo.write(join(NAMES.flowsFolder, 'prompts', `${prompt}.md`), `Sample ${prompt} prompt for spec {{inputs.spec}}.\n`)
   }
   repo.write('.project-flow/scripts/discover.mjs', `console.log(JSON.stringify([
   { id: '101', title: 'Domain', body: 'Add the domain', depends_on: [] },
@@ -26,17 +26,17 @@ test('Stone\'s draft flow loads unchanged and its dry run completes with stub pr
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /RUN\s+run\s+discover\s+\$ node \.project-flow\/scripts\/discover\.mjs 412/)
   assert.match(r.stdout, /RUN\s+run\s+precheck\s+/)
-  assert.match(r.stdout, /STUBBED\s+101\s+implement\s+agent prompt:\n\s+Stub implement prompt for spec 412\./)
+  assert.match(r.stdout, /STUBBED\s+101\s+implement\s+agent prompt:\n\s+Sample implement prompt for spec 412\./)
   assert.match(r.stdout, /STUBBED\s+102\s+full_gate\s+gate full/)
   assert.match(r.stdout, /STUBBED\s+run\s+pr\s+\$ node \.project-flow\/scripts\/open-pr\.mjs 412 claude\/project-stone-412 master/)
-  assert.deepEqual(repo.claudeCalls(), [])
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.deepEqual(repo.claudeSessions(), [])
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
 })
 
 /**
  * A reduced, Stone-shaped flow: discover → install → baseline gate → per-item implement → gate →
  * review → gate → locked merge → reinstall → full gate → close, then two reports, then the PR script.
- * Scripts and prompts are stubs; every agent node runs the fake `claude`, which plays `agent.mjs`.
+ * Scripts and prompts are samples; every agent node runs the fake `claude`, which plays `agent.mjs`.
  */
 const STONE_SHAPED = `
 inputs:
@@ -188,7 +188,7 @@ function stoneShapedRepo(): TestRepo {
     'spec-review': 'spec-review {{discover.output}}\n',
     'naming-audit': 'naming-audit\n',
   }
-  for (const [name, prompt] of Object.entries(prompts)) repo.write(join(NAMES.flowsDir, 'prompts', `${name}.md`), prompt)
+  for (const [name, prompt] of Object.entries(prompts)) repo.write(join(NAMES.flowsFolder, 'prompts', `${name}.md`), prompt)
   repo.write('.project-flow/scripts/discover.mjs', `console.log(JSON.stringify([
   { id: 'a', title: 'Alpha' },
   { id: 'b', title: 'Beta', depends_on: [] },
@@ -204,7 +204,7 @@ function stoneShapedRepo(): TestRepo {
   return repo
 }
 
-const lines = (path: string): string[] => readFileSync(path, 'utf8').split('\n').filter(Boolean)
+const readLines = (path: string): string[] => readFileSync(path, 'utf8').split('\n').filter(Boolean)
 
 test('a Stone-shaped run with a dependency, a red gate, a merge conflict and a catch-up reaches finished, and the reports reach the PR script', { timeout: 120_000 }, () => {
   const repo = stoneShapedRepo()
@@ -229,7 +229,7 @@ test('a Stone-shaped run with a dependency, a red gate, a merge conflict and a c
   // c's red unit gate sent it back to implement with last_failure; its retry had caught up with b.
   assert.equal(items.c.nodes.implement.runs, 2)
   assert.match(readFileSync(join(h, 'implement-c'), 'utf8').split('---')[1], /last failure: .*clean[\s\S]*bad file left/)
-  assert.deepEqual(lines(join(h, 'c-saw-b')), ['false', 'true'])
+  assert.deepEqual(readLines(join(h, 'c-saw-b')), ['false', 'true'])
   assert.equal(items.a.nodes.implement.runs, 1)
   assert.equal(items.b.nodes.implement.runs, 1)
 
@@ -239,9 +239,9 @@ test('a Stone-shaped run with a dependency, a red gate, a merge conflict and a c
   assert.equal(items.b.nodes.merge.status, 'done')
 
   // Every item closed once, with its merged sha; install ran once for the run and once per item.
-  assert.deepEqual(lines(join(h, 'closed')).map((l) => l.split(' ')[0]).sort(), ['a', 'b', 'c'])
-  assert.deepEqual(lines(join(h, 'install')).sort(), ['a', 'b', 'c', 'run'])
-  assert.equal(lines(join(h, 'reinstall')).length, 3)
+  assert.deepEqual(readLines(join(h, 'closed')).map((l) => l.split(' ')[0]).sort(), ['a', 'b', 'c'])
+  assert.deepEqual(readLines(join(h, 'install')).sort(), ['a', 'b', 'c', 'run'])
+  assert.equal(readLines(join(h, 'reinstall')).length, 3)
 
   // The reports reach the PR script through env; the failing naming audit doesn't stop it.
   assert.equal(s.nodes.naming_audit.status, 'failed')
@@ -278,7 +278,7 @@ test('a Stone-shaped run where one item runs out of budget ends waiting / needs-
   assert.equal(items.b.status, 'done')
   assert.equal(s.nodes.pr.status, 'skipped')
   assert.equal(existsSync(join(h, 'pr')), false, 'the PR script never ran')
-  assert.ok(!lines(join(h, 'sessions')).some((l) => l.startsWith('implement c')), 'c never started')
+  assert.ok(!readLines(join(h, 'sessions')).some((l) => l.startsWith('implement c')), 'c never started')
   assert.ok(existsSync(items.a.worktree), 'a\'s work is kept')
   assert.match(r.stdout, /a\b.*quarantined|quarantined.*\ba\b/)
 })
@@ -310,9 +310,9 @@ test('a Stone-shaped run stopped partway and resumed still ends finished, and no
   }
   assert.equal(s.nodes.discover.runs, 1)
   assert.equal(s.nodes.baseline.runs, 1)
-  assert.deepEqual(lines(join(h, 'install')).sort(), ['a', 'b', 'c', 'run'], 'no install ran twice')
-  assert.deepEqual(lines(join(h, 'closed')).map((l) => l.split(' ')[0]).sort(), ['a', 'b', 'c'])
-  assert.deepEqual(lines(join(h, 'sessions')).filter((l) => /^implement [ab]$/.test(l)).sort(), ['implement a', 'implement b'])
+  assert.deepEqual(readLines(join(h, 'install')).sort(), ['a', 'b', 'c', 'run'], 'no install ran twice')
+  assert.deepEqual(readLines(join(h, 'closed')).map((l) => l.split(' ')[0]).sort(), ['a', 'b', 'c'])
+  assert.deepEqual(readLines(join(h, 'sessions')).filter((l) => /^implement [ab]$/.test(l)).sort(), ['implement a', 'implement b'])
   assert.equal(items.c.nodes.implement.status, 'done')
   assert.equal(items.c.nodes.unit_install.runs, 1)
   assert.equal(readFileSync(join(h, 'pr'), 'utf8').split('\n')[2], 'SPEC_REVIEW_STATUS=done')

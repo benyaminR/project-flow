@@ -24,7 +24,7 @@ nodes:
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /STUBBED\s+run\s+touch\s+\$ echo 412 > touched.txt/)
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
   assert.equal(repo.git('branch', '--list'), branchesBefore)
   assert.equal(repo.git('worktree', 'list'), worktreesBefore)
   assert.equal(repo.exists('touched.txt'), false)
@@ -56,11 +56,11 @@ nodes:
   const r = repo.cli('start', 'hello', '--spec', '412', '--dry-run')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
   assert.match(r.stdout, /STUBBED\s+run\s+implement\s+agent prompt:\n\s+Implement spec 412\./)
   assert.match(r.stdout, /STUBBED\s+run\s+check\s+gate unit: build → \(lint \| tests\) · pass/)
   assert.match(r.stdout, /STUBBED\s+run\s+report\s+\$ echo "<dry run: implement\.output> done"/)
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
 })
 
 test('a dry_run: run shell runs for real with PROJECT_FLOW_DRY_RUN=1, and its real output drives the for-each', () => {
@@ -91,9 +91,9 @@ nodes:
   assert.match(r.stdout, /STUBBED\s+a\s+implement\s+agent prompt:\n\s+Do Alpha \(dry 1\)/)
   assert.match(r.stdout, /STUBBED\s+a\s+merge\s+merge pf\/hello-a into pf\/hello · pass/)
   assert.match(r.stdout, /STUBBED\s+b\s+implement\s+agent prompt:\n\s+Do Beta/)
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
   assert.equal(repo.git('branch', '--list'), branchesBefore)
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
 })
 
 test('a for-each over a stubbed node iterates over one stub item, and still walks its body', () => {
@@ -170,7 +170,7 @@ nodes:
   assert.match(r.stdout, /FAILED\s+run\s+report\s+not rendered · template \{\{discover\.output\.missing\}\}: no such value/)
   assert.doesNotMatch(r.stdout, /echo after/)
   assert.match(r.stdout, /dry run failed/)
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
 })
 
 test('a dry run walks templates into stub output: a dotted path renders a stub, and a when over it is taken as true', () => {
@@ -196,7 +196,7 @@ nodes:
   assert.match(r.stdout, /STUBBED\s+run\s+fix\s+when \{\{review\.output\.changes_requested\}\} renders stub output · taken as true/)
   assert.match(r.stdout, /STUBBED\s+run\s+fix\s+\$ echo fixing/)
   assert.match(r.stdout, /STUBBED\s+stub\s+note\s+\$ echo <dry run: item\.meta\.title>/)
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
 })
 
 test('a failing dry_run: run shell fails the dry run with exit 1', () => {
@@ -217,10 +217,10 @@ nodes:
   assert.match(r.stdout, /RUN\s+run\s+discover\s+\$ exit 3 .*· exit 3/)
   assert.match(r.stdout, /FAILED\s+run\s+discover\s+exit 3/)
   assert.doesNotMatch(r.stdout, /echo after/)
-  assert.equal(existsSync(join(repo.home, NAMES.runHome)), false)
+  assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
 })
 
-test('a dry_run value other than run is a validation error, with exit 2', () => {
+test('a dry_run value other than run is a flow error, with exit 2', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 nodes:

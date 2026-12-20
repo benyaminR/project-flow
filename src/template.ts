@@ -13,7 +13,7 @@ export type RenderResult = { ok: true, text: string, stubbed?: boolean } | { ok:
 export class Stub {}
 
 /** Every dotted path a template refers to, split into its segments. */
-export function references(text: string): string[][] {
+export function readReferences(text: string): string[][] {
   return [...text.matchAll(TEMPLATE)].map((m) => m[1].split('.'))
 }
 

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { TestRepo } from './test-repo.ts'
 
-const state = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
+const readState = (repo: TestRepo, runId: string) => JSON.parse(repo.runFile(runId, 'state.json'))
 
 test('a failing node sends the work back to its retry target, which runs on from there in the same worktree', () => {
   const repo = new TestRepo()
@@ -25,14 +25,14 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const item = state(repo, 'hello').nodes.units.items.a
+  const item = readState(repo, 'hello').nodes.units.items.a
   assert.equal(item.status, 'done')
   assert.equal(item.failure, undefined, 'a failure that was sent back is not the item\'s failure')
   assert.equal(item.nodes.implement.runs, 2)
   assert.equal(item.nodes.check.runs, 2)
   assert.equal(item.nodes.check.output, 'run\nrun', 'the second run built on the first in the same worktree')
   assert.ok(repo.runFileExists('hello', 'logs/a/implement-2/command.sh'))
-  assert.ok(repo.runFileExists('hello', 'logs/a/check-2/output.log'))
+  assert.ok(repo.runFileExists('hello', 'logs/a/check-2/combined.log'))
   const events = repo.runFile('hello', 'events.log')
   assert.match(events, / {2}a +check#1 +fail +/)
   assert.match(events, / {2}a +implement#2 +ok +/)
@@ -63,7 +63,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const item = state(repo, 'hello').nodes.units.items.a
+  const item = readState(repo, 'hello').nodes.units.items.a
   assert.equal(item.status, 'quarantined')
   assert.equal(item.reason, 'budget used up')
   assert.equal(item.nodes.implement.runs, 2)
@@ -89,7 +89,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const item = state(repo, 'hello').nodes.units.items.a
+  const item = readState(repo, 'hello').nodes.units.items.a
   assert.equal(item.reason, 'budget used up')
   assert.equal(item.nodes.implement.runs, 1)
 })
@@ -120,7 +120,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const prompts = repo.claudeCalls().map((c) => c.prompt)
+  const prompts = repo.claudeSessions().map((c) => c.prompt)
   assert.equal(prompts.length, 2)
   assert.match(prompts[0], /Last failure: \[\]/)
   assert.match(prompts[1], /Last failure: \[check tests failed\nexpected two in work.txt\n?\]/)
@@ -149,7 +149,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   const a = s.nodes.units.items.a
   assert.equal(a.status, 'quarantined', 'the failure still counts')
   assert.equal(a.reason, 'check failed')
@@ -186,7 +186,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.status, 'finished')
   assert.equal(s.nodes.implement.runs, 2)
   assert.equal(s.nodes.implement.output, '[one run is not enough]')
@@ -211,7 +211,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.implement.runs, 1)
   assert.equal(s.nodes.after.status, 'pending')
   assert.match(repo.runFile('hello', 'events.log'), /run waiting · needs-you · check failed · budget used up/)
@@ -236,7 +236,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.implement.output, '[one run is not enough]')
   assert.equal(s.nodes.polish.output, '[]')
 })
@@ -262,7 +262,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const s = state(repo, 'hello')
+  const s = readState(repo, 'hello')
   assert.equal(s.nodes.units.items.a.status, 'quarantined')
   assert.equal(s.nodes.note.runs, 1)
   assert.match(repo.git('show', 'pf/hello:notes.txt'), /^noted: /)

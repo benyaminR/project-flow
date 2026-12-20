@@ -30,7 +30,7 @@ nodes:
   const transcript = repo.runFile('hello', 'logs/run/implement-1/transcript.jsonl').trim().split('\n').map((l) => JSON.parse(l))
   assert.equal(transcript.at(-1).type, 'result')
   assert.ok(repo.runFileExists('hello', 'logs/run/implement-1/stderr.txt'))
-  const [call] = repo.claudeCalls()
+  const [call] = repo.claudeSessions()
   assert.equal(call.prompt, 'Write hello.txt for run hello.')
   assert.equal(call.cwd, state.worktree)
 })
@@ -47,7 +47,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const [call] = repo.claudeCalls()
+  const [call] = repo.claudeSessions()
   const flag = (name: string): string | undefined => call.argv[call.argv.indexOf(name) + 1]
   assert.ok(call.argv.includes('-p'))
   assert.equal(flag('--output-format'), 'stream-json')
@@ -80,7 +80,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(repo.claudeCalls()[0].env.BASH_DEFAULT_TIMEOUT_MS, '60000')
+  assert.equal(repo.claudeSessions()[0].env.BASH_DEFAULT_TIMEOUT_MS, '60000')
 })
 
 test('an inline prompt of more than one word that ends in .md is a prompt, not a file', () => {
@@ -95,7 +95,7 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(repo.claudeCalls()[0].prompt, 'Update README.md')
+  assert.equal(repo.claudeSessions()[0].prompt, 'Update README.md')
 })
 
 test('an agent prompt ending in .md is a file next to the flow, rendered as a template', () => {
@@ -115,7 +115,7 @@ nodes:
   const r = repo.cli('start', 'hello', '--spec', '412')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(repo.claudeCalls()[0].prompt, 'Implement spec 412 on pf/hello.\nReport: found\n')
+  assert.equal(repo.claudeSessions()[0].prompt, 'Implement spec 412 on pf/hello.\nReport: found\n')
   assert.equal(repo.runFile('hello-412', 'logs/run/implement-1/prompt.md'), 'Implement spec 412 on pf/hello.\nReport: found\n')
 })
 
@@ -131,7 +131,7 @@ nodes:
 
   assert.equal(r.code, 2, r.stderr + r.stdout)
   assert.match(r.stderr, /node "missing": no prompt file .*prompts\/nope\.md/)
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
 })
 
 test('a .md prompt that refers to a node that cannot have run yet is a flow error', () => {
@@ -149,7 +149,7 @@ nodes:
 
   assert.equal(r.code, 2, r.stderr + r.stdout)
   assert.match(r.stderr, /node "early": \{\{later\.output\}\} refers to "later", which can't have run yet/)
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
 })
 
 test('a non-success result fails the node; what it changed is still committed by the orchestrator', () => {
@@ -195,7 +195,7 @@ nodes:
 
 test('a session past its timeout is killed with its whole process group and fails the node', () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ sessions: [{ hang: true }] })
+  repo.scriptClaude({ sessions: [{ isHanging: true }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -211,10 +211,10 @@ nodes:
   assert.equal(state.nodes.implement.status, 'failed')
   assert.match(state.nodes.implement.failure, /timed out after 1s/)
   const pid = Number(readFileSync(join(repo.claudeDir, 'hang-0.pid'), 'utf8'))
-  assert.ok(eventually(() => !alive(pid)), `process ${pid} from the session's group is still alive`)
+  assert.ok(eventually(() => !isAlive(pid)), `process ${pid} from the session's group is still alive`)
 })
 
-function alive(pid: number): boolean {
+function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -247,7 +247,7 @@ nodes:
   assert.equal(r.code, 0, r.stderr + r.stdout)
   const raw = repo.runFile('hello', 'state.json')
   const [session] = JSON.parse(raw).nodes.implement.sessions
-  assert.equal(session.n, 1)
+  assert.equal(session.run, 1)
   assert.equal(session.turns, 7)
   assert.equal(typeof session.durationMs, 'number')
   assert.doesNotMatch(raw, /cost|usd|\$/i)
@@ -278,7 +278,7 @@ nodes:
 
 test('start refuses with exit 2 and starts nothing when claude is logged out', () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ loggedOut: true })
+  repo.scriptClaude({ isLoggedOut: true })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -295,7 +295,7 @@ nodes:
   assert.match(r.stderr, /log/i)
   assert.ok(!existsSync(repo.runHome('hello')))
   assert.throws(() => repo.git('rev-parse', '--verify', 'pf/hello'))
-  assert.deepEqual(repo.claudeCalls(), [])
+  assert.deepEqual(repo.claudeSessions(), [])
 })
 
 test('a usage limit stops the run with exit 75 and the reset time, commits the work and charges nothing', () => {
@@ -328,7 +328,7 @@ nodes:
 
 test('a rejected overage alone is not a usage limit: the session succeeds and the run goes on', () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ sessions: [{ overageRejected: true, text: 'all done' }] })
+  repo.scriptClaude({ sessions: [{ isOverageRejected: true, text: 'all done' }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -344,7 +344,7 @@ nodes:
 
 test('a rejected overage on a failed session is a failure, not a usage limit', () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ sessions: [{ overageRejected: true, result: 'failure', text: 'broke' }] })
+  repo.scriptClaude({ sessions: [{ isOverageRejected: true, result: 'failure', text: 'broke' }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -376,14 +376,14 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.equal(repo.claudeCalls()[0].env.ITEMS, '[1,2]')
+  assert.equal(repo.claudeSessions()[0].env.ITEMS, '[1,2]')
 })
 
 test('a usage limit in one item stops the other running sessions: their process groups are killed, their nodes interrupted, no budget charged', { timeout: 60_000 }, () => {
   const repo = new TestRepo()
   const resetsAt = 1_800_000_000
   // a's session hangs; b's session starts only once a's is running, and hits the usage limit.
-  repo.scriptClaude({ sessions: [{ hang: true, writes: { 'a-half.txt': 'a\n' } }, { usageLimit: { resetsAt } }] })
+  repo.scriptClaude({ sessions: [{ isHanging: true, writes: { 'a-half.txt': 'a\n' } }, { usageLimit: { resetsAt } }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -403,7 +403,7 @@ nodes:
 
   assert.equal(r.code, 75, r.stderr + r.stdout)
   const pid = Number(readFileSync(join(repo.claudeDir, 'hang-0.pid'), 'utf8'))
-  assert.ok(eventually(() => !alive(pid)), `process ${pid} from the other session's group is still alive`)
+  assert.ok(eventually(() => !isAlive(pid)), `process ${pid} from the other session's group is still alive`)
   const state = JSON.parse(repo.runFile('hello', 'state.json'))
   assert.equal(state.status, 'stopped')
   assert.equal(state.reason, 'usage-limit')
