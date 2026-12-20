@@ -453,3 +453,96 @@ nodes:
       - { id: work, shell: "true" }
 `, /node "units": for_each must be one template naming an earlier node's output[\s\S]*node "units": concurrency must be a whole number above 0/)
 })
+
+test('retry_from must name an earlier node in the same body', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: setup, shell: "true" }
+  - id: discover
+    shell: echo '[]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: check, shell: "true", retry_from: implement }
+      - { id: implement, shell: "true" }
+      - { id: other, shell: "true", retry_from: setup }
+      - { id: self, shell: "true", retry_from: self }
+      - { id: nothing, shell: "true", retry_from: nowhere }
+`, /node "check": retry_from "implement" must name an earlier node in the same body[\s\S]*node "other": retry_from "setup" must name an earlier node in the same body[\s\S]*node "self": retry_from "self" must name[\s\S]*node "nothing": retry_from "nowhere" must name/)
+})
+
+test('max_runs must be a whole number above 0', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: implement, shell: "true", max_runs: 0 }
+`, /node "implement": max_runs must be a whole number above 0/)
+})
+
+test('last_failure anywhere but a retry target or a handler is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: implement, shell: "true" }
+  - { id: report, shell: "echo {{last_failure}}" }
+`, /node "report": \{\{last_failure\}\}: last_failure is only available in retry targets and handlers/)
+})
+
+test('on_failure must name handlers by id', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: reset, shell: "true" }
+nodes:
+  - { id: implement, shell: "true" }
+  - { id: check, shell: "true", on_failure: [reset, nope] }
+  - { id: other, shell: "true", on_failure: [implement] }
+`, /node "check": on_failure names no handler "nope"[\s\S]*node "other": on_failure names no handler "implement"/)
+})
+
+test('a handler\'s templates are checked', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: reset, shell: "git reset --hard {{nowhere.output}}" }
+nodes:
+  - { id: implement, shell: "true", on_failure: [reset] }
+`, /node "reset": \{\{nowhere.output\}\} refers to nothing named "nowhere"/)
+})
+
+test('a handler can\'t be a block or send work back itself', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: reset, shell: "true" }
+  - { id: again, shell: "true", retry_from: reset }
+  - id: group
+    lock: merge
+    nodes:
+      - { id: inner, shell: "true" }
+nodes:
+  - { id: implement, shell: "true", on_failure: [reset, again] }
+`, /node "again": a handler can't have retry_from[\s\S]*node "group": a handler can't be a block/)
+})
+
+test('a handler may refer to last_failure, the item and any node of its callers', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ok', `
+run_branch: pf/ok
+handlers:
+  - { id: report, shell: "echo '{{item.id}} {{implement.output}} {{last_failure}}' > report.txt" }
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "echo built" }
+      - { id: check, shell: "true", on_failure: [report] }
+`)
+
+  const r = repo.cli('start', 'ok')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+})

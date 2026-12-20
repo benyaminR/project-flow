@@ -98,11 +98,15 @@ export async function startRun(
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
   const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal }
-  const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
+  const topLevel: Place = {
+    item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes,
+    scope: () => ({ ...templateScope(state), last_failure: state.lastFailure ?? '' }),
+  }
 
   /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
   let groupFailed: string | undefined
-  for (const node of flow.nodes) {
+  for (let i = 0; i < flow.nodes.length; i++) {
+    const node = flow.nodes[i]
     const stopped = halted()
     if (stopped) return stopped
     if (groupFailed !== undefined && !node.continue_on_error) {
@@ -128,9 +132,21 @@ export async function startRun(
     })
     if (outcome === 'stopped') return halted() ?? stop()
     if (outcome === 'failed' && !node.continue_on_error) {
+      const failure = state.nodes[node.id].failure ?? ''
+      if (await runHandlers(run, node, topLevel, failure) === 'stopped') return halted() ?? stop()
+      let why = `${node.id} failed`
+      if (node.retry_from !== undefined) {
+        const target = flow.nodes.findIndex((n) => n.id === node.retry_from)
+        if (state.nodes[node.retry_from].runs < (flow.nodes[target].max_runs ?? 1)) {
+          state.lastFailure = failure
+          i = target - 1
+          continue
+        }
+        why += ' · budget used up'
+      }
       state.status = 'waiting'
       state.reason = 'needs-you'
-      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
+      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
       return finish()
     }
   }
@@ -467,14 +483,25 @@ async function runItem(
       ...templateScope(state),
       ...nodeScope(item.nodes),
       item: { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha },
+      last_failure: item.lastFailure ?? '',
     }),
   }
-  for (const node of block.nodes) {
+  for (let i = 0; i < block.nodes.length; i++) {
+    const node = block.nodes[i]
     const outcome = await runNode(run, node, place)
     if (outcome === 'stopped') return
     if (outcome === 'failed' && !node.continue_on_error) {
       item.failure = item.nodes[node.id].failure
-      quarantine(id, `${node.id} failed`)
+      if (await runHandlers(run, node, place, item.failure ?? '') === 'stopped') return
+      if (node.retry_from !== undefined) {
+        const target = block.nodes.findIndex((n) => n.id === node.retry_from)
+        if (item.nodes[node.retry_from].runs < (block.nodes[target].max_runs ?? 1)) {
+          item.lastFailure = item.failure
+          i = target - 1
+          continue
+        }
+        quarantine(id, 'budget used up')
+      } else quarantine(id, `${node.id} failed`)
       store.writeState(state)
       return
     }
@@ -488,6 +515,20 @@ async function runItem(
   }
   store.event({ item: id, mark: 'ok', text: `item done · ${removed}` })
   store.writeState(state)
+}
+
+/**
+ * Runs a failed node's on_failure handlers in its place (same item, same worktree), with the
+ * failure as their last_failure. A handler only cleans up: whether it passes or fails, the failure still counts.
+ */
+async function runHandlers(run: RunContext, node: FlowNode, place: Place, failure: string): Promise<'done' | 'stopped'> {
+  for (const id of node.on_failure ?? []) {
+    const handler = run.flow.handlers.find((h) => h.id === id)!
+    place.nodes[id] ??= { status: 'pending', runs: 0 }
+    const outcome = await runNode(run, handler, { ...place, scope: () => ({ ...place.scope(), last_failure: failure }) })
+    if (outcome === 'stopped') return 'stopped'
+  }
+  return 'done'
 }
 
 /** Each cycle in the pending items' dependencies, as the ids around it. */
