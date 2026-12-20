@@ -1,0 +1,44 @@
+// Workspace (git): the run worktree, the run branch and orchestrator commits.
+// The user's working copy is never touched.
+import { spawnSync } from 'node:child_process'
+import { basename, dirname } from 'node:path'
+
+export function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr.trim()}`)
+  return r.stdout.trim()
+}
+
+export function repoRoot(cwd: string): string {
+  return git(cwd, 'rev-parse', '--show-toplevel')
+}
+
+/** The repo's name, the same from its main checkout and from any linked worktree. */
+export function repoName(repo: string): string {
+  const commonDir = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  return basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
+}
+
+export function addRunWorktree(repo: string, worktree: string, branch: string, base: string): void {
+  git(repo, 'worktree', 'add', '-q', '-b', branch, worktree, base)
+}
+
+/** Commits everything the node left behind, if anything. Returns the new sha, or null. */
+export function commitIfChanged(worktree: string, message: string): string | null {
+  git(worktree, 'add', '-A')
+  if (git(worktree, 'status', '--porcelain') === '') return null
+  git(worktree, 'commit', '-q', '-m', message)
+  return git(worktree, 'rev-parse', 'HEAD')
+}
+
+function refExists(repo: string, ref: string): boolean {
+  return spawnSync('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { cwd: repo }).status === 0
+}
+
+/** The repo's default branch: origin's HEAD if known, else `main` or `master`, else HEAD. */
+export function defaultBranch(repo: string): string {
+  const r = spawnSync('git', ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'], { cwd: repo, encoding: 'utf8' })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout.trim().replace(/^origin\//, '')
+  for (const name of ['main', 'master']) if (refExists(repo, `refs/heads/${name}`)) return name
+  return 'HEAD'
+}

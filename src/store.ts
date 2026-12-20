@@ -1,0 +1,80 @@
+// Run store: owns the run home `<run home>/<repo>/<run-id>/` and its state.json.
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export type RunStatus = 'running' | 'waiting' | 'finished'
+export type RunReason = 'needs-you'
+export type NodeStatus = 'pending' | 'running' | 'done' | 'failed'
+
+export interface NodeState {
+  status: NodeStatus
+  runs: number
+  output?: string
+  failure?: string
+}
+
+export interface RunState {
+  id: string
+  flow: string
+  status: RunStatus
+  reason?: RunReason
+  base: string
+  branch: string
+  worktree: string
+  nodes: Record<string, NodeState>
+}
+
+/** The `item` of top-level nodes, in `events.log` and under `logs/`. */
+export const RUN_ITEM = 'run'
+
+export type Mark = 'start' | 'ok' | 'fail' | 'wait' | 'skip' | 'stop'
+
+export interface RunEvent { item: string, node?: string, n?: number, mark: Mark, text: string }
+
+/** `UTC  item  node#n  mark  text`, in fixed columns so the log greps well. */
+export function formatEvent(e: RunEvent, at = new Date()): string {
+  const utc = at.toISOString().replace(/\.\d+Z$/, 'Z')
+  const node = e.node ? `${e.node}#${e.n}` : '-'
+  return `${utc}  ${e.item.padEnd(6)}  ${node.padEnd(20)}  ${e.mark.padEnd(5)}  ${e.text}`
+}
+
+/** One log folder each time a node runs: `logs/<item>/<node>-<n>/`. */
+export function logFolder(runHome: string, item: string, node: string, n: number): string {
+  return join(runHome, 'logs', item, `${node}-${n}`)
+}
+
+export class RunStore {
+  readonly dir: string
+  private readonly onEvent: (line: string) => void
+
+  constructor(dir: string, onEvent: (line: string) => void = () => {}) {
+    this.dir = dir
+    this.onEvent = onEvent
+    mkdirSync(dir, { recursive: true })
+  }
+
+  snapshotFlow(source: string): void {
+    writeFileSync(join(this.dir, 'flow.yaml'), source)
+  }
+
+  event(e: RunEvent): void {
+    const line = formatEvent(e)
+    appendFileSync(join(this.dir, 'events.log'), line + '\n')
+    this.onEvent(line)
+  }
+
+  /** Creates the log folder for the `n`th time a node runs. */
+  makeLogFolder(item: string, node: string, n: number): string {
+    const dir = logFolder(this.dir, item, node, n)
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  /** One snapshot, written atomically via a temp file and a rename. */
+  writeState(state: RunState): void {
+    const path = join(this.dir, 'state.json')
+    const tmp = `${path}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n')
+    renameSync(tmp, path)
+  }
+}

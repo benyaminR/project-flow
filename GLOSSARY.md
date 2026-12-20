@@ -52,6 +52,22 @@ _Avoid_: Fan-out, loop, map
 The one branch per run that every item's work is merged into, and from which the run's pull request is opened.
 _Avoid_: Spec branch, integration branch, target branch
 
+**Run id**:
+The name a run is addressed by: the flow name, followed by the run's required input values.
+_Avoid_: Job id, run name
+
+**Run home**:
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot.
+_Avoid_: Run dir, cache
+
+**Run worktree**:
+The git worktree, owned by the orchestrator, where top-level nodes run on the run branch; the developer's own working copy is never touched.
+_Avoid_: Checkout, sandbox
+
+**Log folder**:
+The folder that holds one node's command and combined output each time the node runs (`logs/<item>/<node>-<n>/`).
+_Avoid_: Execution dir, attempt dir
+
 **Item branch**:
 The branch a single for-each item's work happens on before it is merged into the run branch.
 _Avoid_: Unit branch, feature branch
