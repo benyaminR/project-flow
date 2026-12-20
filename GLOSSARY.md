@@ -72,6 +72,10 @@ _Avoid_: Hook, callback, cleanup step
 A group of nodes that runs once per item of a list, items in parallel where their dependencies allow.
 _Avoid_: Fan-out, loop, map
 
+**Item**:
+One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item.
+_Avoid_: Unit, task, entry
+
 **Run branch**:
 The one branch per run that every item's work is merged into, and from which the run's pull request is opened.
 _Avoid_: Spec branch, integration branch, target branch
