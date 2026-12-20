@@ -13,6 +13,8 @@ export interface SessionRecord { n: number, turns: number | null, durationMs: nu
 export interface NodeState {
   status: NodeStatus
   runs: number
+  /** Runs that don't count against the budget: interrupted ones, and all of a quarantined item's before a resume. */
+  free?: number
   output?: string
   failure?: string
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
@@ -38,12 +40,16 @@ export interface ItemState {
   worktree: string
   startSha?: string
   failure?: string
+  /** The lock this item holds while inside a locked section. */
+  holds?: string
   nodes: Record<string, NodeState>
 }
 
 export interface RunState {
   id: string
   flow: string
+  /** The flow file the run was started from, for resume. */
+  flowPath?: string
   status: RunStatus
   reason?: RunReason
   /** When a usage limit that stopped the run resets, as an ISO time. */

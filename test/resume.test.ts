@@ -1,0 +1,269 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { TestRepo, waitFor } from './test-repo.ts'
+
+const state = (repo: TestRepo, runId = 'hello') => JSON.parse(repo.runFile(runId, 'state.json'))
+
+/** Starts the flow, waits for `$HOME/ready`, and stops the run with Ctrl-C. */
+async function startAndStop(repo: TestRepo): Promise<void> {
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  live.child.kill('SIGINT')
+  const r = await live.done
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+}
+
+test('resume skips done nodes, renders their cached outputs, and re-runs the interrupted node without charging its budget', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: 'echo found >> ${h}/discover-runs; echo found-it'
+  - id: work
+    shell: 'if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; echo "{{discover.output}}" > got.txt'
+  - id: check
+    shell: 'true'
+`)
+  await startAndStop(repo)
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readFileSync(join(h, 'discover-runs'), 'utf8'), 'found\n', 'discover ran only once')
+  assert.equal(repo.git('show', 'pf/hello:got.txt'), 'found-it')
+  const s = state(repo)
+  assert.equal(s.status, 'finished')
+  assert.equal(s.nodes.discover.runs, 1)
+  assert.equal(s.nodes.work.runs, 2)
+  assert.equal(s.nodes.work.status, 'done')
+  assert.match(repo.runFile('hello', 'events.log'), / {2}run +work#2 +ok +/)
+})
+
+/** A two-node flow whose second node hangs the first time, so the run can be stopped there. */
+const STOPPABLE = (h: string, after = 'true') => `
+run_branch: pf/hello
+nodes:
+  - id: first
+    shell: 'true'
+  - id: work
+    shell: 'if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; ${after}'
+`
+
+test('resume refuses with exit 2 when the flow file changed since the run started, and --accept-flow-changes resumes on the new flow', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', STOPPABLE(repo.home))
+  await startAndStop(repo)
+  repo.writeFlow('hello', STOPPABLE(repo.home, 'touch changed.txt'))
+
+  const refused = repo.cli('resume')
+
+  assert.equal(refused.code, 2, refused.stderr + refused.stdout)
+  assert.match(refused.stderr, /flow file .*changed/)
+  assert.match(refused.stderr, /--accept-flow-changes/)
+  assert.equal(state(repo).status, 'stopped')
+
+  const r = repo.cli('resume', '--accept-flow-changes')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.ok(repo.git('ls-tree', '--name-only', 'pf/hello').split('\n').includes('changed.txt'), 'the new flow ran')
+  assert.equal(repo.runFile('hello', 'flow.yaml'), repo.read('.project-flow/flows/hello.yaml'), 'the snapshot is the flow it resumed on')
+})
+
+test('a finished run can\'t be resumed', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: only
+    shell: 'true'
+`)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+
+  const r = repo.cli('resume', 'hello')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /finished/)
+})
+
+test('resume refuses with exit 2 when the run worktree is gone', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', STOPPABLE(repo.home))
+  await startAndStop(repo)
+  repo.git('worktree', 'remove', '--force', state(repo).worktree)
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /worktree .* is gone/)
+  assert.equal(state(repo).status, 'stopped')
+})
+
+test('resume refuses with exit 2 when a quarantined item\'s branch is gone', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: implement
+        shell: 'exit 1'
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+  const item = state(repo).nodes.units.items.a
+  repo.git('worktree', 'remove', '--force', item.worktree)
+  repo.git('branch', '-D', item.branch)
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /item a/)
+  assert.match(r.stderr, /pf\/hello-a/)
+})
+
+test('resume refuses with exit 2 when claude is logged out', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', STOPPABLE(repo.home))
+  await startAndStop(repo)
+  repo.scriptClaude({ loggedOut: true })
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /claude is not logged in/)
+  assert.equal(state(repo).status, 'stopped')
+})
+
+test('resume gives a quarantined item a fresh budget and runs it again, along with the items it blocked', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  // Before the fix the gate always fails; after it, the gate fails once more, so the item needs budget again.
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  quick:
+    checks:
+      - { id: fixed, run: '[ -f ${h}/fixed ] && [ -f ${h}/second ] || { [ -f ${h}/fixed ] && touch ${h}/second; exit 1; }' }
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b","depends_on":["a"]}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: implement
+        max_runs: 2
+        shell: 'echo {{item.id}} >> {{item.id}}.txt'
+      - id: gate
+        gate: quick
+        retry_from: implement
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+  - id: after
+    shell: 'true'
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+  const before = state(repo).nodes.units.items
+  assert.equal(before.a.status, 'quarantined')
+  assert.equal(before.b.status, 'quarantined')
+  repo.write('../home/fixed', '')
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const s = state(repo)
+  assert.equal(s.status, 'finished')
+  assert.equal(s.nodes.units.items.a.status, 'done')
+  assert.equal(s.nodes.units.items.a.nodes.implement.runs, 3)
+  assert.equal(s.nodes.units.items.b.status, 'done')
+  assert.equal(s.nodes.after.status, 'done')
+  const files = repo.git('ls-tree', '--name-only', 'pf/hello').split('\n')
+  assert.ok(files.includes('a.txt') && files.includes('b.txt'), files.join(' '))
+})
+
+test('an interrupted agent node runs again on resume as a fresh session with the continue hint, and its interrupted run costs no budget', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: 1_800_000_000 }, writes: { 'half.txt': 'half\n' } }, { writes: { 'rest.txt': 'rest\n' } }, {}] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    max_runs: 2
+    agent: Do the thing.
+  - id: check
+    retry_from: implement
+    shell: '[ -f ${h}/checked ] || { touch ${h}/checked; exit 1; }'
+`)
+  assert.equal(repo.cli('start', 'hello').code, 75)
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const calls = repo.claudeCalls()
+  assert.equal(calls.length, 3)
+  assert.doesNotMatch(calls[0].prompt, /git log/)
+  assert.match(calls[1].prompt, /^Do the thing\./)
+  assert.match(calls[1].prompt, /continue/i)
+  assert.match(calls[1].prompt, /git log/)
+  assert.doesNotMatch(calls[2].prompt, /git log/, 'only the run after the interruption carries the hint')
+  assert.equal(calls[1].cwd, calls[0].cwd, 'the same worktree')
+  const s = state(repo)
+  assert.equal(s.status, 'finished')
+  assert.equal(s.nodes.implement.runs, 3)
+  const files = repo.git('ls-tree', '--name-only', 'pf/hello').split('\n')
+  assert.ok(files.includes('half.txt') && files.includes('rest.txt'), files.join(' '))
+})
+
+test('an item stopped after its merge but inside its locked section takes the lock first on resume, and finishes the section before any other item enters', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  const events = join(repo.runHome('hello'), 'events.log')
+  // b comes first in the list, but only reaches the lock once a holds it; a is stopped in reinstall, after its merge.
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"b"},{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - id: implement
+        shell: 'echo {{item.id}} > {{item.id}}.txt; [ {{item.id}} = a ] || until grep -Eq "  a +integrate#1 +start" ${events}; do sleep 0.05; done'
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+          - id: reinstall
+            shell: 'if [ {{item.id}} = a ] && [ ! -f ${h}/ready ]; then until grep -Eq "  b +integrate#1 +wait" ${events}; do sleep 0.05; done; touch ${h}/ready; sleep 300; fi'
+`)
+  await startAndStop(repo)
+  const stopped = state(repo).nodes.units.items
+  assert.equal(stopped.a.nodes.merge.status, 'done')
+  assert.equal(stopped.a.nodes.reinstall.status, 'interrupted')
+  assert.equal(stopped.b.nodes.merge.status, 'pending')
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const s = state(repo)
+  assert.equal(s.nodes.units.items.a.nodes.merge.runs, 1, 'a\'s merge is not run again')
+  const log = readFileSync(events, 'utf8')
+  const aDone = log.search(/ {2}a +integrate#\d+ +ok +lock merge released/)
+  const bMerge = log.search(/ {2}b +merge#1 +start/)
+  assert.ok(aDone !== -1 && bMerge !== -1, log)
+  assert.ok(aDone < bMerge, `a leaves the section before b merges:\n${log}`)
+  const files = repo.git('ls-tree', '--name-only', 'pf/hello').split('\n')
+  assert.ok(files.includes('a.txt') && files.includes('b.txt'), files.join(' '))
+  assert.equal(s.lastGreen, repo.git('rev-parse', 'pf/hello'))
+})
