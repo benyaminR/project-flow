@@ -8,9 +8,17 @@ A deterministic dev-harness builder: developers describe software factories as Y
 A YAML definition of a harness: the nodes to run and the deterministic rules for ordering, branching, retrying and running for-each groups between them.
 _Avoid_: Workflow, pipeline, profile
 
+**Flow error**:
+A rule of the flow file the loader refuses before anything runs; `start` prints every flow error and exits 2, and the run is refused.
+_Avoid_: Validation error, schema error, config error
+
 **Node**:
 One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, merge).
 _Avoid_: Step, stage, task
+
+**Top-level node**:
+A node or for-each listed directly under the flow's `nodes`; top-level nodes run in list order, in the run worktree.
+_Avoid_: Root node, main step
 
 **Agent node**:
 A node whose work is done by one Claude Code session, using the developer's Claude subscription.
@@ -64,17 +72,37 @@ _Avoid_: Built-in, hard-coded behaviour
 The node a failing node sends work back to; it holds the budget of how many times it may run per item.
 _Avoid_: Attempt, retry step
 
+**Budget**:
+A retry target's `max_runs` (default 1): how many times it may run per item, shared by every failure that sends work back to it. Only charged runs count: an interrupted run and a run cut short by a usage limit are uncharged, and resume gives a quarantined item a fresh budget.
+_Avoid_: Retry count, attempts left
+
+**Last failure**:
+The failure a retry target or handler is given as `{{last_failure}}`: the failing check id and the tail of its log for a gate, or the tail of the output for any other node.
+_Avoid_: Error message, previous error
+
 **Handler**:
 A node that never runs in the flow's sequence, only when a failure names it, such as resolving a merge conflict or resetting the run branch.
 _Avoid_: Hook, callback, cleanup step
+
+**Caller**:
+Where a node runs, and so where a handler runs in its place: the item and its worktree, or the run and the run worktree for a top-level node, with the template values seen there.
+_Avoid_: Place, context, scope
 
 **For-each**:
 A group of nodes that runs once per item of a list, items in parallel where their dependencies allow.
 _Avoid_: Fan-out, loop, map
 
+**Body**:
+The nodes and lock blocks of a for-each, run once per item in list order.
+_Avoid_: Children, steps, pipeline
+
 **Item**:
 One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item.
 _Avoid_: Unit, task, entry
+
+**Discovery**:
+The node that prints the JSON list a for-each runs over, such as Stone's `discover`; read-only, so a dry run runs it for real with `dry_run: run`.
+_Avoid_: Scan, planning step
 
 **Run branch**:
 The one branch per run that every item's work is merged into, and from which the run's pull request is opened.
@@ -96,9 +124,17 @@ _Avoid_: Job id, run name
 The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
 
+**Flow snapshot**:
+The copy of the flow file a run started with, kept in its run home as `flow.yaml`; resume refuses a flow that changed since, unless told to accept it, and the grid is drawn from it.
+_Avoid_: Flow copy, saved flow
+
 **Run worktree**:
 The git worktree, owned by the orchestrator, where top-level nodes run on the run branch; the developer's own working copy is never touched.
 _Avoid_: Checkout, sandbox
+
+**Workspace**:
+The git side of the orchestrator: the run worktree and item worktrees, their branches, orchestrator commits, merges, catch-ups and the last green commit.
+_Avoid_: Repo layer, git module
 
 **Log folder**:
 The folder that holds one node's command and combined output each time the node runs (`logs/<item>/<node>-<n>/`).
@@ -107,6 +143,10 @@ _Avoid_: Execution dir, attempt dir
 **Event**:
 One line of a run's `events.log`: the UTC time, the item (`run` for top-level nodes), `node#n`, a mark and a text, in fixed columns. The marks are `start`, `ok`, `fail`, `wait`, `skip`, `stop` and `tool`, one line per tool call of an agent session, which the grid shows in the `now` column and leaves out of "recent".
 _Avoid_: Log entry, message
+
+**Tool call summary**:
+One line naming an agent session's tool call and what it works on, such as `Read src/x.ts`; written as a `tool` event and shown after `▸` in the grid's `now` column.
+_Avoid_: Tool log, activity
 
 **Item branch**:
 The branch a single for-each item's work happens on before it is merged into the run branch.
@@ -119,6 +159,10 @@ _Avoid_: Unit worktree, item checkout, sandbox
 **Lock**:
 A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch. A node with `lock:` runs in the item worktree; the nodes of a lock block run in the run worktree, on what was merged there, and a `changed_only` gate among them still filters on the item's own changes.
 _Avoid_: Mutex, merge slot, queue
+
+**Lock holder**:
+The item that holds a lock; the items behind it wait first come, first served, and an item stopped while holding it takes it back first on resume.
+_Avoid_: Lock owner, current item
 
 **Locked section**:
 The node or lock block an item goes through holding a lock; it ends green when every node of it passed on its last run, and only then does the last green commit move. A lock block takes only `id`, `lock` and `nodes`; no block takes `retry_from`, which must name a node.
@@ -147,6 +191,10 @@ _Avoid_: Paused, blocked, stopped
 **Stopped**:
 A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
 _Avoid_: Cancelled, aborted, paused
+
+**Reason**:
+Why a run is not running (`needs-you`, `user`, `usage-limit`, `crashed`), or why an item is quarantined (its failed node, `budget used up`, a quarantined dependency, a missing dependency, a deadlock).
+_Avoid_: Cause, status message
 
 **Usage limit**:
 The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. An overage status alone is not a usage limit.
@@ -183,3 +231,7 @@ _Avoid_: Dashboard, board, table
 **Plain stream**:
 The `events.log` lines printed one after another as they happen, with no redraw; what `start` prints with `--plain` or when its output is no terminal.
 _Avoid_: Raw output, log tail
+
+**Exit summary**:
+The block `start` prints when it ends, and `status` under the grid of a run that is not running: the run's status and reason, the next command to type, and where the logs are.
+_Avoid_: Report, footer, result

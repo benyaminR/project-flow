@@ -125,7 +125,7 @@ async function drive(
   }
   const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(), dryRun, trace: onEvent, sessions,
     resuming: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
-  const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
+  const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
   try {
     /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
@@ -325,10 +325,10 @@ function stopping(run: RunContext): boolean {
 }
 
 /**
- * Where a node runs: top-level in the run worktree, or for one item in its item worktree.
+ * The caller: where a node runs, top-level in the run worktree or for one item in its item worktree.
  * `startSha` is where an item started, for gate path filters; top-level nodes have none.
  */
-interface Place {
+interface Caller {
   item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
   /** The item branch a merge merges into the run branch; top-level nodes have none. */
   branch?: string
@@ -346,11 +346,11 @@ interface Place {
  * whose command passed, by returning why. `stopped` means the node was interrupted: the run is stopping.
  */
 async function runNode(
-  run: RunContext, node: FlowNode, place: Place, validate?: () => string | undefined,
+  run: RunContext, node: FlowNode, caller: Caller, validate?: () => string | undefined,
 ): Promise<'done' | 'failed' | 'skipped' | 'stopped'> {
   const { flow, state, store, agents, supervisor, halt } = run
-  const { item } = place
-  const nodeState = place.nodes[node.id]
+  const { item } = caller
+  const nodeState = caller.nodes[node.id]
   // An interrupted node runs again on resume without charging its budget.
   const continuing = nodeState.status === 'interrupted'
   if (continuing) nodeState.uncharged = (nodeState.uncharged ?? 0) + 1
@@ -360,8 +360,8 @@ async function runNode(
   delete nodeState.endedAt
   const n = nodeState.runs
   store.writeState(state)
-  // A handler's place already carries its caller's failure as last_failure.
-  const scope = { last_failure: nodeState.lastFailure ?? '', ...place.scope() }
+  // A handler's caller already carries its own failure as last_failure.
+  const scope = { last_failure: nodeState.lastFailure ?? '', ...caller.scope() }
   const when: RenderResult = node.when === undefined ? { ok: true, text: 'true' } : render(node.when, scope)
   if (when.ok && when.text === 'false') {
     nodeState.status = 'skipped'
@@ -401,34 +401,34 @@ async function runNode(
     : undefined
   // A dry run can't decide a `when` over stub output; it walks the node, as more of the logic gets checked.
   if (when.ok && when.stubbed) run.trace(traceLine('STUBBED', item, node.id, `when ${node.when} renders stub output · taken as true`))
-  if (run.dryRun) return dryRunNode(run, node, place, scope, whenError, pass, fail)
+  if (run.dryRun) return dryRunNode(run, node, caller, scope, whenError, pass, fail)
   const logFolder = store.makeLogFolder(item, node.id, n)
   const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
   if ('gate' in node) {
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
-    const changed = place.startSha === undefined ? undefined : changedFiles(place.itemWorktree ?? place.worktree, place.startSha)
+    const changed = caller.startSha === undefined ? undefined : changedFiles(caller.itemWorktree ?? caller.worktree, caller.startSha)
     const timeout = node.timeout ?? flow.defaults.timeout
     const gateDeadline = timeout === undefined ? undefined : AbortSignal.timeout(parseDuration(timeout)!)
-    const signals = [halt, place.deadline, gateDeadline].filter((signal) => signal !== undefined)
-    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, {
+    const signals = [halt, caller.deadline, gateDeadline].filter((signal) => signal !== undefined)
+    const result = await runGate(flow.gates[node.gate], caller.worktree, logFolder, {
       supervisor, item, node: node.id, signal: AbortSignal.any(signals), changed,
       env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
       onSkip: (text) => store.event({ item, node: node.id, n, mark: 'skip', text }),
     })
-    if (halt.aborted || place.deadline?.aborted) return interrupt()
+    if (halt.aborted || caller.deadline?.aborted) return interrupt()
     if (gateDeadline?.aborted) return fail(`timed out after ${timeout}`, `timed out after ${timeout}`)
     if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
     return pass(`gate ${node.gate} passed`)
   }
   if ('merge' in node) {
-    store.event({ item, node: node.id, n, mark: 'start', text: `merge ${place.branch} into ${state.branch}` })
+    store.event({ item, node: node.id, n, mark: 'start', text: `merge ${caller.branch} into ${state.branch}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
-    // A merge always runs in the run worktree, whichever place it is called from.
-    const at: Place = { ...place, worktree: state.worktree }
+    // A merge always runs in the run worktree, whichever caller it is called from.
+    const at: Caller = { ...caller, worktree: state.worktree }
     nodeState.preSha = git(at.worktree, 'rev-parse', 'HEAD')
     nodeState.mergedSha = ''
-    const merged = mergeBranch(at.worktree, place.branch!, commitMessage)
+    const merged = mergeBranch(at.worktree, caller.branch!, commitMessage)
     writeFileSync(join(logFolder, 'output.log'), merged.ok ? '' : merged.output + '\n')
     if (merged.ok) {
       nodeState.mergedSha = merged.sha
@@ -460,15 +460,15 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: continuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
-    const session = await agents.run({ prompt: prompt.text, cwd: place.worktree, env, logFolder, timeoutMs,
+    const session = await agents.run({ prompt: prompt.text, cwd: caller.worktree, env, logFolder, timeoutMs,
       onTool: (summary) => store.event({ item, node: node.id, n, mark: 'tool', text: summary }),
-      signal: place.deadline === undefined ? run.sessions.signal : AbortSignal.any([run.sessions.signal, place.deadline]),
+      signal: caller.deadline === undefined ? run.sessions.signal : AbortSignal.any([run.sessions.signal, caller.deadline]),
       supervisor, item, node: node.id,
     })
     nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
     // A user stop leaves the session's changes uncommitted for resume.
-    if (session.result !== 'success' && (supervisor.stopping || halt.aborted || place.deadline?.aborted)) return interrupt()
-    const sha = commitIfChanged(place.worktree, commitMessage)
+    if (session.result !== 'success' && (supervisor.stopping || halt.aborted || caller.deadline?.aborted)) return interrupt()
+    const sha = commitIfChanged(caller.worktree, commitMessage)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
     if (session.result === 'usage-limit') {
@@ -502,9 +502,9 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
     const timeout = node.timeout ?? flow.defaults.timeout
     result = await supervisor.run(command.text, {
-      cwd: place.worktree, item, node: node.id, env: { ...process.env, ...env },
+      cwd: caller.worktree, item, node: node.id, env: { ...process.env, ...env },
       timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
-      signal: place.deadline,
+      signal: caller.deadline,
     })
     if (result.stopped) {
       writeFileSync(join(logFolder, 'output.log'), result.combined)
@@ -516,7 +516,7 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: node.shell })
     result = { exitCode: -1, stdout: '', combined: command.error, timedOut: false, stopped: false }
   }
-  const sha = commitIfChanged(place.worktree, commitMessage)
+  const sha = commitIfChanged(caller.worktree, commitMessage)
   const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
   // A timeout is a failure even if the command caught TERM and exited 0.
   if (result.exitCode !== 0 || result.timedOut) {
@@ -536,11 +536,11 @@ const CONTINUE_HINT = 'An earlier session on this task was interrupted before it
  * A template that doesn't render still fails it, so a broken flow is caught.
  */
 async function dryRunNode(
-  run: RunContext, node: FlowNode, place: Place, scope: Record<string, unknown>, whenError: string | undefined,
+  run: RunContext, node: FlowNode, caller: Caller, scope: Record<string, unknown>, whenError: string | undefined,
   pass: (text: string) => 'done' | 'failed', fail: (text: string, failure: string) => 'failed',
 ): Promise<'done' | 'failed' | 'stopped'> {
-  const nodeState = place.nodes[node.id]
-  const trace = (tag: TraceTag, text: string): void => run.trace(traceLine(tag, place.item, node.id, text))
+  const nodeState = caller.nodes[node.id]
+  const trace = (tag: TraceTag, text: string): void => run.trace(traceLine(tag, caller.item, node.id, text))
   const failed = (error: string): 'failed' => fail(`not rendered · ${error}`, error)
   if (whenError !== undefined) return failed(whenError)
   const env: Record<string, string> = {}
@@ -559,7 +559,7 @@ async function dryRunNode(
       // so a dry run tries the flow's scripts as they are there, committed or not.
       const timeout = node.timeout ?? run.flow.defaults.timeout
       const result = await run.supervisor.run(command.text, {
-        cwd: run.repo, item: place.item, node: node.id,
+        cwd: run.repo, item: caller.item, node: node.id,
         env: { ...process.env, ...env, [`${NAMES.envPrefix}DRY_RUN`]: '1' },
         timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
         signal: run.halt,
@@ -591,7 +591,7 @@ async function dryRunNode(
     trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)
     return pass('stubbed')
   }
-  trace('STUBBED', `merge ${place.branch} into ${run.state.branch} · pass`)
+  trace('STUBBED', `merge ${caller.branch} into ${run.state.branch} · pass`)
   nodeState.preSha = run.state.lastGreen
   nodeState.mergedSha = run.state.lastGreen
   return pass('stubbed')
@@ -837,7 +837,7 @@ async function runItem(
     store.event({ item: id, mark: 'start', text: `item resumed on ${item.branch}` })
   }
   store.writeState(state)
-  const place: Place = {
+  const caller: Caller = {
     item: id,
     worktree: item.worktree,
     nodes: item.nodes,
@@ -894,7 +894,7 @@ async function runItem(
     for (;;) {
       item.catchingUpFor = targetNode.id
       store.writeState(state)
-      const caught = await catchUp(run, block, place)
+      const caught = await catchUp(run, block, caller)
       if (caught === 'stopped') return caught
       delete item.catchingUpFor
       if (caught !== 'done') {
@@ -948,7 +948,7 @@ async function runItem(
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
       }
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
-      const at = section?.block ? { ...place, worktree: state.worktree, itemWorktree: place.worktree } : place
+      const at = section?.block ? { ...caller, worktree: state.worktree, itemWorktree: caller.worktree } : caller
       const outcome = await runNode(run, node, at)
       if (outcome === 'stopped') return
       // A node sent back to and passing on its next run no longer counts against the section.
@@ -996,9 +996,9 @@ const BUDGET_USED_UP = 'budget used up'
  * again. A conflict runs the for-each's catch_up_on_failure handlers there; if they clear it, the
  * merge is committed, otherwise it is aborted and the catch-up fails.
  */
-async function catchUp(run: RunContext, block: ForEachBlock, place: Place): Promise<'done' | 'stopped' | { failure: string }> {
+async function catchUp(run: RunContext, block: ForEachBlock, caller: Caller): Promise<'done' | 'stopped' | { failure: string }> {
   const { state, store } = run
-  const { item, worktree } = place
+  const { item, worktree } = caller
   const green = state.lastGreen
   const message = `catch up: ${state.id}/${item}`
   const preSha = git(worktree, 'rev-parse', 'HEAD')
@@ -1016,7 +1016,7 @@ async function catchUp(run: RunContext, block: ForEachBlock, place: Place): Prom
     return 'done'
   }
   const conflict = `catch-up conflict in ${merged.conflicts.join(', ')}`
-  if (await runHandlers(run, block, place, conflict, block.catch_up_on_failure ?? []) === 'stopped') {
+  if (await runHandlers(run, block, caller, conflict, block.catch_up_on_failure ?? []) === 'stopped') {
     undoHalfwayMerge(worktree)
     return 'stopped'
   }
@@ -1049,14 +1049,14 @@ function budgetLeft(target: TopNode, targetState: NodeState): boolean {
 }
 
 /**
- * Runs a failed node's on_failure handlers in its place (same item, same worktree), with the
+ * Runs a failed node's on_failure handlers in its caller (same item, same worktree), with the
  * failure as their last_failure. Whether a handler passes or fails, the node's failure still counts.
  */
-async function runHandlers(run: RunContext, node: TopNode, place: Place, failure: string, ids = node.on_failure ?? []): Promise<'done' | 'stopped'> {
+async function runHandlers(run: RunContext, node: TopNode, caller: Caller, failure: string, ids = node.on_failure ?? []): Promise<'done' | 'stopped'> {
   for (const id of ids) {
     const handler = run.flow.handlers.find((h) => h.id === id)!
-    place.nodes[id] ??= { status: 'pending', runs: 0 }
-    const outcome = await runNode(run, handler, { ...place, scope: () => ({ ...place.scope(), last_failure: failure }) })
+    caller.nodes[id] ??= { status: 'pending', runs: 0 }
+    const outcome = await runNode(run, handler, { ...caller, scope: () => ({ ...caller.scope(), last_failure: failure }) })
     if (outcome === 'stopped') return 'stopped'
   }
   return 'done'
