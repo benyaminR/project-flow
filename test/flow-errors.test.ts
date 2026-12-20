@@ -481,6 +481,41 @@ nodes:
 `, /node "implement": max_runs must be a whole number above 0/)
 })
 
+test('max_runs is refused where it has no effect: on a block, a handler, or a node no retry_from names', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: cleanup, shell: "true", max_runs: 2 }
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    max_runs: 2
+    nodes:
+      - { id: implement, shell: "true", max_runs: 3 }
+      - { id: lint, shell: "true", max_runs: 2 }
+      - { id: check, shell: "true", retry_from: implement }
+`, /node "cleanup": max_runs has no effect; only a node that a retry_from names runs again[\s\S]*node "units": max_runs has no effect[\s\S]*node "lint": max_runs has no effect/)
+})
+
+test('max_runs on a retry target is accepted', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ok', `
+run_branch: pf/ok
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "true", max_runs: 3 }
+      - { id: check, shell: "true", retry_from: implement }
+`)
+
+  const r = repo.cli('start', 'ok', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+})
+
 test('last_failure anywhere but a retry target or a handler is refused', () => {
   refuses(`
 run_branch: pf/bad

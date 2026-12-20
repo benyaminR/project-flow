@@ -372,6 +372,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   checkList(doc.handlers, 'handlers')
   if (doc.nodes === undefined) errors.push('missing "nodes"')
   checkList(doc.nodes, 'nodes')
+  checkMaxRunsHasEffect(doc, errors)
 
   if (!errors.length) checkReferences(doc, inputs, seen, errors)
 
@@ -422,6 +423,20 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
     if (negated) errors.push(`input "${input.name}": collides with --${input.name}, the negation of boolean input "${negated.name}"`)
   }
   return inputs
+}
+
+/** max_runs is a retry target's budget: anywhere else it does nothing, so it is refused. */
+function checkMaxRunsHasEffect(doc: Raw, errors: string[]): void {
+  const nodes = Array.isArray(doc.nodes) ? doc.nodes.filter(isMap) : []
+  const handlers = Array.isArray(doc.handlers) ? doc.handlers.filter(isMap) : []
+  const all = [...handlers, ...nodes.flatMap((node) => [node, ...flatten(Array.isArray(node.nodes) ? node.nodes.filter(isMap) : [])])]
+  const retryTargets = new Set<unknown>(all.map((node) => node.retry_from).filter((id) => id !== undefined))
+  for (const node of all) {
+    if (node.max_runs === undefined) continue
+    if ('nodes' in node || handlers.includes(node) || !retryTargets.has(node.id)) {
+      errors.push(`node "${String(node.id)}": max_runs has no effect; only a node that a retry_from names runs again`)
+    }
+  }
 }
 
 const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree']

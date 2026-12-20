@@ -176,7 +176,6 @@ nodes:
     for_each: "{{discover.output}}"
     nodes:
       - id: implement
-        max_runs: 2
         agent: Build it.
 `)
   const run = repo.spawnCli('start', 'hello')
@@ -287,7 +286,6 @@ nodes:
     for_each: "{{discover.output}}"
     nodes:
       - id: implement
-        max_runs: 3
         agent: Build it.
 `)
   assert.equal(repo.cli('start', 'hello').code, 75)
