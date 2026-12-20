@@ -1,5 +1,5 @@
-// Flow loader: parses one flow file into a typed flow model, or a list of validation errors.
-import { existsSync, readFileSync } from 'node:fs'
+// Flow loader: parses one flow file into a typed flow model, or a list of flow errors.
+import { readFileSync } from 'node:fs'
 import { basename, dirname, extname } from 'node:path'
 import { parse } from 'yaml'
 
@@ -37,7 +37,6 @@ type Raw = Record<string, unknown>
 const isMap = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export function loadFlow(path: string): LoadResult {
-  if (!existsSync(path)) return { ok: false, errors: [`no flow file at ${path}`] }
   const source = readFileSync(path, 'utf8')
   let doc: unknown
   try {
@@ -53,6 +52,7 @@ export function loadFlow(path: string): LoadResult {
   }
   for (const key of ['base', 'run_branch']) {
     if (doc[key] !== undefined && typeof doc[key] !== 'string') errors.push(`"${key}" must be a string`)
+    else if (typeof doc[key] === 'string' && doc[key].includes('{{')) errors.push(`"${key}": templates are not supported yet`)
   }
 
   const seen = new Set<string>()

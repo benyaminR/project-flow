@@ -1,6 +1,7 @@
 // Workspace (git): the run worktree, the run branch and orchestrator commits.
 // The user's working copy is never touched.
 import { spawnSync } from 'node:child_process'
+import { basename, dirname } from 'node:path'
 
 export function git(cwd: string, ...args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
@@ -10,6 +11,12 @@ export function git(cwd: string, ...args: string[]): string {
 
 export function repoRoot(cwd: string): string {
   return git(cwd, 'rev-parse', '--show-toplevel')
+}
+
+/** The repo's name, the same from its main checkout and from any linked worktree. */
+export function repoName(repo: string): string {
+  const commonDir = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  return basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
 }
 
 export function addRunWorktree(repo: string, worktree: string, branch: string, base: string): void {

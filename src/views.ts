@@ -1,13 +1,16 @@
 // Terminal views: the plain exit summary printed when `start` ends.
-import { join } from 'node:path'
 import { NAMES } from './names.ts'
-import { formatDuration } from './orchestrator.ts'
-import type { RunState } from './store.ts'
+import { logFolder, RUN_ITEM, type RunState, type RunStatus } from './store.ts'
 
-export const EXIT_CODES = { finished: 0, running: 1, waiting: 4 } as const
+/** One exit code per outcome. A run still `running` when `start` exits has crashed. */
+export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4 } as const
+
+export function exitCode(status: RunStatus): number {
+  return status === 'running' ? EXIT_CODES.crashed : EXIT_CODES[status]
+}
 
 export function exitSummary(state: RunState, runHome: string, elapsedMs: number): string[] {
-  const code = EXIT_CODES[state.status]
+  const code = exitCode(state.status)
   const lines = ['━'.repeat(72)]
   if (state.status === 'finished') {
     lines.push(`finished  ${state.id} in ${formatDuration(elapsedMs)}   exit ${code}`)
@@ -19,10 +22,18 @@ export function exitSummary(state: RunState, runHome: string, elapsedMs: number)
       for (const [i, line] of (node.failure ?? '').split('\n').entries()) {
         lines.push(`      ${i === 0 ? 'last failure' : '            '}  ${line}`)
       }
-      lines.push(`      logs          ${join(runHome, 'logs', 'run', `${id}-${node.runs}`)}/`)
+      lines.push(`      logs          ${logFolder(runHome, RUN_ITEM, id, node.runs)}/`)
     }
     lines.push(`  next     fix it in ${state.worktree}, then ${NAMES.cli} resume ${state.id}`)
   }
   lines.push(`  logs     ${runHome}/   (${NAMES.cli} logs ${state.id})`)
   return lines
+}
+
+export function formatDuration(ms: number): string {
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { TestRepo } from './harness.ts'
+import { TestRepo } from './test-repo.ts'
 
 test('a non-TTY start prints the events.log lines, then a plain exit summary', () => {
   const repo = new TestRepo()

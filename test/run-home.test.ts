@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { TestRepo } from './harness.ts'
+import { NAMES } from '../src/names.ts'
+import { TestRepo } from './test-repo.ts'
 
 const FLOW = `
 run_branch: pf/hello
@@ -53,7 +54,7 @@ nodes:
   assert.match(log, / {2}run +broken#1 +fail +.*error: it broke/)
 })
 
-test('each node execution gets a log folder with its command and combined output, and the flow is snapshotted', () => {
+test('each time a node runs it gets a log folder with its command and combined output, and the flow is snapshotted', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', FLOW)
 
@@ -63,10 +64,10 @@ test('each node execution gets a log folder with its command and combined output
   assert.deepEqual(readdirSync(join(repo.runHome('hello'), 'logs', 'run')).sort(), ['first-1', 'second-1'])
   assert.equal(repo.runFile('hello', 'logs/run/second-1/command.sh'), 'echo out; echo err >&2\n')
   assert.equal(repo.runFile('hello', 'logs/run/second-1/output.log'), 'out\nerr\n')
-  assert.equal(repo.runFile('hello', 'flow.yaml'), repo.read('.project-flow/flows/hello.yaml'))
+  assert.equal(repo.runFile('hello', 'flow.yaml'), repo.read(`${NAMES.flowsDir}/hello.yaml`))
 })
 
-test('state.json records the run and every node execution', () => {
+test('state.json records the run and every node', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', FLOW)
 

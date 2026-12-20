@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type RunStatus = 'running' | 'waiting' | 'finished'
+export type RunReason = 'needs-you'
 export type NodeStatus = 'pending' | 'running' | 'done' | 'failed'
 
 export interface NodeState {
@@ -16,12 +17,15 @@ export interface RunState {
   id: string
   flow: string
   status: RunStatus
-  reason?: string
+  reason?: RunReason
   base: string
   branch: string
   worktree: string
   nodes: Record<string, NodeState>
 }
+
+/** The `item` of top-level nodes, in `events.log` and under `logs/`. */
+export const RUN_ITEM = 'run'
 
 export type Mark = 'start' | 'ok' | 'fail' | 'wait' | 'skip' | 'stop'
 
@@ -32,6 +36,11 @@ export function formatEvent(e: RunEvent, at = new Date()): string {
   const utc = at.toISOString().replace(/\.\d+Z$/, 'Z')
   const node = e.node ? `${e.node}#${e.n}` : '-'
   return `${utc}  ${e.item.padEnd(6)}  ${node.padEnd(20)}  ${e.mark.padEnd(5)}  ${e.text}`
+}
+
+/** One log folder each time a node runs: `logs/<item>/<node>-<n>/`. */
+export function logFolder(runHome: string, item: string, node: string, n: number): string {
+  return join(runHome, 'logs', item, `${node}-${n}`)
 }
 
 export class RunStore {
@@ -54,9 +63,9 @@ export class RunStore {
     this.onEvent(line)
   }
 
-  /** One folder per node execution: `logs/<item>/<node>-<n>/`. */
-  executionDir(item: string, node: string, n: number): string {
-    const dir = join(this.dir, 'logs', item, `${node}-${n}`)
+  /** Creates the log folder for the `n`th time a node runs. */
+  makeLogFolder(item: string, node: string, n: number): string {
+    const dir = logFolder(this.dir, item, node, n)
     mkdirSync(dir, { recursive: true })
     return dir
   }

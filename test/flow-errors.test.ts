@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { TestRepo } from './harness.ts'
+import { NAMES } from '../src/names.ts'
+import { TestRepo } from './test-repo.ts'
 
 function refuses(yaml: string, message: RegExp): void {
   const repo = new TestRepo()
@@ -13,7 +14,7 @@ function refuses(yaml: string, message: RegExp): void {
   assert.equal(r.code, 2, r.stdout + r.stderr)
   assert.match(r.stderr, message)
   assert.equal(r.stdout, '', 'nothing ran')
-  assert.ok(!existsSync(join(repo.home, '.project-flow')), 'no run home is created')
+  assert.ok(!existsSync(join(repo.home, NAMES.runHome)), 'no run home is created')
   assert.equal(repo.git('branch', '--list', 'pf/bad'), '', 'no run branch is created')
 }
 
@@ -91,7 +92,7 @@ nodes:
 `, /node "a": needs exactly one of agent, shell, gate, merge/)
 })
 
-test('every validation error is reported at once', () => {
+test('every flow error is reported at once', () => {
   refuses(`
 run_branch: pf/bad
 nodez: []
@@ -107,5 +108,14 @@ test('a flow that does not exist is refused', () => {
   const r = repo.cli('start', 'nope')
 
   assert.equal(r.code, 2)
-  assert.match(r.stderr, /no flow "nope".*\.project-flow\/flows\/nope\.yaml/)
+  assert.match(r.stderr, /no flow "nope"/)
+  assert.ok(r.stderr.includes(`${NAMES.flowsDir}/nope.yaml`))
+})
+
+test('a template in run_branch is refused until templates are built', () => {
+  refuses(`
+run_branch: "pf/{{run.id}}"
+nodes:
+  - { id: a, shell: "touch ran" }
+`, /"run_branch": templates are not supported yet/)
 })

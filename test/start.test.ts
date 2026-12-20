@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { TestRepo } from './harness.ts'
+import { TestRepo } from './test-repo.ts'
 
 test('start <name> runs top-level shell nodes in list order on the run branch and finishes', () => {
   const repo = new TestRepo()
@@ -128,4 +128,23 @@ nodes:
   assert.equal(state.nodes.broken.status, 'failed')
   assert.match(state.nodes.broken.failure, /compiling\nerror: it broke/)
   assert.equal(state.nodes.after.status, 'pending')
+})
+
+test('a second start with the same run id is refused and leaves the earlier run untouched', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: touch
+    shell: echo hi > hi.txt
+`)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const before = repo.runFile('hello', 'state.json')
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /a run "hello" already exists \(finished\)/)
+  assert.match(r.stderr, /git branch -D pf\/hello/)
+  assert.equal(repo.runFile('hello', 'state.json'), before)
 })

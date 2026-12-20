@@ -5,13 +5,11 @@ import { loadFlow } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { startRun } from './orchestrator.ts'
-import { EXIT_CODES, exitSummary } from './views.ts'
-
-const REFUSED = 2
+import { EXIT_CODES, exitCode, exitSummary } from './views.ts'
 
 function refuse(lines: string[]): void {
   for (const line of lines) console.error(line)
-  process.exitCode = REFUSED
+  process.exitCode = EXIT_CODES.refused
 }
 
 async function start(target: string): Promise<void> {
@@ -20,9 +18,11 @@ async function start(target: string): Promise<void> {
   if (!existsSync(path)) return refuse([`${NAMES.cli}: no flow "${target}" (looked for ${path})`])
   const loaded = loadFlow(path)
   if (!loaded.ok) return refuse([`${NAMES.cli}: ${path} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)])
-  const { state, runHome, elapsedMs } = await startRun(loaded.flow, repo, (line) => console.log(line))
+  const started = await startRun(loaded.flow, repo, (line) => console.log(line))
+  if (!started.ok) return refuse(started.errors)
+  const { state, runHome, elapsedMs } = started.run
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
-  process.exitCode = EXIT_CODES[state.status]
+  process.exitCode = exitCode(state.status)
 }
 
 /** `start <name>` finds the flow in the flows folder; anything that looks like a path is a path. */
@@ -33,5 +33,11 @@ function flowPath(repo: string, target: string): string {
 
 const [command, target] = process.argv.slice(2)
 
-if (command === 'start' && target) await start(target)
-else refuse([`usage: ${NAMES.cli} start <flow|path>`])
+if (command === 'start' && target) {
+  try {
+    await start(target)
+  } catch (err) {
+    console.error(`${NAMES.cli}: crashed: ${(err as Error).message}`)
+    process.exitCode = EXIT_CODES.crashed
+  }
+} else refuse([`usage: ${NAMES.cli} start <flow|path>`])
