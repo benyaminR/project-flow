@@ -14,7 +14,7 @@ const FAKE_CLAUDE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.t
 export interface CliResult { code: number | null, stdout: string, stderr: string }
 
 /** A CLI process still running, for tests that signal or stop it. */
-export interface LiveCli { child: ChildProcess, done: Promise<CliResult> }
+export interface LiveCli { child: ChildProcess, done: Promise<CliResult>, stdout: () => string }
 
 /** Polls until `check` returns true; waits on the condition, never on a fixed time. */
 export async function waitFor(what: string, check: () => boolean, timeoutMs = 30_000): Promise<void> {
@@ -109,6 +109,21 @@ export class TestRepo {
     }
   }
 
+  /** Runs the CLI with a pseudo-terminal as its stdout (through `script`), as a developer's terminal would. */
+  cliOnTty(env: NodeJS.ProcessEnv, ...args: string[]): CliResult {
+    const argv = process.platform === 'darwin'
+      ? ['-q', '/dev/null', CLI, ...args]
+      : ['-qec', [CLI, ...args].map((a) => `'${a}'`).join(' '), '/dev/null']
+    const r = spawnSync('script', argv, {
+      cwd: this.dir,
+      encoding: 'utf8',
+      env: { ...this.cliEnv(), ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    })
+    return { code: r.status, stdout: r.stdout.replace(/\r\n/g, '\n'), stderr: r.stderr }
+  }
+
   /** Spawns the CLI without waiting for it, so a test can signal it mid-run. */
   spawnCli(...args: string[]): LiveCli {
     const child = spawn(CLI, args, { cwd: this.dir, env: this.cliEnv() })
@@ -117,7 +132,7 @@ export class TestRepo {
     child.stdout!.setEncoding('utf8').on('data', (d: string) => { stdout += d })
     child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d })
     const done = new Promise<CliResult>((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })))
-    return { child, done }
+    return { child, done, stdout: () => stdout }
   }
 
   runHome(runId: string): string {

@@ -1,6 +1,6 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
@@ -53,6 +53,7 @@ export async function startRun(
     worktree: join(runHome, 'run'),
     lastGreen: git(repo, 'rev-parse', `${base}^{commit}`),
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
+    startedAt: new Date(started).toISOString(),
   }
   const store = new RunStore(runHome, onEvent)
   const supervisor = new Supervisor(runHome)
@@ -74,6 +75,7 @@ export async function startRun(
   const finish = (): StartResult => {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
+    state.endedAt = new Date().toISOString()
     store.writeState(state)
     return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
   }
@@ -100,62 +102,71 @@ export async function startRun(
   const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
-  /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
-  let groupFailed: string | undefined
-  for (let i = 0; i < flow.nodes.length; i++) {
-    const node = flow.nodes[i]
-    const stopped = halted()
-    if (stopped) return stopped
-    if (groupFailed !== undefined && !node.continue_on_error) {
-      state.nodes[node.id].status = 'skipped'
-      store.event({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: groupFailed })
-      store.writeState(state)
-      continue
-    }
-    if ('for_each' in node) {
-      const ok = await runForEach(run, node)
+  try {
+    /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
+    let groupFailed: string | undefined
+    for (let i = 0; i < flow.nodes.length; i++) {
+      const node = flow.nodes[i]
       const stopped = halted()
       if (stopped) return stopped
-      if (!ok && !node.continue_on_error) {
-        const failure = state.nodes[node.id].failure ?? `${node.id} failed`
+      if (groupFailed !== undefined && !node.continue_on_error) {
+        state.nodes[node.id].status = 'skipped'
+        store.event({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: groupFailed })
+        store.writeState(state)
+        continue
+      }
+      if ('for_each' in node) {
+        const ok = await runForEach(run, node)
+        const stopped = halted()
+        if (stopped) return stopped
+        if (!ok && !node.continue_on_error) {
+          const failure = state.nodes[node.id].failure ?? `${node.id} failed`
+          if (await runHandlers(run, node, topLevel, failure) === 'stopped') return halted() ?? stop()
+          groupFailed = `${node.id} failed`
+        }
+        continue
+      }
+      const sources = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && references(b.for_each)[0][0] === node.id)
+      const outcome = await runNode(run, node, topLevel, () => {
+        for (const block of sources) {
+          const list = itemList(block, templateScope(state))
+          if (!list.ok) return `for-each "${block.id}": ${list.error}`
+        }
+        return undefined
+      })
+      if (outcome === 'stopped') return halted() ?? stop()
+      if (outcome === 'failed' && !node.continue_on_error) {
+        const failure = state.nodes[node.id].failure ?? ''
         if (await runHandlers(run, node, topLevel, failure) === 'stopped') return halted() ?? stop()
-        groupFailed = `${node.id} failed`
+        const target = sendBack(node, flow.nodes, state.nodes, failure)
+        if (target !== undefined) { i = target - 1; continue }
+        const why = node.retry_from === undefined ? `${node.id} failed` : `${node.id} failed · ${BUDGET_USED_UP}`
+        state.status = 'waiting'
+        state.reason = 'needs-you'
+        store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
+        return finish()
       }
-      continue
     }
-    const sources = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && references(b.for_each)[0][0] === node.id)
-    const outcome = await runNode(run, node, topLevel, () => {
-      for (const block of sources) {
-        const list = itemList(block, templateScope(state))
-        if (!list.ok) return `for-each "${block.id}": ${list.error}`
-      }
-      return undefined
-    })
-    if (outcome === 'stopped') return halted() ?? stop()
-    if (outcome === 'failed' && !node.continue_on_error) {
-      const failure = state.nodes[node.id].failure ?? ''
-      if (await runHandlers(run, node, topLevel, failure) === 'stopped') return halted() ?? stop()
-      const target = sendBack(node, flow.nodes, state.nodes, failure)
-      if (target !== undefined) { i = target - 1; continue }
-      const why = node.retry_from === undefined ? `${node.id} failed` : `${node.id} failed · ${BUDGET_USED_UP}`
+    // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
+    const quarantinedGroups = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
+    if (groupFailed !== undefined || quarantinedGroups.length) {
       state.status = 'waiting'
       state.reason = 'needs-you'
-      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
+      const why = groupFailed ?? quarantinedGroups.map((node) => `${node.id} failed`).join(', ')
+      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}, items are quarantined` })
       return finish()
     }
-  }
-  // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
-  const quarantinedGroups = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
-  if (groupFailed !== undefined || quarantinedGroups.length) {
-    state.status = 'waiting'
-    state.reason = 'needs-you'
-    const why = groupFailed ?? quarantinedGroups.map((node) => `${node.id} failed`).join(', ')
-    store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}, items are quarantined` })
+    state.status = 'finished'
+    store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
+    return finish()
+  } catch (err) {
+    // The orchestrator itself broke: record it as crashed, so the run can be resumed.
+    supervisor.stopAll(true)
+    state.status = 'stopped'
+    state.reason = 'crashed'
+    store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed · ${(err as Error).message.split('\n')[0]}` })
     return finish()
   }
-  state.status = 'finished'
-  store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
-  return finish()
 }
 
 interface RunContext {
@@ -615,32 +626,48 @@ export function reconcileCrashed(runHome: string, state: RunState): void {
   const killed = killStrays(runHome)
   state.status = 'stopped'
   state.reason = 'crashed'
+  // The orchestrator's last write is as close as we get to when it died.
+  state.endedAt ??= statSync(join(runHome, 'state.json')).mtime.toISOString()
   const store = new RunStore(runHome)
   store.writeState(state)
   const strays = killed.length ? ` · killed ${killed.length} stray process group${killed.length > 1 ? 's' : ''}` : ''
   store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed${strays}` })
 }
 
-export type Resolved = { ok: true, runHome: string, state: RunState } | { ok: false, errors: string[] }
+/** A run read from its run home, with a crashed one already recorded as `stopped / crashed`. */
+export interface StoredRun { runHome: string, state: RunState }
+
+function readRun(runHome: string): StoredRun | null {
+  const state = readState(runHome)
+  if (!state) return null
+  reconcileCrashed(runHome, state)
+  return { runHome, state }
+}
+
+/** Every run of this repo, newest first. */
+export function listRuns(repo: string): StoredRun[] {
+  const root = runsRoot(repo)
+  return (existsSync(root) ? readdirSync(root) : [])
+    .map((id) => readRun(join(root, id)))
+    .filter((r): r is StoredRun => r !== null)
+    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+}
+
+export type Resolved = ({ ok: true } & StoredRun) | { ok: false, errors: string[] }
 
 /** `<run>` is optional when the repo has exactly one unfinished run. */
 export function resolveRun(repo: string, given?: string): Resolved {
-  const root = runsRoot(repo)
-  const read = (id: string): { runHome: string, state: RunState | null } => {
-    const runHome = join(root, id)
-    const state = readState(runHome)
-    if (state) reconcileCrashed(runHome, state)
-    return { runHome, state }
-  }
   if (given) {
     if (given !== basename(given) || given.startsWith('.')) return { ok: false, errors: [`${NAMES.cli}: "${given}" is not a run id`] }
-    const { runHome, state } = read(given)
-    return state ? { ok: true, runHome, state } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
+    const run = readRun(join(runsRoot(repo), given))
+    return run ? { ok: true, ...run } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
   }
-  const unfinished = (existsSync(root) ? readdirSync(root) : [])
-    .map(read)
-    .filter((r): r is { runHome: string, state: RunState } => r.state !== null && r.state.status !== 'finished')
+  const runs = listRuns(repo)
+  const unfinished = runs.filter((r) => r.state.status !== 'finished')
   if (unfinished.length === 1) return { ok: true, ...unfinished[0] }
-  if (unfinished.length === 0) return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo`] }
+  if (unfinished.length === 0) {
+    if (runs.length === 0) return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, and no run to name`] }
+    return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, name one:`, ...runs.map((r) => `  ${r.state.id}`)] }
+  }
   return { ok: false, errors: [`${NAMES.cli}: more than one unfinished run, name one:`, ...unfinished.map((r) => `  ${r.state.id}`)] }
 }
