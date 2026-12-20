@@ -16,6 +16,24 @@ export interface NodeState {
   output?: string
   failure?: string
   sessions?: SessionRecord[]
+  /** A for-each's items, by id. */
+  items?: Record<string, ItemState>
+}
+
+export type ItemStatus = 'pending' | 'running' | 'done' | 'quarantined'
+
+/** One item of a for-each: its own item branch and worktree, and its own execution of the body. */
+export interface ItemState {
+  status: ItemStatus
+  reason?: string
+  /** The item as the list gave it, for `{{item.*}}`. */
+  fields: Record<string, unknown>
+  dependsOn: string[]
+  branch: string
+  worktree: string
+  startSha?: string
+  failure?: string
+  nodes: Record<string, NodeState>
 }
 
 export interface RunState {

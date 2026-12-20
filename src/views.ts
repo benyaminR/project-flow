@@ -31,16 +31,30 @@ export function exitSummary(state: RunState, runHome: string, elapsedMs: number)
     for (const [id, node] of Object.entries(state.nodes)) if (node.status === 'interrupted') lines.push(`  ■ ${id} interrupted`)
     lines.push(`  next     ${NAMES.cli} resume ${state.id}`)
   } else {
-    lines.push(`${state.status} · ${state.reason}  ${state.id} · a top-level node failed   exit ${code}`)
+    const quarantined = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
+      .filter(([, item]) => item.status === 'quarantined')
+    const why = quarantined.length ? 'items are quarantined' : 'a top-level node failed'
+    lines.push(`${state.status} · ${state.reason}  ${state.id} · ${why}   exit ${code}`)
+    for (const [id, item] of quarantined) {
+      lines.push(`  ✗ ${id} · ${item.reason}`)
+      for (const [i, line] of (item.failure?.split('\n') ?? []).entries()) {
+        lines.push(`      ${i === 0 ? 'last failure' : '            '}  ${line}`)
+      }
+      // An item that never started has no worktree or branch to keep.
+      if (item.startSha !== undefined) lines.push(`      worktree      ${item.worktree} (kept) · branch ${item.branch}`)
+      const failed = Object.entries(item.nodes).find(([, node]) => node.status === 'failed')
+      if (failed) lines.push(`      logs          ${logFolder(runHome, id, failed[0], failed[1].runs)}/`)
+    }
     for (const [id, node] of Object.entries(state.nodes)) {
-      if (node.status !== 'failed') continue
+      if (node.status !== 'failed' || node.items) continue
       lines.push(`  ✗ ${id} failed`)
       for (const [i, line] of (node.failure ?? '').split('\n').entries()) {
         lines.push(`      ${i === 0 ? 'last failure' : '            '}  ${line}`)
       }
       lines.push(`      logs          ${logFolder(runHome, RUN_ITEM, id, node.runs)}/`)
     }
-    lines.push(`  next     fix it in ${state.worktree}, then ${NAMES.cli} resume ${state.id}`)
+    const where = quarantined.length ? 'the quarantined worktrees' : state.worktree
+    lines.push(`  next     fix it in ${where}, then ${NAMES.cli} resume ${state.id}`)
   }
   lines.push(`  logs     ${runHome}/   (${NAMES.cli} logs ${state.id})`)
   return lines
