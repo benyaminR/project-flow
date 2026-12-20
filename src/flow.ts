@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, extname } from 'node:path'
 import { parse } from 'yaml'
 
-export interface ShellNode { id: string, shell: string }
+export interface ShellNode { id: string, shell: string, timeout?: string }
 
 export type FlowNode = ShellNode
 
@@ -86,6 +86,7 @@ export function loadFlow(path: string): LoadResult {
     for (const key of Object.keys(node)) if (!NODE_KEYS[type].includes(key)) errors.push(`${label}: unknown key "${key}"`)
     if (!SUPPORTED.includes(type)) errors.push(`${label}: ${type} nodes are not supported yet`)
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
+    if (node.timeout !== undefined && parseDuration(node.timeout) === null) errors.push(`${label}: timeout "${node.timeout}" is not a duration like 90s, 45m or 2h`)
   }
 
   checkList(doc.handlers, 'handlers')
@@ -105,4 +106,12 @@ export function loadFlow(path: string): LoadResult {
       nodes: doc.nodes as FlowNode[],
     },
   }
+}
+
+const DURATION_UNITS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }
+
+/** A duration like `90s`, `45m` or `2h`, in milliseconds; null if it isn't one. */
+export function parseDuration(value: unknown): number | null {
+  const m = typeof value === 'string' ? /^(\d+)(ms|s|m|h)$/.exec(value) : null
+  return m ? Number(m[1]) * DURATION_UNITS[m[2]] : null
 }

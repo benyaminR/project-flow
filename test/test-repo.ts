@@ -1,6 +1,6 @@
 // The one test seam: the real `project-flow` CLI run as a subprocess against a temp git repo,
 // with HOME pointed at a temp folder so the run home is isolated.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -10,6 +10,28 @@ import { NAMES } from '../src/names.ts'
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
 
 export interface CliResult { code: number | null, stdout: string, stderr: string }
+
+/** A CLI process still running, for tests that signal or stop it. */
+export interface LiveCli { child: ChildProcess, done: Promise<CliResult> }
+
+/** Polls until `check` returns true; waits on the condition, never on a fixed time. */
+export async function waitFor(what: string, check: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+/** Whether a process (or, with a negative pid, a process group) is alive. */
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
 
 export class TestRepo {
   readonly dir: string
@@ -59,6 +81,17 @@ export class TestRepo {
       timeout: 60_000,
     })
     return { code: r.status, stdout: r.stdout, stderr: r.stderr }
+  }
+
+  /** Spawns the CLI without waiting for it, so a test can signal it mid-run. */
+  spawnCli(...args: string[]): LiveCli {
+    const child = spawn(CLI, args, { cwd: this.dir, env: { ...process.env, HOME: this.home } })
+    let stdout = ''
+    let stderr = ''
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => { stdout += d })
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d })
+    const done = new Promise<CliResult>((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })))
+    return { child, done }
   }
 
   runHome(runId: string): string {

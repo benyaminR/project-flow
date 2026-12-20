@@ -84,6 +84,14 @@ nodes:
 `, /node "a": needs exactly one of agent, shell, gate, merge/)
 })
 
+test('a timeout that is not a duration is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "touch ran", timeout: 5 minutes }
+`, /node "a": timeout "5 minutes" is not a duration/)
+})
+
 test('a node with two payload keys is refused', () => {
   refuses(`
 run_branch: pf/bad

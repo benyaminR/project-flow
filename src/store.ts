@@ -2,9 +2,9 @@
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export type RunStatus = 'running' | 'waiting' | 'finished'
-export type RunReason = 'needs-you'
-export type NodeStatus = 'pending' | 'running' | 'done' | 'failed'
+export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
+export type RunReason = 'needs-you' | 'user' | 'crashed'
+export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'interrupted'
 
 export interface NodeState {
   status: NodeStatus

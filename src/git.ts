@@ -42,3 +42,10 @@ export function defaultBranch(repo: string): string {
   for (const name of ['main', 'master']) if (refExists(repo, `refs/heads/${name}`)) return name
   return 'HEAD'
 }
+
+/** Aborts a merge caught halfway, so the branch is left clean. Returns whether there was one. */
+export function abortMergeIfAny(worktree: string): boolean {
+  if (spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status !== 0) return false
+  git(worktree, 'merge', '--abort')
+  return true
+}
