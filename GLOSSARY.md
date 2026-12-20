@@ -108,6 +108,14 @@ _Avoid_: Unit worktree, item checkout, sandbox
 A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch.
 _Avoid_: Mutex, merge slot, queue
 
+**Locked section**:
+The node or lock block an item goes through holding a lock; it ends green when every node of it passed on its last run, and only then does the last green commit move.
+_Avoid_: Critical section, merge window
+
+**Rescue**:
+A merge node's `on_failure` handlers, run on a conflict in the run worktree with the merge still in progress; if no conflict markers remain the orchestrator commits the merge and the node passes.
+_Avoid_: Conflict hook, recovery step
+
 **Last green commit**:
 The newest commit on the run branch that is known to have passed its checks; new items start from it.
 _Avoid_: Green SHA, bookmark, base

@@ -156,3 +156,70 @@ nodes:
   assert.equal(s.lastGreen, b.nodes.merge.mergedSha, 'only b\'s green section moved the last green commit')
   assert.match(repo.runFile('hello', 'events.log'), / {2}a +integrate#1 +fail +lock merge released\n/)
 })
+
+test('a lock on a single node lets one item through it at a time', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  // a reaches the lock first and holds it until b waits for it.
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - id: arrive
+        shell: '[ {{item.id}} = a ] || until [ -f ${h}/in-a ]; do sleep 0.05; done'
+      - id: hold
+        lock: merge
+        shell: 'echo in-{{item.id}} >> ${h}/order; touch ${h}/in-{{item.id}}; if [ {{item.id}} = a ]; then ${until(repo, '  b +hold#1 +wait')}; fi; echo out-{{item.id}} >> ${h}/order'
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readFileSync(join(h, 'order'), 'utf8'), 'in-a\nout-a\nin-b\nout-b\n')
+  const events = repo.runFile('hello', 'events.log')
+  assert.match(events, / {2}b +hold#1 +wait +waiting for lock merge · held by a/)
+  assert.match(events, / {2}a +hold#1 +ok +lock merge released · last green/)
+})
+
+test('a node sent back inside its locked section that then passes leaves the section green', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+handlers:
+  - id: reset
+    shell: "git reset -q --hard {{merge.pre_sha}}"
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: implement
+        shell: "echo a > a.txt"
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+            max_runs: 2
+          - id: full_gate
+            shell: '[ -f ${h}/red ] || { touch ${h}/red; echo red; exit 1; }'
+            on_failure: [reset]
+            retry_from: merge
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const s = state(repo, 'hello')
+  assert.equal(s.nodes.units.items.a.nodes.merge.runs, 2)
+  assert.equal(s.lastGreen, repo.git('rev-parse', 'pf/hello'))
+  assert.equal(s.lastGreen, s.nodes.units.items.a.nodes.merge.mergedSha)
+  assert.match(repo.runFile('hello', 'events.log'), / {2}a +integrate#1 +ok +lock merge released · last green/)
+})

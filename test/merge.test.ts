@@ -86,3 +86,17 @@ test('a conflict its handlers leave unresolved aborts the merge, leaves the run 
   assert.equal(repo.git('show', 'pf/hello:f.txt'), 'a')
   assert.match(repo.runFile('hello', 'events.log'), / {2}b +merge#1 +fail +merge conflict in f\.txt · conflict markers left in f\.txt · merge aborted/)
 })
+
+test('a conflict handler that ends the merge itself fails the node and the run branch goes back to pre_sha', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', conflicting('echo resolved > f.txt && git add -A && git commit -qm "by hand"'))
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const items = state(repo, 'hello').nodes.units.items
+  assert.equal(items.b.nodes.merge.status, 'failed')
+  assert.match(items.b.nodes.merge.failure, /the merge is no longer in progress/)
+  assert.equal(repo.git('rev-parse', 'pf/hello'), items.b.nodes.merge.preSha, 'the handler\'s commit is gone from the run branch')
+  assert.equal(repo.git('show', 'pf/hello:f.txt'), 'a')
+})

@@ -78,9 +78,13 @@ const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m
 /**
  * Concludes a merge left in progress if none of `files` still holds a conflict marker: commits it
  * and returns the merge commit. Otherwise aborts it, leaving the branch as it was, and returns why.
+ * A merge something else already ended is undone too: the branch goes back to `preSha`.
  */
-export function concludeMerge(worktree: string, files: string[], message: string): { ok: true, sha: string } | { ok: false, reason: string } {
-  if (!mergeInProgress(worktree)) return { ok: false, reason: 'the merge is no longer in progress' }
+export function concludeMerge(worktree: string, files: string[], message: string, preSha: string): { ok: true, sha: string } | { ok: false, reason: string } {
+  if (!mergeInProgress(worktree)) {
+    git(worktree, 'reset', '-q', '--hard', preSha)
+    return { ok: false, reason: 'the merge is no longer in progress' }
+  }
   const marked = files.filter((f) => existsSync(join(worktree, f)) && CONFLICT_MARKER.test(readFileSync(join(worktree, f), 'utf8')))
   if (marked.length) {
     git(worktree, 'merge', '--abort')

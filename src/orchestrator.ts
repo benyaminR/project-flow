@@ -163,23 +163,23 @@ interface RunContext {
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
-  /** This run's locks, by name: the item holding each, and the items waiting for it in arrival order. */
-  locks: Map<string, { holder?: string, queue: { item: string, admit: () => void }[] }>
+  /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
+  locks: Map<string, { holder?: string, behind: { item: string, admit: () => void }[] }>
 }
 
 /** Waits until `item` holds the lock `name`; items are let through first come, first served. */
 async function acquireLock(run: RunContext, name: string, item: string, node: string, n: number): Promise<void> {
-  const lock = run.locks.get(name) ?? { queue: [] }
+  const lock = run.locks.get(name) ?? { behind: [] }
   run.locks.set(name, lock)
   if (lock.holder === undefined) { lock.holder = item; return }
   run.store.event({ item, node, n, mark: 'wait', text: `waiting for lock ${name} · held by ${lock.holder}` })
-  await new Promise<void>((admit) => lock.queue.push({ item, admit }))
+  await new Promise<void>((admit) => lock.behind.push({ item, admit }))
 }
 
 /** Hands the lock `name` to the item that has waited longest, if any. */
 function releaseLock(run: RunContext, name: string): void {
   const lock = run.locks.get(name)!
-  const next = lock.queue.shift()
+  const next = lock.behind.shift()
   lock.holder = next?.item
   next?.admit()
 }
@@ -276,7 +276,7 @@ async function runNode(
     const conflict = `merge conflict in ${merged.conflicts.join(', ')}`
     store.writeState(state)
     if (await runHandlers(run, node, at, conflict) === 'stopped') return interrupt()
-    const concluded = concludeMerge(at.worktree, merged.conflicts, commitMessage)
+    const concluded = concludeMerge(at.worktree, merged.conflicts, commitMessage, nodeState.preSha)
     if (!concluded.ok) return fail(`${conflict} · ${concluded.reason} · merge aborted`, `${conflict}\n${concluded.reason}`)
     nodeState.mergedSha = concluded.sha
     return pass(`conflict resolved · merged ${concluded.sha.slice(0, 7)}`)
@@ -536,21 +536,26 @@ async function runItem(
   const body = block.nodes.flatMap((node) => 'lock' in node && 'nodes' in node
     ? node.nodes.map((inner) => ({ node: inner, section: { id: node.id, lock: node.lock, block: true } }))
     : [{ node, section: node.lock === undefined ? undefined : { id: node.id, lock: node.lock, block: false } }])
-  /** The locked section this item is inside, holding its lock, and whether everything in it passed so far. */
-  let held: { id: string, lock: string, n: number, green: boolean } | undefined
+  /** The locked section this item is inside, holding its lock, and the nodes of it whose last run failed. */
+  let held: { id: string, lock: string, n: number, red: Set<string> } | undefined
   /** Leaves the locked section: the lock goes to the next item, and the last green commit moves up if everything passed. */
   const leave = (): void => {
     if (held === undefined) return
-    const { id: section, lock, n, green } = held
+    const { id: section, lock, n, red } = held
     held = undefined
-    let text = `lock ${lock} released`
-    if (green) {
-      state.lastGreen = git(state.worktree, 'rev-parse', 'HEAD')
-      text += ` · last green ${state.lastGreen.slice(0, 7)}`
+    // The lock goes to the next item even if recording the exit throws.
+    try {
+      const green = red.size === 0
+      let text = `lock ${lock} released`
+      if (green) {
+        state.lastGreen = git(state.worktree, 'rev-parse', 'HEAD')
+        text += ` · last green ${state.lastGreen.slice(0, 7)}`
+      }
+      if (item.nodes[section].status === 'running') item.nodes[section].status = green ? 'done' : 'failed'
+      store.event({ item: id, node: section, n, mark: green ? 'ok' : 'fail', text })
+    } finally {
+      releaseLock(run, lock)
     }
-    if (item.nodes[section].status === 'running') item.nodes[section].status = green ? 'done' : 'failed'
-    store.event({ item: id, node: section, n, mark: green ? 'ok' : 'fail', text })
-    releaseLock(run, lock)
     store.writeState(state)
   }
   const nodes = body.map((b) => b.node)
@@ -566,7 +571,7 @@ async function runItem(
         }
         const n = section.block ? sectionState.runs : sectionState.runs + 1
         await acquireLock(run, section.lock, id, section.id, n)
-        held = { id: section.id, lock: section.lock, n, green: true }
+        held = { id: section.id, lock: section.lock, n, red: new Set() }
         if (stopping(run)) return
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
       }
@@ -574,7 +579,9 @@ async function runItem(
       const at = section?.block ? { ...place, worktree: state.worktree } : place
       const outcome = await runNode(run, node, at)
       if (outcome === 'stopped') return
-      if (outcome === 'failed' && held !== undefined) held.green = false
+      // A node sent back to and passing on its next run no longer counts against the section.
+      if (outcome === 'failed') held?.red.add(node.id)
+      else held?.red.delete(node.id)
       if (outcome === 'failed' && !node.continue_on_error) {
         const failure = item.nodes[node.id].failure ?? ''
         // A merge's handlers already ran, as its rescue.
