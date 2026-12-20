@@ -3,9 +3,9 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { flatten, parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
+import { flatten, loadFlow, parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
 import type { AgentRunner } from './agent.ts'
-import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
+import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, branchExists, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { tail } from './shell.ts'
@@ -46,6 +46,7 @@ export async function startRun(
   const state: RunState = {
     id: runId,
     flow: flow.name,
+    flowPath: flow.path,
     status: 'running',
     inputs,
     base,
@@ -55,6 +56,23 @@ export async function startRun(
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
     startedAt: new Date(started).toISOString(),
   }
+  return drive(flow, repo, runHome, state, agents, onEvent, started, (store) => {
+    addRunWorktree(repo, state.worktree, state.branch, state.base)
+    store.snapshotFlow(flow.source)
+    store.writeState(state)
+    store.event({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
+  })
+}
+
+/**
+ * Drives a run to its end, from wherever its state says it is: done nodes are skipped (their
+ * outputs stay cached), everything from the first node that isn't done runs. `prepare` readies
+ * the run home once Ctrl-C and `stop` are already being listened for.
+ */
+async function drive(
+  flow: Flow, repo: string, runHome: string, state: RunState, agents: AgentRunner,
+  onEvent: ((line: string) => void) | undefined, started: number, prepare: (store: RunStore) => void,
+): Promise<StartResult> {
   const store = new RunStore(runHome, onEvent)
   const supervisor = new Supervisor(runHome)
   // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
@@ -67,10 +85,7 @@ export async function startRun(
   }
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
-  addRunWorktree(repo, state.worktree, state.branch, state.base)
-  store.snapshotFlow(flow.source)
-  store.writeState(state)
-  store.event({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
+  prepare(store)
 
   const finish = (): StartResult => {
     process.off('SIGINT', onSignal)
@@ -99,13 +114,14 @@ export async function startRun(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map() }
+  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(),
+    resuming: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
   try {
     /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
     let groupFailed: string | undefined
-    for (let i = 0; i < flow.nodes.length; i++) {
+    for (let i = resumeAt(flow.nodes, state.nodes); i < flow.nodes.length; i++) {
       const node = flow.nodes[i]
       const stopped = halted()
       if (stopped) return stopped
@@ -169,11 +185,90 @@ export async function startRun(
   }
 }
 
+export async function resumeRun(
+  repo: string, given: string | undefined, acceptFlowChanges: boolean, agents: AgentRunner, onEvent?: (line: string) => void,
+): Promise<StartResult> {
+  const started = Date.now()
+  const resolved = resolveRun(repo, given)
+  if (!resolved.ok) return resolved
+  const { runHome, state } = resolved
+  const pid = liveOrchestrator(runHome, state)
+  if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${state.id}`] }
+  if (state.status === 'finished') return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is finished; a finished run can't be resumed`] }
+  const flowPath = state.flowPath ?? join(repo, NAMES.flowsDir, `${state.flow}.yaml`)
+  if (!existsSync(flowPath)) return { ok: false, errors: [`${NAMES.cli}: the flow file ${flowPath} of run "${state.id}" is gone`] }
+  const loaded = loadFlow(flowPath)
+  if (!loaded.ok) return { ok: false, errors: [`${NAMES.cli}: ${flowPath} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)] }
+  const flow = loaded.flow
+  const snapshotPath = join(runHome, 'flow.yaml')
+  if (!existsSync(snapshotPath)) return { ok: false, errors: [`${NAMES.cli}: the flow snapshot ${snapshotPath} of run "${state.id}" is gone`] }
+  const snapshot = readFileSync(snapshotPath, 'utf8')
+  if (flow.source !== snapshot && !acceptFlowChanges) {
+    return { ok: false, errors: [
+      `${NAMES.cli}: the flow file ${flowPath} changed since run "${state.id}" started`,
+      `  to resume on the changed flow: ${NAMES.cli} resume ${state.id} --accept-flow-changes`,
+    ] }
+  }
+  const missing = missingWorkspace(repo, state)
+  if (missing.length) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" can't be resumed:`, ...missing.map((m) => `  - ${m}`)] }
+  const loginError = agents.checkLogin()
+  if (loginError) return { ok: false, errors: [`${NAMES.cli}: ${loginError}`] }
+
+  for (const node of flow.nodes) state.nodes[node.id] ??= { status: 'pending', runs: 0 }
+  // A crashed orchestrator left its nodes running: they were interrupted as much as stopped ones were.
+  for (const node of Object.values(state.nodes)) {
+    for (const nodeState of [node, ...Object.values(node.items ?? {}).flatMap((item) => Object.values(item.nodes))]) {
+      if (nodeState.status === 'running') nodeState.status = 'interrupted'
+    }
+  }
+  state.status = 'running'
+  delete state.reason
+  delete state.resetsAt
+  delete state.endedAt
+  return drive(flow, repo, runHome, state, agents, onEvent, started, (store) => {
+    killStrays(runHome)
+    store.snapshotFlow(flow.source)
+    store.writeState(state)
+    store.event({ item: RUN_ITEM, mark: 'start', text: `run ${state.id} resumed on ${state.branch}` })
+  })
+}
+
+/** The recorded worktrees and branches a resume needs that no longer exist: the run's, and every started item's not yet done. */
+function missingWorkspace(repo: string, state: RunState): string[] {
+  const missing: string[] = []
+  const check = (what: string, worktree: string, branch: string): void => {
+    if (!existsSync(worktree)) missing.push(`${what} worktree ${worktree} is gone`)
+    if (!branchExists(repo, branch)) missing.push(`${what} branch ${branch} is gone`)
+  }
+  check('the run', state.worktree, state.branch)
+  for (const node of Object.values(state.nodes)) {
+    for (const [id, item] of Object.entries(node.items ?? {})) {
+      if (item.startSha !== undefined && item.status !== 'done') check(`item ${id}'s`, item.worktree, item.branch)
+    }
+  }
+  return missing
+}
+
+/**
+ * Where a body picks up on resume: at its first node that hasn't completed. A node that failed
+ * with continue_on_error completed, unless it is a for-each: its quarantined items run again.
+ * Everything after the first node that didn't complete runs again.
+ */
+function resumeAt(body: TopNode[], nodes: Record<string, NodeState>): number {
+  const at = body.findIndex((node) => {
+    const { status } = nodes[node.id]
+    return !(status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error && !('for_each' in node)))
+  })
+  return at === -1 ? body.length : at
+}
+
 interface RunContext {
   flow: Flow, repo: string, runHome: string, state: RunState, store: RunStore
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
+  /** The for-eaches that already had items when the run resumed: they pick their items up again, once. */
+  resuming: Set<string>
   /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
   locks: Map<string, { holder?: string, behind: { item: string, admit: () => void }[] }>
 }
@@ -182,6 +277,8 @@ interface RunContext {
 async function acquireLock(run: RunContext, name: string, item: string, node: string, n: number): Promise<void> {
   const lock = run.locks.get(name) ?? { behind: [] }
   run.locks.set(name, lock)
+  // An item resumed inside a locked section was given the lock before anything else ran.
+  if (lock.holder === item) return
   if (lock.holder === undefined) { lock.holder = item; return }
   run.store.event({ item, node, n, mark: 'wait', text: `waiting for lock ${name} · held by ${lock.holder}` })
   await new Promise<void>((admit) => lock.behind.push({ item, admit }))
@@ -220,6 +317,9 @@ async function runNode(
   const { flow, state, store, agents, supervisor, halt } = run
   const { item } = place
   const nodeState = place.nodes[node.id]
+  // An interrupted node runs again on resume without charging its budget.
+  const continuing = nodeState.status === 'interrupted'
+  if (continuing) nodeState.uncharged = (nodeState.uncharged ?? 0) + 1
   nodeState.status = 'running'
   nodeState.runs += 1
   const n = nodeState.runs
@@ -304,7 +404,9 @@ async function runNode(
       store.event({ item, node: node.id, n, mark: 'start', text: 'agent' })
       return fail(`not rendered · ${prompt.error}`, prompt.error)
     }
-    store.event({ item, node: node.id, n, mark: 'start', text: 'agent session' })
+    // A session that was interrupted left its work behind; the fresh one picks it up.
+    if (continuing) prompt = { ok: true, text: `${prompt.text}\n\n${CONTINUE_HINT}` }
+    store.event({ item, node: node.id, n, mark: 'start', text: continuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
     const session = await agents.run({ prompt: prompt.text, cwd: place.worktree, env, logFolder, timeoutMs,
@@ -366,6 +468,9 @@ async function runNode(
   nodeState.output = result.stdout.trim()
   return pass(`exit 0${committed}`)
 }
+
+/** Appended to the prompt of an agent node that runs again after it was interrupted. */
+const CONTINUE_HINT = 'An earlier session on this task was interrupted before it finished. Continue it: read `git log` and `git status` first to see what was already done in this worktree, then finish the rest.'
 
 interface Item { id: string, dependsOn: string[], fields: Record<string, unknown> }
 
@@ -433,11 +538,26 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const list = itemList(block, templateScope(state))
   if (!list.ok) return fail(list.error)
 
-  const items: Record<string, ItemState> = {}
+  // On resume the items are the ones the run already has: done items stay done, the rest run again.
+  // A for-each that work was sent back before, in the same run, starts over on a fresh list.
+  const resuming = run.resuming.delete(block.id)
+  const items: Record<string, ItemState> = resuming ? blockState.items! : {}
   blockState.items = items
+  if (resuming) {
+    for (const item of Object.values(items)) {
+      for (const node of flatten(block.nodes)) item.nodes[node.id] ??= { status: 'pending', runs: 0 }
+      if (item.status === 'done') continue
+      // A quarantined item gets a fresh budget: none of its runs so far count.
+      if (item.status === 'quarantined') for (const node of Object.values(item.nodes)) node.uncharged = node.runs
+      // A bad item branch is still bad; every other reason to give the item up is looked at again.
+      if (!item.reason?.startsWith('item_branch')) delete item.failure
+      item.status = 'pending'
+      delete item.reason
+    }
+  }
   /** Which item each rendered item branch belongs to: two items can't share one. */
   const branchOwners = new Map<string, string>()
-  for (const { id, dependsOn, fields } of list.items) {
+  for (const { id, dependsOn, fields } of resuming ? [] : list.items) {
     const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...templateScope(state), item: fields })
     const owner = branch.ok ? branchOwners.get(branch.text) : undefined
     if (branch.ok && owner === undefined) branchOwners.set(branch.text, id)
@@ -452,7 +572,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       ...(owner !== undefined && { failure: `item_branch: "${branch.ok ? branch.text : ''}" is already item ${owner}'s branch` }),
     }
   }
-  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `for-each over ${list.items.length} items` })
+  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `for-each over ${Object.keys(items).length} items` })
 
   /** Gives an item up, and every pending item that depends on it, directly or not. */
   const quarantine = (id: string, reason: string): void => {
@@ -481,10 +601,20 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   }
   store.writeState(state)
 
+  // An item stopped inside a locked section takes its lock back before any other item may enter,
+  // and starts first, so it finishes the section before anything else waits on it.
+  const holders = Object.entries(items).filter(([, item]) => item.status === 'pending' && item.holds !== undefined)
+  for (const [id, item] of holders) {
+    const lock = run.locks.get(item.holds!) ?? { behind: [] }
+    run.locks.set(item.holds!, lock)
+    lock.holder ??= id
+  }
+  const order = [...holders, ...Object.entries(items).filter(([, item]) => item.holds === undefined || item.status !== 'pending')]
+
   const concurrency = block.concurrency ?? 1
   const running = new Map<string, Promise<void>>()
   for (;;) {
-    for (const [id, item] of Object.entries(items)) {
+    for (const [id, item] of order) {
       if (running.size >= concurrency || stopping(run)) break
       if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
       running.set(id, runItem(run, block, id, item, quarantine).finally(() => running.delete(id)))
@@ -506,9 +636,9 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   }
 
   const quarantined = Object.keys(items).filter((id) => items[id].status === 'quarantined')
-  if (quarantined.length) return fail(`${quarantined.length} of ${list.items.length} items quarantined: ${quarantined.join(', ')}`)
+  if (quarantined.length) return fail(`${quarantined.length} of ${Object.keys(items).length} items quarantined: ${quarantined.join(', ')}`)
   blockState.status = 'done'
-  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: `${list.items.length} items done` })
+  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: `${Object.keys(items).length} items done` })
   store.writeState(state)
   return true
 }
@@ -519,17 +649,22 @@ async function runItem(
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
-  try {
-    addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
-  } catch (err) {
-    item.failure = (err as Error).message
-    quarantine(id, 'item worktree not created')
-    store.writeState(state)
-    return
+  // A resumed item already has its worktree, where it left off.
+  if (item.startSha === undefined) {
+    try {
+      addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
+    } catch (err) {
+      item.failure = (err as Error).message
+      quarantine(id, 'item worktree not created')
+      store.writeState(state)
+      return
+    }
+    // Set only once the item worktree exists: it marks an item whose work is kept.
+    item.startSha = state.lastGreen
+    store.event({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
+  } else {
+    store.event({ item: id, mark: 'start', text: `item resumed on ${item.branch}` })
   }
-  // Set only once the item worktree exists: it marks an item whose work is kept.
-  item.startSha = state.lastGreen
-  store.event({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
   store.writeState(state)
   const place: Place = {
     item: id,
@@ -554,6 +689,7 @@ async function runItem(
     if (held === undefined) return
     const { id: section, lock, n, red } = held
     held = undefined
+    delete item.holds
     // The lock goes to the next item even if recording the exit throws.
     try {
       const green = red.size === 0
@@ -571,7 +707,7 @@ async function runItem(
   }
   const nodes = body.map((b) => b.node)
   try {
-    for (let i = 0; i < body.length; i++) {
+    for (let i = resumeAt(nodes, item.nodes); i < body.length; i++) {
       const { node, section } = body[i]
       if (held !== undefined && held.id !== section?.id) leave()
       if (section !== undefined && held === undefined) {
@@ -584,6 +720,8 @@ async function runItem(
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, red: new Set() }
         if (stopping(run)) return
+        // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
+        item.holds = section.lock
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
       }
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
@@ -633,7 +771,7 @@ function sendBack(node: TopNode, body: TopNode[], nodes: Record<string, NodeStat
   if (node.retry_from === undefined) return undefined
   const target = body.findIndex((n) => n.id === node.retry_from)
   const targetState = nodes[node.retry_from]
-  if (targetState.runs >= (body[target].max_runs ?? 1)) return undefined
+  if (targetState.runs - (targetState.uncharged ?? 0) >= (body[target].max_runs ?? 1)) return undefined
   targetState.lastFailure = failure
   return target
 }

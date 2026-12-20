@@ -5,7 +5,7 @@ import { ClaudeCli } from './agent.ts'
 import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
-import { listRuns, liveOrchestrator, readState, resolveRun, startRun } from './orchestrator.ts'
+import { listRuns, liveOrchestrator, readState, resolveRun, resumeRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
 import { parseEvent } from './store.ts'
 import { EXIT_CODES, exitCode, exitSummary, formatEventForTty, runsTable } from './views.ts'
@@ -30,6 +30,23 @@ async function start(target: string, args: string[]): Promise<void> {
   const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line))
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
+  for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
+  process.exitCode = exitCode(state)
+}
+
+/** `resume [run] [--accept-flow-changes]`: continues an unfinished run from where it stopped. */
+async function resume(args: string[]): Promise<void> {
+  let given: string | undefined
+  let acceptFlowChanges = false
+  for (const arg of args) {
+    if (arg === '--accept-flow-changes') acceptFlowChanges = true
+    else if (!arg.startsWith('--') && given === undefined) given = arg
+    else return refuse([`usage: ${NAMES.cli} resume [run] [--accept-flow-changes]`])
+  }
+  const repo = repoRoot(process.cwd())
+  const resumed = await resumeRun(repo, given, acceptFlowChanges, new ClaudeCli(), (line) => console.log(line))
+  if (!resumed.ok) return refuse(resumed.errors)
+  const { state, runHome, elapsedMs } = resumed.run
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
   process.exitCode = exitCode(state)
 }
@@ -170,10 +187,11 @@ const [command, target, ...rest] = process.argv.slice(2)
 
 async function main(): Promise<void> {
   if (command === 'start' && target) return start(target, rest)
+  if (command === 'resume') return resume(process.argv.slice(3))
   if (command === 'stop') return stop(target)
   if (command === 'runs' && !target) return runs()
   if (command === 'logs') return logs(process.argv.slice(3))
-  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | stop [run] | logs [run] [--item X] [--follow] | runs`])
+  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | resume [run] [--accept-flow-changes] | stop [run] | logs [run] [--item X] [--follow] | runs`])
 }
 
 try {

@@ -49,6 +49,10 @@ function refExists(repo: string, ref: string): boolean {
   return spawnSync('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { cwd: repo }).status === 0
 }
 
+export function branchExists(repo: string, branch: string): boolean {
+  return refExists(repo, `refs/heads/${branch}`)
+}
+
 /** The repo's default branch: origin's HEAD if known, else `main` or `master`, else HEAD. */
 export function defaultBranch(repo: string): string {
   const r = spawnSync('git', ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'], { cwd: repo, encoding: 'utf8' })
