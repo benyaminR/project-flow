@@ -1,5 +1,5 @@
 // CLI: `project-flow start <flow|path>`, `stop [run]`, `logs [run]` and `runs`.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
@@ -93,9 +93,9 @@ async function logs(args: string[]): Promise<void> {
 /** `runs`: this repo's runs, newest first. */
 function runs(): void {
   const repo = repoRoot(process.cwd())
-  const all = listRuns(repo).map(({ runHome, state }) => {
-    const ended = state.endedAt ?? (state.status === 'running' ? undefined : statSync(join(runHome, 'state.json')).mtime.toISOString())
-    return { state, elapsedMs: (ended ? Date.parse(ended) : Date.now()) - Date.parse(state.startedAt) }
+  const all = listRuns(repo).map(({ state }) => {
+    const ended = state.endedAt === undefined ? Date.now() : Date.parse(state.endedAt)
+    return { state, elapsedMs: ended - Date.parse(state.startedAt) }
   })
   if (!all.length) {
     console.log(`no runs in this repo yet`)

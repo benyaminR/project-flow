@@ -1,5 +1,5 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseDuration, type Flow, type InputValue } from './flow.ts'
@@ -251,44 +251,43 @@ export function reconcileCrashed(runHome: string, state: RunState): void {
   const killed = killStrays(runHome)
   state.status = 'stopped'
   state.reason = 'crashed'
+  // The orchestrator's last write is as close as we get to when it died.
+  state.endedAt ??= statSync(join(runHome, 'state.json')).mtime.toISOString()
   const store = new RunStore(runHome)
   store.writeState(state)
   const strays = killed.length ? ` · killed ${killed.length} stray process group${killed.length > 1 ? 's' : ''}` : ''
   store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed${strays}` })
 }
 
+/** A run read from its run home, with a crashed one already recorded as `stopped / crashed`. */
+export interface StoredRun { runHome: string, state: RunState }
+
+function readRun(runHome: string): StoredRun | null {
+  const state = readState(runHome)
+  if (!state) return null
+  reconcileCrashed(runHome, state)
+  return { runHome, state }
+}
+
 /** Every run of this repo, newest first. */
-export function listRuns(repo: string): { runHome: string, state: RunState }[] {
+export function listRuns(repo: string): StoredRun[] {
   const root = runsRoot(repo)
   return (existsSync(root) ? readdirSync(root) : [])
-    .map((id) => ({ runHome: join(root, id), state: readState(join(root, id)) }))
-    .filter((r): r is { runHome: string, state: RunState } => r.state !== null)
-    .map((r) => {
-      reconcileCrashed(r.runHome, r.state)
-      return r
-    })
+    .map((id) => readRun(join(root, id)))
+    .filter((r): r is StoredRun => r !== null)
     .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
 }
 
-export type Resolved = { ok: true, runHome: string, state: RunState } | { ok: false, errors: string[] }
+export type Resolved = ({ ok: true } & StoredRun) | { ok: false, errors: string[] }
 
 /** `<run>` is optional when the repo has exactly one unfinished run. */
 export function resolveRun(repo: string, given?: string): Resolved {
-  const root = runsRoot(repo)
-  const read = (id: string): { runHome: string, state: RunState | null } => {
-    const runHome = join(root, id)
-    const state = readState(runHome)
-    if (state) reconcileCrashed(runHome, state)
-    return { runHome, state }
-  }
   if (given) {
     if (given !== basename(given) || given.startsWith('.')) return { ok: false, errors: [`${NAMES.cli}: "${given}" is not a run id`] }
-    const { runHome, state } = read(given)
-    return state ? { ok: true, runHome, state } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
+    const run = readRun(join(runsRoot(repo), given))
+    return run ? { ok: true, ...run } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
   }
-  const runs = (existsSync(root) ? readdirSync(root) : [])
-    .map(read)
-    .filter((r): r is { runHome: string, state: RunState } => r.state !== null)
+  const runs = listRuns(repo)
   const unfinished = runs.filter((r) => r.state.status !== 'finished')
   if (unfinished.length === 1) return { ok: true, ...unfinished[0] }
   if (unfinished.length === 0) {

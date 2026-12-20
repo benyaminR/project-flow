@@ -104,6 +104,10 @@ _Avoid_: Paused, blocked, stopped
 A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
 _Avoid_: Cancelled, aborted, paused
 
+**Usage limit**:
+The cap on the developer's Claude subscription; hitting it stops the run (exit 75) until the limit resets, and never uses up a retry target's budget.
+_Avoid_: Rate limit, quota, overage
+
 **Interrupted**:
 A node whose process was killed because its run stopped; its changes stay uncommitted in the worktree for resume.
 _Avoid_: Cancelled, killed, aborted
