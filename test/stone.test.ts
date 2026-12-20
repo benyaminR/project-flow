@@ -171,7 +171,7 @@ if (kind === 'implement') {
   writeFileSync('shared.txt', 'a\\nb\\n')
   console.log('resolved')
 } else if (kind === 'spec-review') {
-  console.log('Spec review: every unit is done')
+  console.log('Spec review: every item is done')
 } else if (kind === 'naming-audit') {
   process.exit(1)
 }
@@ -247,7 +247,7 @@ test('a Stone-shaped run with a dependency, a red gate, a merge conflict and a c
   assert.equal(s.nodes.naming_audit.status, 'failed')
   assert.equal(readFileSync(join(h, 'pr'), 'utf8'), [
     `args: 412 ${branch} main`,
-    'SPEC_REVIEW=Spec review: every unit is done',
+    'SPEC_REVIEW=Spec review: every item is done',
     'SPEC_REVIEW_STATUS=done',
     'NAMING_AUDIT=',
     'NAMING_AUDIT_STATUS=failed',
@@ -309,6 +309,7 @@ test('a Stone-shaped run stopped partway and resumed still ends finished, and no
     }
   }
   assert.equal(s.nodes.discover.runs, 1)
+  assert.equal(s.nodes.baseline.runs, 1)
   assert.deepEqual(lines(join(h, 'install')).sort(), ['a', 'b', 'c', 'run'], 'no install ran twice')
   assert.deepEqual(lines(join(h, 'closed')).map((l) => l.split(' ')[0]).sort(), ['a', 'b', 'c'])
   assert.deepEqual(lines(join(h, 'sessions')).filter((l) => /^implement [ab]$/.test(l)).sort(), ['implement a', 'implement b'])
