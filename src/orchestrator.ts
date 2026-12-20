@@ -1102,7 +1102,10 @@ export function readState(runHome: string): RunState | null {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as RunState : null
 }
 
-/** A run with this id already has a run home: never clobber it, say how to clean it up. */
+/**
+ * A run with this id already has a run home, finished or not: never clobber it, since its run
+ * branch may hold merges not yet pushed. Say how to clean it up.
+ */
 function runExists(earlier: RunState, runHome: string): string[] {
   return [
     `${NAMES.cli}: a run "${earlier.id}" already exists (${earlier.status}${earlier.reason ? ` · ${earlier.reason}` : ''})`,
