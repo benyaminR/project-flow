@@ -92,6 +92,22 @@ _Avoid_: Paused, blocked, stopped
 A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
 _Avoid_: Cancelled, aborted, paused
 
+**Interrupted**:
+A node whose process was killed because its run stopped; its changes stay uncommitted in the worktree for resume.
+_Avoid_: Cancelled, killed, aborted
+
+**Supervisor**:
+The part of the orchestrator that runs every child process in its own process group, records it in the run's `run.json`, and kills it TERM-then-KILL on stop or timeout.
+_Avoid_: Process manager, watchdog
+
+**Live run**:
+A run whose orchestrator is still alive; a second orchestrator on it is refused.
+_Avoid_: Active run, locked run
+
+**Stray**:
+A child process left behind by an orchestrator that died; it is killed before the run continues.
+_Avoid_: Orphan, zombie, leftover
+
 **Resume**:
 Continuing an unfinished run from where it left off, reusing everything that already completed.
 _Avoid_: Restart, retry, rerun

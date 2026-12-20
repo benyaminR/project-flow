@@ -90,6 +90,25 @@ test('a process tree that ignores TERM is killed 5 s after a stop', { timeout: 6
   assert.equal(JSON.parse(repo.runFile('hello', 'state.json')).nodes.hang.status, 'interrupted')
 })
 
+test('a grandchild that ignores TERM is killed even when its shell exits on TERM', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: hang
+    shell: '(trap "" TERM; exec sleep 300) >/dev/null 2>&1 & echo $! > "$HOME/sleeper.pid"; touch "$HOME/ready"; wait'
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const sleeper = sleeperPid(repo)
+
+  live.child.kill('SIGINT')
+  const r = await live.done
+
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+  await waitFor('the grandchild to die', () => !alive(sleeper), 1_000)
+})
+
 test('a second Ctrl-C kills at once', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', STUBBORN_FLOW)
@@ -108,7 +127,7 @@ test('a second Ctrl-C kills at once', { timeout: 60_000 }, async () => {
   await waitFor('the grandchild to die', () => !alive(sleeper), 5_000)
 })
 
-test('a merge caught halfway by a stop is aborted, leaving the run branch clean', { timeout: 60_000 }, async () => {
+test('a merge caught halfway by a stop is undone, leaving the run branch clean', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.git('checkout', '-q', '-b', 'other')
   repo.write('other.txt', 'other\n')

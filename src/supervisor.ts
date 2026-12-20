@@ -1,6 +1,6 @@
 // Process supervisor: every child runs in its own process group, its pid is recorded in run.json,
 // and it is killed TERM-then-KILL (after 5 s) on stop and timeout. It also powers `stop`,
-// the live-run guard and stray-agent cleanup.
+// the live-run guard and stray cleanup.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,11 +47,15 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** TERM to a process group, then KILL if it is still there after 5 s. */
-function terminateGroup(pid: number): void {
+/**
+ * TERM to a process group, then KILL if it is still there after 5 s. Resolves once the group is
+ * gone, so a grandchild that ignores TERM can't outlive the orchestrator after its shell exits.
+ */
+async function terminateGroup(pid: number): Promise<void> {
   signalGroup(pid, 'SIGTERM')
-  const timer = setTimeout(() => signalGroup(pid, 'SIGKILL'), KILL_AFTER_MS)
-  timer.unref()
+  const deadline = Date.now() + KILL_AFTER_MS
+  while (isAlive(-pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+  signalGroup(pid, 'SIGKILL')
 }
 
 /** Kills the children a dead orchestrator left behind, as recorded in its run.json. */
@@ -89,6 +93,7 @@ export class Supervisor {
       let combined = ''
       let timedOut = false
       let stopped = false
+      let terminating: Promise<void> = Promise.resolve()
       child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; combined += d })
       child.stderr.setEncoding('utf8').on('data', (d: string) => { combined += d })
       const pid = child.pid
@@ -101,21 +106,23 @@ export class Supervisor {
         stop: (now) => {
           stopped = true
           if (now) signalGroup(pid, 'SIGKILL')
-          else terminateGroup(pid)
+          else terminating = terminateGroup(pid)
         },
       }
       this.live.add(entry)
       this.record()
       const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => {
         timedOut = true
-        terminateGroup(pid)
+        terminating = terminateGroup(pid)
       }, opts.timeoutMs)
       child.on('error', reject)
       child.on('close', (code) => {
         clearTimeout(timer)
-        this.live.delete(entry)
-        this.record()
-        resolve({ exitCode: code ?? 1, stdout, combined, timedOut, stopped })
+        void terminating.then(() => {
+          this.live.delete(entry)
+          this.record()
+          resolve({ exitCode: code ?? 1, stdout, combined, timedOut, stopped })
+        })
       })
       if (this.stopping) entry.stop(false)
     })

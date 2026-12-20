@@ -1,9 +1,9 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { parseDuration, type Flow } from './flow.ts'
-import { abortMergeIfAny, addRunWorktree, commitIfChanged, defaultBranch, repoName } from './git.ts'
+import { undoHalfwayMerge, addRunWorktree, commitIfChanged, defaultBranch, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { tail } from './shell.ts'
 import { RUN_ITEM, RunStore, type RunState } from './store.ts'
@@ -40,15 +40,16 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
     worktree: join(runHome, 'run'),
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
   }
-  addRunWorktree(repo, state.worktree, state.branch, state.base)
   const store = new RunStore(runHome, onEvent)
-  store.snapshotFlow(flow.source)
-  store.writeState(state)
   const supervisor = new Supervisor(runHome)
   // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
+  // Listening before the worktree exists means an early stop is still a stop, not a crash.
   const onSignal = (): void => supervisor.stopAll(supervisor.stopping)
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
+  addRunWorktree(repo, state.worktree, state.branch, state.base)
+  store.snapshotFlow(flow.source)
+  store.writeState(state)
   store.event({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
 
   const finish = (): StartResult => {
@@ -58,10 +59,10 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
     return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
   }
   const stop = (): StartResult => {
-    const aborted = abortMergeIfAny(state.worktree) ? ' · merge aborted' : ''
+    const undone = undoHalfwayMerge(state.worktree) ? ' · merge undone' : ''
     state.status = 'stopped'
     state.reason = 'user'
-    store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · user${aborted}` })
+    store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · user${undone}` })
     return finish()
   }
 
@@ -155,6 +156,7 @@ export function resolveRun(repo: string, given?: string): Resolved {
     return { runHome, state }
   }
   if (given) {
+    if (given !== basename(given) || given.startsWith('.')) return { ok: false, errors: [`${NAMES.cli}: "${given}" is not a run id`] }
     const { runHome, state } = read(given)
     return state ? { ok: true, runHome, state } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
   }

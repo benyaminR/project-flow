@@ -1,4 +1,4 @@
-// Shell node executor helpers: the failure tail of a command's combined output.
+// Shell node output: the failure tail of a command's combined output.
 
 /** The last lines of combined output: what a failure records. */
 export function tail(text: string, lines = 20): string {

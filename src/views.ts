@@ -2,11 +2,14 @@
 import { NAMES } from './names.ts'
 import { logFolder, RUN_ITEM, type RunState } from './store.ts'
 
-/** One exit code per outcome. A run still `running` when `start` exits has crashed. */
-export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, user: 130 } as const
+/**
+ * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
+ * one `stopped` for any reason other than the user.
+ */
+export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, stopped: 130 } as const
 
 export function exitCode(state: Pick<RunState, 'status' | 'reason'>): number {
-  if (state.status === 'stopped') return state.reason === 'user' ? EXIT_CODES.user : EXIT_CODES.crashed
+  if (state.status === 'stopped') return state.reason === 'user' ? EXIT_CODES.stopped : EXIT_CODES.crashed
   return state.status === 'running' ? EXIT_CODES.crashed : EXIT_CODES[state.status]
 }
 
