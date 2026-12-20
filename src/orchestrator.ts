@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Flow } from './flow.ts'
 import { addRunWorktree, commitIfChanged, defaultBranch, repoName } from './git.ts'
 import { NAMES } from './names.ts'
+import { runGate } from './gate.ts'
 import { runShell, tail } from './shell.ts'
 import { RUN_ITEM, RunStore, type RunState } from './store.ts'
 import { formatDuration } from './views.ts'
@@ -47,6 +48,24 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
     const n = nodeState.runs
     store.writeState(state)
     const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
+    const fail = (text: string, failure: string): StartResult => {
+      nodeState.status = 'failed'
+      nodeState.failure = failure
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text })
+      state.status = 'waiting'
+      state.reason = 'needs-you'
+      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
+      return finish()
+    }
+    if ('gate' in node) {
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
+      const result = await runGate(flow.gates[node.gate], state.worktree, logFolder)
+      if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
+      nodeState.status = 'done'
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `gate ${node.gate} passed` })
+      store.writeState(state)
+      continue
+    }
     writeFileSync(join(logFolder, 'command.sh'), node.shell + '\n')
     store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${node.shell}` })
     const result = await runShell(node.shell, state.worktree)
@@ -54,14 +73,8 @@ export async function startRun(flow: Flow, repo: string, onEvent?: (line: string
     const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     if (result.exitCode !== 0) {
-      nodeState.status = 'failed'
-      nodeState.failure = tail(result.combined)
-      const lastLine = nodeState.failure.split('\n').at(-1) ?? ''
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text: `exit ${result.exitCode}${committed} · ${lastLine}` })
-      state.status = 'waiting'
-      state.reason = 'needs-you'
-      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
-      return finish()
+      const failure = tail(result.combined)
+      return fail(`exit ${result.exitCode}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
     }
     nodeState.status = 'done'
     nodeState.output = result.stdout.trim()
