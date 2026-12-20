@@ -1,15 +1,17 @@
 // Terminal views: the plain exit summary printed when `start` ends.
 import { NAMES } from './names.ts'
-import { logFolder, RUN_ITEM, type RunState } from './store.ts'
+import { logFolder, RUN_ITEM, type Mark, type RunState } from './store.ts'
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
  * one `stopped` for any reason other than the user.
  */
-export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, stopped: 130 } as const
+export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, usageLimit: 75, stopped: 130 } as const
 
 export function exitCode(state: Pick<RunState, 'status' | 'reason'>): number {
-  if (state.status === 'stopped') return state.reason === 'user' ? EXIT_CODES.stopped : EXIT_CODES.crashed
+  if (state.status === 'stopped') {
+    return state.reason === 'user' ? EXIT_CODES.stopped : state.reason === 'usage-limit' ? EXIT_CODES.usageLimit : EXIT_CODES.crashed
+  }
   return state.status === 'running' ? EXIT_CODES.crashed : EXIT_CODES[state.status]
 }
 
@@ -21,7 +23,8 @@ export function exitSummary(state: RunState, runHome: string, elapsedMs: number)
   } else if (state.status === 'stopped') {
     lines.push(`stopped · ${state.reason}  ${state.id} after ${formatDuration(elapsedMs)}   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) if (node.status === 'interrupted') lines.push(`  ■ ${id} interrupted`)
-    lines.push(`  next     ${NAMES.cli} resume ${state.id}`)
+    const after = state.reason === 'usage-limit' && state.resetsAt ? `  after ${localTime(new Date(state.resetsAt))} (the usage limit resets)` : ''
+    lines.push(`  next     ${NAMES.cli} resume ${state.id}${after}`)
   } else {
     lines.push(`${state.status} · ${state.reason}  ${state.id} · a top-level node failed   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) {
@@ -44,4 +47,51 @@ export function formatDuration(ms: number): string {
   const m = Math.floor(s / 60)
   if (m < 60) return `${m}m${String(s % 60).padStart(2, '0')}s`
   return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+}
+
+/** `runs`: one row per run, `run-id  status·reason  items done/total  started  elapsed`, and the next command for a waiting run. */
+export function runsTable(runs: { state: RunState, elapsedMs: number }[]): string[] {
+  const rows = runs.map(({ state, elapsedMs }) => {
+    const items = Object.values(state.items ?? {})
+    return [
+      state.id,
+      `${state.status}${state.reason ? `·${state.reason}` : ''}`,
+      `${items.filter((i) => i.status === 'done').length}/${items.length}`,
+      localDateTime(new Date(state.startedAt)),
+      formatDuration(elapsedMs),
+    ]
+  })
+  const widths = rows[0]?.map((_, col) => Math.max(...rows.map((r) => r[col].length))) ?? []
+  const lines: string[] = []
+  for (const [n, row] of rows.entries()) {
+    lines.push(row.map((cell, col) => col === row.length - 1 ? cell : cell.padEnd(widths[col])).join('  '))
+    if (runs[n].state.status === 'waiting') lines.push(`  next  ${NAMES.cli} resume ${runs[n].state.id}`)
+  }
+  return lines
+}
+
+function localDateTime(at: Date): string {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
+}
+
+const MARK_GLYPHS: Record<Mark, string> = {
+  start: '\x1b[36m▶\x1b[0m',
+  ok: '\x1b[32m✓\x1b[0m',
+  fail: '\x1b[31m✗\x1b[0m',
+  wait: '\x1b[35m⏸\x1b[0m',
+  skip: '\x1b[90m–\x1b[0m',
+  stop: '\x1b[33m◼\x1b[0m',
+}
+
+/** An `events.log` line for a terminal: local `HH:MM:SS` and a glyph for its mark. */
+export function formatEventForTty(e: { at: Date, item: string, node: string, mark: string, text: string }): string {
+  const time = localTime(e.at)
+  const glyph = MARK_GLYPHS[e.mark as Mark] ?? e.mark
+  return `${time}  ${e.item.padEnd(6)}  ${e.node.padEnd(20)}  ${glyph} ${e.text}`
+}
+
+function localTime(at: Date): string {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
 }

@@ -1,12 +1,13 @@
-// CLI: `project-flow start <flow|path>` and `project-flow stop [run]`.
-import { existsSync } from 'node:fs'
+// CLI: `project-flow start <flow|path>`, `stop [run]`, `logs [run]` and `runs`.
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
-import { liveOrchestrator, resolveRun, startRun } from './orchestrator.ts'
+import { listRuns, liveOrchestrator, readState, resolveRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
-import { EXIT_CODES, exitCode, exitSummary } from './views.ts'
+import { parseEvent } from './store.ts'
+import { EXIT_CODES, exitCode, exitSummary, formatEventForTty, runsTable } from './views.ts'
 
 function refuse(lines: string[]): void {
   for (const line of lines) console.error(line)
@@ -44,6 +45,63 @@ async function stop(given?: string): Promise<void> {
   while (isAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
   if (isAlive(pid)) return refuse([`${NAMES.cli}: run "${state.id}" (pid ${pid}) did not stop`])
   console.log(`stopped ${state.id}`)
+}
+
+/** `logs [run] [--item X] [--follow]`: the run's events.log, or only one item's lines; `--follow` keeps printing until the run ends. */
+async function logs(args: string[]): Promise<void> {
+  let given: string | undefined
+  let item: string | undefined
+  let follow = false
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--item' && args[i + 1] !== undefined) item = args[++i]
+    else if (args[i] === '--follow') follow = true
+    else if (!args[i].startsWith('--') && given === undefined) given = args[i]
+    else return refuse([`usage: ${NAMES.cli} logs [run] [--item X] [--follow]`])
+  }
+  const repo = repoRoot(process.cwd())
+  const resolved = resolveRun(repo, given)
+  if (!resolved.ok) return refuse(resolved.errors)
+  const { runHome } = resolved
+  const path = join(runHome, 'events.log')
+  let printed = 0
+  /** Prints the complete lines written since the last call. */
+  const printNew = (): void => {
+    if (!existsSync(path)) return
+    const text = readFileSync(path, 'utf8')
+    const end = text.lastIndexOf('\n') + 1
+    for (const line of text.slice(printed, end).split('\n')) {
+      if (!line) continue
+      const event = parseEvent(line)
+      if (item !== undefined && event?.item !== item) continue
+      console.log(process.stdout.isTTY && event ? formatEventForTty(event) : line)
+    }
+    printed = end
+  }
+  printNew()
+  if (!follow) return
+  const running = (): boolean => {
+    const state = readState(runHome)
+    return state !== null && liveOrchestrator(runHome, state) !== null
+  }
+  while (running()) {
+    await new Promise((r) => setTimeout(r, 200))
+    printNew()
+  }
+  printNew()
+}
+
+/** `runs`: this repo's runs, newest first. */
+function runs(): void {
+  const repo = repoRoot(process.cwd())
+  const all = listRuns(repo).map(({ runHome, state }) => {
+    const ended = state.endedAt ?? (state.status === 'running' ? undefined : statSync(join(runHome, 'state.json')).mtime.toISOString())
+    return { state, elapsedMs: (ended ? Date.parse(ended) : Date.now()) - Date.parse(state.startedAt) }
+  })
+  if (!all.length) {
+    console.log(`no runs in this repo yet`)
+    return
+  }
+  for (const line of runsTable(all)) console.log(line)
 }
 
 /** `start <name>` finds the flow in the flows folder; anything that looks like a path is a path. */
@@ -109,7 +167,9 @@ const [command, target, ...rest] = process.argv.slice(2)
 async function main(): Promise<void> {
   if (command === 'start' && target) return start(target, rest)
   if (command === 'stop') return stop(target)
-  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | stop [run]`])
+  if (command === 'runs' && !target) return runs()
+  if (command === 'logs') return logs(process.argv.slice(3))
+  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | stop [run] | logs [run] [--item X] [--follow] | runs`])
 }
 
 try {

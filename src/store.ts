@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
-export type RunReason = 'needs-you' | 'user' | 'crashed'
+export type RunReason = 'needs-you' | 'user' | 'usage-limit' | 'crashed'
 export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'interrupted'
 
 export interface NodeState {
@@ -19,12 +19,19 @@ export interface RunState {
   flow: string
   status: RunStatus
   reason?: RunReason
+  /** When a usage limit resets, for a run stopped by one. */
+  resetsAt?: string
   inputs: Record<string, InputValue>
   base: string
   branch: string
   worktree: string
   lastGreen: string
   nodes: Record<string, NodeState>
+  /** For-each items by id; absent until a for-each has run. */
+  items?: Record<string, { status: string }>
+  startedAt: string
+  /** When the orchestrator last let go of the run. */
+  endedAt?: string
 }
 
 /** The `item` of top-level nodes, in `events.log` and under `logs/`. */
@@ -39,6 +46,13 @@ export function formatEvent(e: RunEvent, at = new Date()): string {
   const utc = at.toISOString().replace(/\.\d+Z$/, 'Z')
   const node = e.node ? `${e.node}#${e.n}` : '-'
   return `${utc}  ${e.item.padEnd(6)}  ${node.padEnd(20)}  ${e.mark.padEnd(5)}  ${e.text}`
+}
+
+/** Reads one `events.log` line back; null if it isn't one. */
+export function parseEvent(line: string): { at: Date, item: string, node: string, mark: string, text: string } | null {
+  const m = /^(\S+) {2}(\S+) +(\S+) +(\S+) +(.*)$/.exec(line)
+  if (!m) return null
+  return { at: new Date(m[1]), item: m[2], node: m[3], mark: m[4], text: m[5] }
 }
 
 /** One log folder each time a node runs: `logs/<item>/<node>-<n>/`. */

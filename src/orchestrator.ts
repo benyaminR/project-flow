@@ -51,6 +51,7 @@ export async function startRun(
     worktree: join(runHome, 'run'),
     lastGreen: git(repo, 'rev-parse', `${base}^{commit}`),
     nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
+    startedAt: new Date(started).toISOString(),
   }
   const store = new RunStore(runHome, onEvent)
   const supervisor = new Supervisor(runHome)
@@ -72,6 +73,7 @@ export async function startRun(
   const finish = (): StartResult => {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
+    state.endedAt = new Date().toISOString()
     store.writeState(state)
     return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
   }
@@ -89,105 +91,114 @@ export async function startRun(
     return finish()
   }
 
-  for (const node of flow.nodes) {
-    if (supervisor.stopping) return stop()
-    const nodeState = state.nodes[node.id]
-    nodeState.status = 'running'
-    nodeState.runs += 1
-    const n = nodeState.runs
-    store.writeState(state)
-    const scope = templateScope(state)
-    const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
-    if (when.ok && when.text === 'false') {
-      nodeState.status = 'skipped'
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
+  try {
+    for (const node of flow.nodes) {
+      if (supervisor.stopping) return stop()
+      const nodeState = state.nodes[node.id]
+      nodeState.status = 'running'
+      nodeState.runs += 1
+      const n = nodeState.runs
       store.writeState(state)
-      continue
-    }
-    const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
-    /** Records the node's failure; null if the run carries on past it (`continue_on_error`). */
-    const fail = (text: string, failure: string): StartResult | null => {
-      nodeState.status = 'failed'
-      nodeState.failure = failure
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text })
-      if (node.continue_on_error) {
+      const scope = templateScope(state)
+      const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
+      if (when.ok && when.text === 'false') {
+        nodeState.status = 'skipped'
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
         store.writeState(state)
-        return null
-      }
-      state.status = 'waiting'
-      state.reason = 'needs-you'
-      store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
-      return finish()
-    }
-    const whenError = !when.ok ? when.error
-      : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
-      : undefined
-    if ('gate' in node) {
-      if (whenError !== undefined) {
-        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
-        const failed = fail(`not rendered · ${whenError}`, whenError)
-        if (failed) return failed
         continue
       }
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
-      const result = await runGate(flow.gates[node.gate], state.worktree, logFolder, halt.signal)
-      if (halt.signal.aborted) return interrupt(node.id, n)
-      if (!result.ok) {
-        const failed = fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
+      const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
+      /** Records the node's failure; null if the run carries on past it (`continue_on_error`). */
+      const fail = (text: string, failure: string): StartResult | null => {
+        nodeState.status = 'failed'
+        nodeState.failure = failure
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text })
+        if (node.continue_on_error) {
+          store.writeState(state)
+          return null
+        }
+        state.status = 'waiting'
+        state.reason = 'needs-you'
+        store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
+        return finish()
+      }
+      const whenError = !when.ok ? when.error
+        : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
+        : undefined
+      if ('gate' in node) {
+        if (whenError !== undefined) {
+          store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
+          const failed = fail(`not rendered · ${whenError}`, whenError)
+          if (failed) return failed
+          continue
+        }
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
+        const result = await runGate(flow.gates[node.gate], state.worktree, logFolder, halt.signal)
+        if (halt.signal.aborted) return interrupt(node.id, n)
+        if (!result.ok) {
+          const failed = fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
+          if (failed) return failed
+          continue
+        }
+        nodeState.status = 'done'
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `gate ${node.gate} passed` })
+        store.writeState(state)
+        continue
+      }
+      const env: Record<string, string> = {}
+      let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
+      for (const [name, value] of Object.entries(node.env ?? {})) {
+        const rendered = render(value, scope)
+        if (rendered.ok) env[name] = rendered.text
+        else if (command.ok) command = rendered
+      }
+      // Set last: a node's env can't pretend this is a dry run.
+      env[`${NAMES.envPrefix}DRY_RUN`] = '0'
+      let result: ChildResult
+      if (command.ok) {
+        writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
+        const timeout = node.timeout ?? flow.defaults.timeout
+        result = await supervisor.run(command.text, {
+          cwd: state.worktree, item: RUN_ITEM, node: node.id, env: { ...process.env, ...env },
+          timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
+        })
+        if (result.stopped) {
+          writeFileSync(join(logFolder, 'output.log'), result.combined)
+          return interrupt(node.id, n)
+        }
+        if (result.timedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
+        writeFileSync(join(logFolder, 'output.log'), result.combined)
+      } else {
+        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: node.shell })
+        result = { exitCode: -1, stdout: '', combined: command.error, timedOut: false, stopped: false }
+      }
+      const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
+      const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+      // A timeout is a failure even if the command caught TERM and exited 0.
+      if (result.exitCode !== 0 || result.timedOut) {
+        const failure = tail(result.combined)
+        const how = !command.ok ? 'not rendered' : result.timedOut ? 'timed out' : `exit ${result.exitCode}`
+        const failed = fail(`${how}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
         if (failed) return failed
         continue
       }
       nodeState.status = 'done'
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `gate ${node.gate} passed` })
+      nodeState.output = result.stdout.trim()
+      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `exit 0${committed}` })
       store.writeState(state)
-      continue
     }
-    const env: Record<string, string> = {}
-    let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
-    for (const [name, value] of Object.entries(node.env ?? {})) {
-      const rendered = render(value, scope)
-      if (rendered.ok) env[name] = rendered.text
-      else if (command.ok) command = rendered
-    }
-    // Set last: a node's env can't pretend this is a dry run.
-    env[`${NAMES.envPrefix}DRY_RUN`] = '0'
-    let result: ChildResult
-    if (command.ok) {
-      writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
-      const timeout = node.timeout ?? flow.defaults.timeout
-      result = await supervisor.run(command.text, {
-        cwd: state.worktree, item: RUN_ITEM, node: node.id, env: { ...process.env, ...env },
-        timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
-      })
-      if (result.stopped) {
-        writeFileSync(join(logFolder, 'output.log'), result.combined)
-        return interrupt(node.id, n)
-      }
-      if (result.timedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
-      writeFileSync(join(logFolder, 'output.log'), result.combined)
-    } else {
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: node.shell })
-      result = { exitCode: -1, stdout: '', combined: command.error, timedOut: false, stopped: false }
-    }
-    const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
-    const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
-    // A timeout is a failure even if the command caught TERM and exited 0.
-    if (result.exitCode !== 0 || result.timedOut) {
-      const failure = tail(result.combined)
-      const how = !command.ok ? 'not rendered' : result.timedOut ? 'timed out' : `exit ${result.exitCode}`
-      const failed = fail(`${how}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
-      if (failed) return failed
-      continue
-    }
-    nodeState.status = 'done'
-    nodeState.output = result.stdout.trim()
-    store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `exit 0${committed}` })
-    store.writeState(state)
+    state.status = 'finished'
+    store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
+    return finish()
+  } catch (err) {
+    // The orchestrator itself broke: record it as crashed, so the run can be resumed.
+    supervisor.stopAll(true)
+    state.status = 'stopped'
+    state.reason = 'crashed'
+    store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed · ${(err as Error).message.split('\n')[0]}` })
+    return finish()
   }
-  state.status = 'finished'
-  store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
-  return finish()
 }
 
 /** What templates can see: inputs, the run, and the status and output of every node that has run. */
@@ -246,6 +257,19 @@ export function reconcileCrashed(runHome: string, state: RunState): void {
   store.event({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed${strays}` })
 }
 
+/** Every run of this repo, newest first. */
+export function listRuns(repo: string): { runHome: string, state: RunState }[] {
+  const root = runsRoot(repo)
+  return (existsSync(root) ? readdirSync(root) : [])
+    .map((id) => ({ runHome: join(root, id), state: readState(join(root, id)) }))
+    .filter((r): r is { runHome: string, state: RunState } => r.state !== null)
+    .map((r) => {
+      reconcileCrashed(r.runHome, r.state)
+      return r
+    })
+    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+}
+
 export type Resolved = { ok: true, runHome: string, state: RunState } | { ok: false, errors: string[] }
 
 /** `<run>` is optional when the repo has exactly one unfinished run. */
@@ -262,10 +286,14 @@ export function resolveRun(repo: string, given?: string): Resolved {
     const { runHome, state } = read(given)
     return state ? { ok: true, runHome, state } : { ok: false, errors: [`${NAMES.cli}: no run "${given}"`] }
   }
-  const unfinished = (existsSync(root) ? readdirSync(root) : [])
+  const runs = (existsSync(root) ? readdirSync(root) : [])
     .map(read)
-    .filter((r): r is { runHome: string, state: RunState } => r.state !== null && r.state.status !== 'finished')
+    .filter((r): r is { runHome: string, state: RunState } => r.state !== null)
+  const unfinished = runs.filter((r) => r.state.status !== 'finished')
   if (unfinished.length === 1) return { ok: true, ...unfinished[0] }
-  if (unfinished.length === 0) return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo`] }
+  if (unfinished.length === 0) {
+    if (runs.length === 0) return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, and no run to name`] }
+    return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, name one:`, ...runs.map((r) => `  ${r.state.id}`)] }
+  }
   return { ok: false, errors: [`${NAMES.cli}: more than one unfinished run, name one:`, ...unfinished.map((r) => `  ${r.state.id}`)] }
 }
