@@ -223,3 +223,37 @@ nodes:
   assert.equal(s.lastGreen, s.nodes.units.items.a.nodes.merge.mergedSha)
   assert.match(repo.runFile('hello', 'events.log'), / {2}a +integrate#1 +ok +lock merge released · last green/)
 })
+
+test('a changed_only gate in a lock block filters on the item\'s own changes, not on other items\' merges', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  // b starts before a merges, and reaches the lock only after a is done.
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  full:
+    changed_only: true
+    checks:
+      - { id: a, paths: [a.txt], run: "echo a >> ${h}/ran" }
+      - { id: b, paths: [b.txt], run: "echo b >> ${h}/ran" }
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - id: work
+        shell: 'echo {{item.id}} > {{item.id}}.txt; if [ {{item.id}} = b ]; then ${until(repo, '  a +- +ok +item done')}; fi'
+      - id: integrate
+        lock: merge
+        nodes:
+          - { id: merge, merge: {} }
+          - { id: full_gate, gate: full }
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readFileSync(join(h, 'ran'), 'utf8'), 'a\nb\n')
+})

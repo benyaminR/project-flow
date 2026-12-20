@@ -334,6 +334,11 @@ interface Place {
   branch?: string
   /** Fires when the item's for-each runs past its timeout: the node is interrupted, as on a stop. */
   deadline?: AbortSignal
+  /**
+   * The item worktree, when the node runs in the run worktree inside a lock block: a gate's path
+   * filter takes the item's own changes from here, not other items' merges into the run branch.
+   */
+  itemWorktree?: string
 }
 
 /**
@@ -402,7 +407,7 @@ async function runNode(
   if ('gate' in node) {
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
-    const changed = place.startSha === undefined ? undefined : changedFiles(place.worktree, place.startSha)
+    const changed = place.startSha === undefined ? undefined : changedFiles(place.itemWorktree ?? place.worktree, place.startSha)
     const timeout = node.timeout ?? flow.defaults.timeout
     const gateDeadline = timeout === undefined ? undefined : AbortSignal.timeout(parseDuration(timeout)!)
     const signals = [halt, place.deadline, gateDeadline].filter((signal) => signal !== undefined)
@@ -942,7 +947,7 @@ async function runItem(
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
       }
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
-      const at = section?.block ? { ...place, worktree: state.worktree } : place
+      const at = section?.block ? { ...place, worktree: state.worktree, itemWorktree: place.worktree } : place
       const outcome = await runNode(run, node, at)
       if (outcome === 'stopped') return
       // A node sent back to and passing on its next run no longer counts against the section.

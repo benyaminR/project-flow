@@ -113,7 +113,7 @@ The git worktree, owned by the orchestrator, where one for-each item's nodes run
 _Avoid_: Unit worktree, item checkout, sandbox
 
 **Lock**:
-A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch.
+A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch. A node with `lock:` runs in the item worktree; the nodes of a lock block run in the run worktree, on what was merged there, and a `changed_only` gate among them still filters on the item's own changes.
 _Avoid_: Mutex, merge slot, queue
 
 **Locked section**:
