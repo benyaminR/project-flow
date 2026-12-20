@@ -302,3 +302,36 @@ nodes:
   assert.ok(files.includes('a.txt') && files.includes('b.txt'), files.join(' '))
   assert.equal(s.lastGreen, repo.git('rev-parse', 'pf/hello'))
 })
+
+test('after a usage limit in an item, resume re-runs its node with the budget it had: the limited run is not charged', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  // run 1 fails the check (charged), run 2 hits the usage limit (not charged), run 3 on resume passes.
+  repo.scriptClaude({ sessions: [{}, { usageLimit: { resetsAt: 1_800_000_000 } }, { writes: { 'fixed.txt': 'fixed\n' } }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: implement
+        max_runs: 2
+        agent: Do it.
+      - id: check
+        retry_from: implement
+        shell: '[ -f fixed.txt ] || [ -f ${h}/limited ] || { touch ${h}/limited; exit 1; }'
+`)
+  const stopped = repo.cli('start', 'hello')
+  assert.equal(stopped.code, 75, stopped.stderr + stopped.stdout)
+  assert.equal(state(repo).nodes.units.items.a.status, 'pending')
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeCalls().length, 3)
+  const s = state(repo)
+  assert.equal(s.status, 'finished')
+  assert.equal(s.nodes.units.items.a.nodes.implement.runs, 3)
+})

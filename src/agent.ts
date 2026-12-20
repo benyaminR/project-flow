@@ -14,6 +14,8 @@ export interface AgentRequest {
   timeoutMs?: number
   /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
   onTool?: (summary: string) => void
+  /** Fires when the run stops: the session's process group gets TERM, then KILL after 5 s. */
+  signal?: AbortSignal
 }
 
 export type AgentResult = {
@@ -61,7 +63,7 @@ export class ClaudeCli implements AgentRunner {
     return r.status === 0 && loggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onTool }: AgentRequest): Promise<AgentResult> {
+  run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onTool, signal }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
@@ -87,11 +89,21 @@ export class ClaudeCli implements AgentRunner {
           // the group has already gone
         }
       }
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-        timedOut = true
+      const terminate = (): void => {
         killGroup('SIGTERM')
         killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_AFTER_MS)
+      }
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+        timedOut = true
+        terminate()
       }, timeoutMs)
+      let stopped = false
+      const onAbort = (): void => {
+        stopped = true
+        terminate()
+      }
+      if (signal?.aborted) onAbort()
+      else signal?.addEventListener('abort', onAbort, { once: true })
       let final: Record<string, unknown> | undefined
       let rejection: { resetsAt?: Date } | undefined
       const onLine = (line: string): void => {
@@ -128,8 +140,9 @@ export class ClaudeCli implements AgentRunner {
       child.on('close', (code) => {
         clearTimeout(timer)
         clearTimeout(killTimer)
+        signal?.removeEventListener('abort', onAbort)
         // The session's own children may outlive it; the group goes with the session.
-        if (timedOut) killGroup('SIGKILL')
+        if (timedOut || stopped) killGroup('SIGKILL')
         onLine(buffer)
         transcript.end()
         const ok = code === 0 && final !== undefined && final.is_error !== true

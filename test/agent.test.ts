@@ -311,13 +311,14 @@ nodes:
     shell: touch after.txt
 `)
 
-  const r = repo.cli('start', 'hello')
+  const r = repo.cliWithEnv({ TZ: 'Asia/Kolkata' }, 'start', 'hello')
 
   assert.equal(r.code, 75, r.stderr + r.stdout)
   const state = JSON.parse(repo.runFile('hello', 'state.json'))
   assert.equal(state.status, 'stopped')
   assert.equal(state.reason, 'usage-limit')
   assert.equal(state.resetsAt, '2027-01-15T08:00:00.000Z')
+  assert.match(r.stdout, /stopped · usage-limit .* resets 2027-01-15 13:30 /, 'the reset time in local time')
   assert.equal(state.nodes.implement.status, 'interrupted')
   assert.equal(state.nodes.implement.failure, undefined)
   assert.equal(state.nodes.after.status, 'pending')
@@ -376,4 +377,41 @@ nodes:
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.equal(repo.claudeCalls()[0].env.ITEMS, '[1,2]')
+})
+
+test('a usage limit in one item stops the other running sessions: their process groups are killed, their nodes interrupted, no budget charged', { timeout: 60_000 }, () => {
+  const repo = new TestRepo()
+  const resetsAt = 1_800_000_000
+  // a's session hangs; b's session starts only once a's is running, and hits the usage limit.
+  repo.scriptClaude({ sessions: [{ hang: true, writes: { 'a-half.txt': 'a\n' } }, { usageLimit: { resetsAt } }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - id: wait
+        shell: '[ "{{item.id}}" = a ] || while [ ! -f "${repo.claudeDir}/hang-0.pid" ]; do sleep 0.05; done'
+      - id: implement
+        agent: Do {{item.id}}.
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 75, r.stderr + r.stdout)
+  const pid = Number(readFileSync(join(repo.claudeDir, 'hang-0.pid'), 'utf8'))
+  assert.ok(eventually(() => !alive(pid)), `process ${pid} from the other session's group is still alive`)
+  const state = JSON.parse(repo.runFile('hello', 'state.json'))
+  assert.equal(state.status, 'stopped')
+  assert.equal(state.reason, 'usage-limit')
+  for (const id of ['a', 'b']) {
+    const item = state.nodes.units.items[id]
+    assert.notEqual(item.status, 'quarantined', id)
+    assert.equal(item.nodes.implement.status, 'interrupted', id)
+    assert.equal(item.nodes.implement.failure, undefined, id)
+  }
+  assert.equal(repo.git('-C', state.nodes.units.items.a.worktree, 'show', 'HEAD:a-half.txt'), 'a', 'the stopped session\'s work is committed')
 })

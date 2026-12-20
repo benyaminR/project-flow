@@ -95,7 +95,12 @@ export class TestRepo {
   }
 
   cli(...args: string[]): CliResult {
-    const r = spawnSync(CLI, args, { cwd: this.dir, encoding: 'utf8', env: this.cliEnv(), timeout: 60_000 })
+    return this.cliWithEnv({}, ...args)
+  }
+
+  /** Runs the CLI with extra environment, such as a time zone. */
+  cliWithEnv(env: NodeJS.ProcessEnv, ...args: string[]): CliResult {
+    const r = spawnSync(CLI, args, { cwd: this.dir, encoding: 'utf8', env: { ...this.cliEnv(), ...env }, timeout: 60_000 })
     return { code: r.status, stdout: r.stdout, stderr: r.stderr }
   }
 
