@@ -60,3 +60,13 @@ export function undoHalfwayMerge(worktree: string): boolean {
   git(worktree, 'merge', '--abort')
   return true
 }
+
+/**
+ * Every file changed in `worktree` since `sha`: committed, uncommitted and untracked. A moved
+ * file counts at both its old and its new path.
+ */
+export function changedFiles(worktree: string, sha: string): string[] {
+  const tracked = git(worktree, 'diff', '--name-only', '--no-renames', sha)
+  const untracked = git(worktree, 'ls-files', '--others', '--exclude-standard')
+  return [...new Set([...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean))]
+}
