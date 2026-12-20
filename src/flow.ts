@@ -90,6 +90,10 @@ const NODE_KEYS: Record<string, string[]> = {
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
 }
+/**
+ * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
+ * `continue_on_error` and `timeout` go on its nodes. No block takes `retry_from`, which names a node.
+ */
 const LOCK_BLOCK_KEYS = ['id', 'lock', 'nodes']
 const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']

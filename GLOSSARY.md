@@ -113,7 +113,7 @@ A named key that lets only one item at a time through a node or block of nodes, 
 _Avoid_: Mutex, merge slot, queue
 
 **Locked section**:
-The node or lock block an item goes through holding a lock; it ends green when every node of it passed on its last run, and only then does the last green commit move.
+The node or lock block an item goes through holding a lock; it ends green when every node of it passed on its last run, and only then does the last green commit move. A lock block takes only `id`, `lock` and `nodes`; no block takes `retry_from`, which must name a node.
 _Avoid_: Critical section, merge window
 
 **Rescue**:
