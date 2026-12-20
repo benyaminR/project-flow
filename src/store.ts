@@ -14,7 +14,7 @@ export interface NodeState {
   status: NodeStatus
   runs: number
   /** Runs that don't count against the budget: interrupted ones, and all of a quarantined item's before a resume. */
-  free?: number
+  uncharged?: number
   output?: string
   failure?: string
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */

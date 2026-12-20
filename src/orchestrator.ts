@@ -114,7 +114,8 @@ async function drive(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map() }
+  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(),
+    resuming: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
   try {
@@ -199,7 +200,9 @@ export async function resumeRun(
   const loaded = loadFlow(flowPath)
   if (!loaded.ok) return { ok: false, errors: [`${NAMES.cli}: ${flowPath} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)] }
   const flow = loaded.flow
-  const snapshot = readFileSync(join(runHome, 'flow.yaml'), 'utf8')
+  const snapshotPath = join(runHome, 'flow.yaml')
+  if (!existsSync(snapshotPath)) return { ok: false, errors: [`${NAMES.cli}: the flow snapshot ${snapshotPath} of run "${state.id}" is gone`] }
+  const snapshot = readFileSync(snapshotPath, 'utf8')
   if (flow.source !== snapshot && !acceptFlowChanges) {
     return { ok: false, errors: [
       `${NAMES.cli}: the flow file ${flowPath} changed since run "${state.id}" started`,
@@ -212,6 +215,12 @@ export async function resumeRun(
   if (loginError) return { ok: false, errors: [`${NAMES.cli}: ${loginError}`] }
 
   for (const node of flow.nodes) state.nodes[node.id] ??= { status: 'pending', runs: 0 }
+  // A crashed orchestrator left its nodes running: they were interrupted as much as stopped ones were.
+  for (const node of Object.values(state.nodes)) {
+    for (const nodeState of [node, ...Object.values(node.items ?? {}).flatMap((item) => Object.values(item.nodes))]) {
+      if (nodeState.status === 'running') nodeState.status = 'interrupted'
+    }
+  }
   state.status = 'running'
   delete state.reason
   delete state.resetsAt
@@ -242,12 +251,13 @@ function missingWorkspace(repo: string, state: RunState): string[] {
 
 /**
  * Where a body picks up on resume: at its first node that hasn't completed. A node that failed
- * with continue_on_error completed; everything after the first one that didn't runs again.
+ * with continue_on_error completed, unless it is a for-each: its quarantined items run again.
+ * Everything after the first node that didn't complete runs again.
  */
 function resumeAt(body: TopNode[], nodes: Record<string, NodeState>): number {
   const at = body.findIndex((node) => {
     const { status } = nodes[node.id]
-    return !(status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error))
+    return !(status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error && !('for_each' in node)))
   })
   return at === -1 ? body.length : at
 }
@@ -257,6 +267,8 @@ interface RunContext {
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
+  /** The for-eaches that already had items when the run resumed: they pick their items up again, once. */
+  resuming: Set<string>
   /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
   locks: Map<string, { holder?: string, behind: { item: string, admit: () => void }[] }>
 }
@@ -307,7 +319,7 @@ async function runNode(
   const nodeState = place.nodes[node.id]
   // An interrupted node runs again on resume without charging its budget.
   const continuing = nodeState.status === 'interrupted'
-  if (continuing) nodeState.free = (nodeState.free ?? 0) + 1
+  if (continuing) nodeState.uncharged = (nodeState.uncharged ?? 0) + 1
   nodeState.status = 'running'
   nodeState.runs += 1
   const n = nodeState.runs
@@ -527,15 +539,16 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   if (!list.ok) return fail(list.error)
 
   // On resume the items are the ones the run already has: done items stay done, the rest run again.
-  const resuming = blockState.items !== undefined
-  const items: Record<string, ItemState> = blockState.items ?? {}
+  // A for-each that work was sent back before, in the same run, starts over on a fresh list.
+  const resuming = run.resuming.delete(block.id)
+  const items: Record<string, ItemState> = resuming ? blockState.items! : {}
   blockState.items = items
   if (resuming) {
     for (const item of Object.values(items)) {
       for (const node of flatten(block.nodes)) item.nodes[node.id] ??= { status: 'pending', runs: 0 }
       if (item.status === 'done') continue
       // A quarantined item gets a fresh budget: none of its runs so far count.
-      if (item.status === 'quarantined') for (const node of Object.values(item.nodes)) node.free = node.runs
+      if (item.status === 'quarantined') for (const node of Object.values(item.nodes)) node.uncharged = node.runs
       // A bad item branch is still bad; every other reason to give the item up is looked at again.
       if (!item.reason?.startsWith('item_branch')) delete item.failure
       item.status = 'pending'
@@ -758,7 +771,7 @@ function sendBack(node: TopNode, body: TopNode[], nodes: Record<string, NodeStat
   if (node.retry_from === undefined) return undefined
   const target = body.findIndex((n) => n.id === node.retry_from)
   const targetState = nodes[node.retry_from]
-  if (targetState.runs - (targetState.free ?? 0) >= (body[target].max_runs ?? 1)) return undefined
+  if (targetState.runs - (targetState.uncharged ?? 0) >= (body[target].max_runs ?? 1)) return undefined
   targetState.lastFailure = failure
   return target
 }

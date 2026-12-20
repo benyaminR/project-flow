@@ -155,3 +155,7 @@ _Avoid_: Orphan, zombie, leftover
 **Resume**:
 Continuing an unfinished run from where it left off, reusing everything that already completed.
 _Avoid_: Restart, retry, rerun
+
+**Continue hint**:
+The note added to the prompt of an interrupted agent node when it runs again on resume, telling the fresh session to read `git log` and `git status` and finish the work it finds.
+_Avoid_: Resume prompt, recovery note

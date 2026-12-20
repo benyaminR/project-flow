@@ -15,7 +15,7 @@ async function startAndStop(repo: TestRepo): Promise<void> {
   assert.equal(r.code, 130, r.stderr + r.stdout)
 }
 
-test('resume skips done nodes, renders their cached outputs, and re-runs the interrupted node without charging its budget', { timeout: 60_000 }, async () => {
+test('resume skips done nodes, renders their cached outputs, and runs the interrupted node again without charging its budget', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const h = repo.home
   repo.writeFlow('hello', `
@@ -140,7 +140,7 @@ test('resume refuses with exit 2 when claude is logged out', { timeout: 60_000 }
   assert.equal(state(repo).status, 'stopped')
 })
 
-test('resume gives a quarantined item a fresh budget and runs it again, along with the items it blocked', () => {
+test('resume gives a quarantined item a fresh budget and runs it again, along with the items that depend on it', () => {
   const repo = new TestRepo()
   const h = repo.home
   // Before the fix the gate always fails; after it, the gate fails once more, so the item needs budget again.
@@ -187,6 +187,41 @@ nodes:
   assert.equal(s.nodes.after.status, 'done')
   const files = repo.git('ls-tree', '--name-only', 'pf/hello').split('\n')
   assert.ok(files.includes('a.txt') && files.includes('b.txt'), files.join(' '))
+})
+
+test('resume runs the quarantined items of a for-each with continue_on_error again', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    continue_on_error: true
+    nodes:
+      - id: implement
+        shell: '[ -f ${h}/fixed ] && echo {{item.id}} >> {{item.id}}.txt'
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+  - id: after
+    shell: 'true'
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+  assert.equal(state(repo).nodes.units.items.a.status, 'quarantined')
+  repo.write('../home/fixed', '')
+
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const s = state(repo)
+  assert.equal(s.status, 'finished')
+  assert.equal(s.nodes.units.items.a.status, 'done')
+  assert.ok(repo.git('ls-tree', '--name-only', 'pf/hello').split('\n').includes('a.txt'))
 })
 
 test('an interrupted agent node runs again on resume as a fresh session with the continue hint, and its interrupted run costs no budget', () => {
