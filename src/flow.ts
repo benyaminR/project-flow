@@ -101,8 +101,6 @@ const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
 const CHECK_ID = /^(?!\.\.?$)[\w.-]+$/
 const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'lock']
-/** Node types this build can run; the others are valid schema but refused for now. */
-const SUPPORTED = ['shell', 'gate', 'agent', 'merge']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
@@ -250,7 +248,6 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     }
     const type = payloads[0]
     for (const key of Object.keys(node)) if (!NODE_KEYS[type].includes(key)) errors.push(`${label}: unknown key "${key}"`)
-    if (!SUPPORTED.includes(type)) errors.push(`${label}: ${type} nodes are not supported yet`)
     if (node.lock !== undefined) {
       checkLock(node.lock, label)
       if (!inForEach) errors.push(`${label}: a lock only runs inside a for-each, one item at a time`)
