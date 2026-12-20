@@ -370,7 +370,7 @@ function itemNow(
   if (item.status === 'quarantined') return paint('red', `quarantined: ${item.reason}`)
   if (item.status === 'pending') {
     const after = item.dependsOn.filter((d) => state.nodes[block.id].items?.[d]?.status !== 'done')
-    return paint('gray', after.length ? `queued · after ${after.join(', ')}` : 'queued')
+    return paint('gray', after.length ? `pending · after ${after.join(', ')}` : 'pending')
   }
   if (item.waitingFor !== undefined) {
     return paint('yellow', `waiting for lock ${item.waitingFor} (held by ${state.locks?.[item.waitingFor] ?? 'nobody'})`)

@@ -156,7 +156,7 @@ nodes:
     assert.equal(out[at + 2], `${' '.repeat(6)}impl │merge  rein fgate │  now`)
     assert.match(out[at + 3], /^ {2}● a {2}✓ {3}│ {2}✓ {5}✓ {5}● {3}│ {2}full_gate \d+s$/)
     assert.match(out[at + 4], /^ {2}⧗ b {2}✓ {3}│ {2}⧗ {5}· {5}· {3}│ {2}waiting for lock merge \(held by a\)$/)
-    assert.match(out[at + 5], /^ {2}· c {2}· {3}│ {2}· {5}· {5}· {3}│ {2}queued · after a$/)
+    assert.match(out[at + 5], /^ {2}· c {2}· {3}│ {2}· {5}· {5}· {3}│ {2}pending · after a$/)
     assert.equal(out[at + 6], '  ✓ done  ● running  ⧗ waiting for lock  ·  ² = 2nd run')
   } finally {
     writeFileSync(join(h, 'release'), '')
