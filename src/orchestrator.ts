@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue } from './flow.ts'
 import type { AgentRunner } from './agent.ts'
-import { addItemWorktree, addRunWorktree, commitIfChanged, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
+import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, removeItemWorktree, undoHalfwayMerge, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { tail } from './shell.ts'
@@ -160,8 +160,13 @@ function stopping(run: RunContext): boolean {
   return run.supervisor.stopping || run.halt.aborted || run.usageLimit !== undefined
 }
 
-/** Where a node runs: top-level in the run worktree, or for one item in its item worktree. */
-interface Place { item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown> }
+/**
+ * Where a node runs: top-level in the run worktree, or for one item in its item worktree.
+ * `startSha` is where an item started, for gate path filters; top-level nodes have none.
+ */
+interface Place {
+  item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
+}
 
 /**
  * Runs one shell, gate or agent node and records its execution. `validate` may still fail a node
@@ -215,7 +220,9 @@ async function runNode(
   if ('gate' in node) {
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
-    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, halt)
+    const changed = place.startSha === undefined ? undefined : changedFiles(place.worktree, place.startSha)
+    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, halt, changed,
+      (text) => store.event({ item, node: node.id, n, mark: 'skip', text }))
     if (halt.aborted) return interrupt()
     if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
     return pass(`gate ${node.gate} passed`)
@@ -463,6 +470,7 @@ async function runItem(
     item: id,
     worktree: item.worktree,
     nodes: item.nodes,
+    startSha: item.startSha,
     scope: () => ({
       ...templateScope(state),
       ...nodeScope(item.nodes),

@@ -27,14 +27,14 @@ export interface ForEachBlock {
 
 export type TopNode = FlowNode | ForEachBlock
 
-export interface Check { id: string, run: string, cwd?: string, retry_on?: string, timeout?: string }
+export interface Check { id: string, run: string, cwd?: string, paths?: string[], retry_on?: string, timeout?: string }
 
 /** A group runs its children together (`parallel`) or in order (`checks`). */
-export type CheckGroup = { id: string, parallel: CheckOrGroup[] } | { id: string, checks: CheckOrGroup[] }
+export type CheckGroup = { id: string, paths?: string[], parallel: CheckOrGroup[] } | { id: string, paths?: string[], checks: CheckOrGroup[] }
 
 export type CheckOrGroup = Check | CheckGroup
 
-export interface Gate { retry_on?: string, timeout?: string, checks: CheckOrGroup[] }
+export interface Gate { changed_only?: boolean, retry_on?: string, timeout?: string, checks: CheckOrGroup[] }
 
 export type InputType = 'string' | 'number' | 'boolean'
 export type InputValue = string | number | boolean
@@ -220,7 +220,9 @@ export function loadFlow(path: string): LoadResult {
         }
         const allowed = shapes[0] === 'run' ? CHECK_KEYS : GROUP_KEYS
         for (const key of Object.keys(entry)) if (!allowed.includes(key)) errors.push(`${label}: unknown key "${key}"`)
-        if ('paths' in entry) errors.push(`${label}: paths is not supported yet`)
+        if (entry.paths !== undefined && !(Array.isArray(entry.paths) && entry.paths.every((p) => typeof p === 'string'))) {
+          errors.push(`${label}: paths must be a list of globs`)
+        }
         if (shapes[0] === 'run') {
           for (const key of ['run', 'cwd']) {
             if (entry[key] !== undefined && typeof entry[key] !== 'string') errors.push(`${label}: ${key} must be a string`)
@@ -231,7 +233,9 @@ export function loadFlow(path: string): LoadResult {
       })
     }
     for (const key of Object.keys(gate)) if (!GATE_KEYS.includes(key)) errors.push(`gate "${name}": unknown key "${key}"`)
-    if ('changed_only' in gate) errors.push(`gate "${name}": changed_only is not supported yet`)
+    if (gate.changed_only !== undefined && typeof gate.changed_only !== 'boolean') {
+      errors.push(`gate "${name}": changed_only must be true or false`)
+    }
     checkRetryAndTimeout(gate, `gate "${name}"`)
     checkChecks(gate.checks, `gate "${name}": checks`)
   }

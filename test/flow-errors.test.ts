@@ -393,17 +393,18 @@ nodes:
 `, /gate "quick": check "a": run must be a string[\s\S]*check "a": cwd must be a string/)
 })
 
-test('changed_only and paths are refused until path filters are built', () => {
+test('a changed_only that is not a boolean, or paths that are not a list of globs, are refused', () => {
   refuses(`
 run_branch: pf/bad
 gates:
   quick:
-    changed_only: true
+    changed_only: "yes"
     checks:
-      - { id: a, run: "true", paths: ["src/**"] }
+      - { id: a, run: "true", paths: "src/**" }
+      - { id: g, paths: [3], checks: [{ id: b, run: "true" }] }
 nodes:
   - { id: check, gate: quick }
-`, /gate "quick": changed_only is not supported yet[\s\S]*check "a": paths is not supported yet/)
+`, /gate "quick": changed_only must be true or false[\s\S]*check "a": paths must be a list of globs[\s\S]*check "g": paths must be a list of globs/)
 })
 
 test('referring to a node inside a for-each from outside it is refused', () => {

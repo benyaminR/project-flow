@@ -1,21 +1,40 @@
 // Gate checks: runs one named gate's check tree in a worktree, one log file per check.
 // The first failing check fails the gate and kills every check still running.
 import { existsSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, matchesGlob, resolve } from 'node:path'
 import { parseDuration, type Gate, type CheckOrGroup } from './flow.ts'
 import { runShell, tail } from './shell.ts'
 
 export type GateResult = { ok: true } | { ok: false, check: string, failure: string }
 
-/** Aborting `signal` (the run stopping) kills every check still running, as a failure does. */
-export async function runGate(gate: Gate, cwd: string, logFolder: string, signal?: AbortSignal): Promise<GateResult> {
+/**
+ * Aborting `signal` (the run stopping) kills every check still running, as a failure does.
+ * `changed` is the files the item changed: with `changed_only`, a check or group whose `paths`
+ * match none of them is skipped: `onSkip` hears of it, and each check skipped gets a log file
+ * saying so. Undefined or empty, every check runs.
+ */
+export async function runGate(
+  gate: Gate, cwd: string, logFolder: string, signal?: AbortSignal, changed?: string[],
+  onSkip?: (text: string) => void,
+): Promise<GateResult> {
   const abort = new AbortController()
   const stop = (): void => abort.abort()
   if (signal?.aborted) stop()
   else signal?.addEventListener('abort', stop, { once: true })
   let firstFailure: GateResult | undefined
 
+  const filtered = gate.changed_only === true && changed !== undefined && changed.length > 0
   const runCheckOrGroup = async (check: CheckOrGroup): Promise<void> => {
+    if (filtered && check.paths !== undefined && !changed.some((file) => check.paths!.some((glob) => matchesGlob(file, glob)))) {
+      const why = `no changed file matches ${check.paths.join(', ')}`
+      onSkip?.(`check ${check.id} skipped · ${why}`)
+      const skipAll = (entry: CheckOrGroup): void => {
+        if ('run' in entry) writeFileSync(join(logFolder, `${entry.id}.log`), `skipped: ${why}\n`)
+        else for (const child of 'parallel' in entry ? entry.parallel : entry.checks) skipAll(child)
+      }
+      skipAll(check)
+      return
+    }
     if ('parallel' in check) {
       await Promise.all(check.parallel.map(runCheckOrGroup))
       return
