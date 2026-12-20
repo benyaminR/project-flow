@@ -4,24 +4,34 @@ import { basename, dirname, extname, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { references } from './template.ts'
 
-export interface ShellNode { id: string, shell: string, env?: Record<string, string>, when?: string, continue_on_error?: boolean, timeout?: string }
+/** What every node and block may set: when it runs, and what happens when it fails. */
+export interface NodeCommon {
+  id: string
+  when?: string
+  continue_on_error?: boolean
+  timeout?: string
+  /** An earlier node of the same body that a failure sends the work back to. */
+  retry_from?: string
+  /** Handlers to run, in the caller's context, when this node fails. */
+  on_failure?: string[]
+  /** As a retry target: how many times it may run per item (default 1). */
+  max_runs?: number
+}
 
-export interface GateNode { id: string, gate: string, when?: string, continue_on_error?: boolean, timeout?: string }
+export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string> }
+
+export interface GateNode extends NodeCommon { gate: string }
 
 /** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
-export interface AgentNode { id: string, agent: string, prompt: string, env?: Record<string, string>, when?: string, continue_on_error?: boolean, timeout?: string }
+export interface AgentNode extends NodeCommon { agent: string, prompt: string, env?: Record<string, string> }
 
 export type FlowNode = ShellNode | GateNode | AgentNode
 
 /** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
-export interface ForEachBlock {
-  id: string
+export interface ForEachBlock extends NodeCommon {
   for_each: string
   concurrency?: number
   item_branch?: string
-  when?: string
-  continue_on_error?: boolean
-  timeout?: string
   nodes: FlowNode[]
 }
 
@@ -52,6 +62,8 @@ export interface Flow {
   inputs: Input[]
   defaults: { timeout?: string }
   nodes: TopNode[]
+  /** Nodes that run only when an on_failure names them. */
+  handlers: FlowNode[]
 }
 
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
@@ -113,6 +125,44 @@ export function loadFlow(path: string): LoadResult {
     if (list === undefined) return
     if (!Array.isArray(list)) { errors.push(`"${where}" must be a list`); return }
     list.forEach((node, i) => checkNode(node, `${where === 'nodes' ? 'node' : where} ${i + 1}`, inForEach))
+    if (where !== 'handlers') checkRetryFrom(list)
+    else for (const node of list.filter(isMap)) checkHandler(node)
+  }
+  /** A handler is one ordinary node that runs where it is called from; it never sends work anywhere itself. */
+  const checkHandler = (node: Raw): void => {
+    const label = `node "${String(node.id)}"`
+    if ('nodes' in node) errors.push(`${label}: a handler can't be a block`)
+    for (const key of ['retry_from', 'on_failure']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
+  }
+  /** A retry_from sends work back to an earlier node of the same body, to run on from there in the same worktree. */
+  const checkRetryFrom = (list: unknown[]): void => {
+    const earlier = new Set<unknown>()
+    const blocks = new Set<unknown>()
+    for (const node of list) {
+      if (!isMap(node)) continue
+      const [label, target] = [`node "${String(node.id)}"`, String(node.retry_from)]
+      if (node.retry_from !== undefined) {
+        if ('nodes' in node) errors.push(`${label}: a block can't have retry_from`)
+        else if (blocks.has(node.retry_from)) errors.push(`${label}: retry_from "${target}" names a block; it must name a node`)
+        else if (!earlier.has(node.retry_from)) errors.push(`${label}: retry_from "${target}" must name an earlier node in the same body`)
+      }
+      earlier.add(node.id)
+      if ('nodes' in node) blocks.add(node.id)
+    }
+  }
+  const handlerIds = new Set(Array.isArray(doc.handlers) ? doc.handlers.filter(isMap).map((h) => h.id) : [])
+  /** on_failure names handlers by id. */
+  const checkOnFailure = (node: Raw, label: string): void => {
+    if (node.on_failure === undefined) return
+    if (!Array.isArray(node.on_failure)) { errors.push(`${label}: on_failure must be a list of handler ids`); return }
+    for (const id of node.on_failure) {
+      if (!handlerIds.has(id)) errors.push(`${label}: on_failure names no handler "${String(id)}"`)
+    }
+  }
+  const checkMaxRuns = (node: Raw, label: string): void => {
+    if (node.max_runs !== undefined && !(Number.isInteger(node.max_runs) && (node.max_runs as number) > 0)) {
+      errors.push(`${label}: max_runs must be a whole number above 0`)
+    }
   }
   const checkNode = (node: unknown, position: string, inForEach: boolean): void => {
     if (!isMap(node)) { errors.push(`${position}: must be a map`); return }
@@ -132,6 +182,8 @@ export function loadFlow(path: string): LoadResult {
       else if (kinds[0] === 'lock') errors.push(`${label}: lock blocks are not supported yet`)
       else if (inForEach) errors.push(`${label}: a for-each can't be nested inside another for-each`)
       else checkForEach(node, label)
+      checkMaxRuns(node, label)
+      checkOnFailure(node, label)
       checkList(node.nodes, `${label} nodes`, true)
       return
     }
@@ -160,6 +212,8 @@ export function loadFlow(path: string): LoadResult {
       errors.push(`${label}: continue_on_error must be true or false`)
     }
     checkDuration(node.timeout, label, errors)
+    checkMaxRuns(node, label)
+    checkOnFailure(node, label)
     if (node.when !== undefined && typeof node.when !== 'string') errors.push(`${label}: when must be a string`)
     if (node.env !== undefined && (!isMap(node.env) || !Object.values(node.env).every((v) => typeof v === 'string'))) {
       errors.push(`${label}: env must be a map of strings`)
@@ -262,6 +316,7 @@ export function loadFlow(path: string): LoadResult {
       inputs,
       defaults: (doc.defaults ?? {}) as { timeout?: string },
       nodes: doc.nodes as TopNode[],
+      handlers: (doc.handlers ?? []) as FlowNode[],
     },
   }
 }
@@ -304,12 +359,22 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     forEachIds.set(node.id as string, node.id as string)
     for (const inner of node.nodes as Raw[]) forEachIds.set(inner.id as string, node.id as string)
   }
-  const check = (text: unknown, label: string, runFields: string[], earlier: Set<string>, forEach?: string): void => {
+  /** Retry targets and handlers are the only nodes that can see last_failure. */
+  const retryTargets = new Set<unknown>()
+  for (const node of doc.nodes as Raw[]) {
+    for (const n of [node, ...(node.nodes ?? []) as Raw[]]) if (n.retry_from !== undefined) retryTargets.add(n.retry_from)
+  }
+  const check = (
+    text: unknown, label: string, runFields: string[], earlier: Set<string>, forEach?: string, seesFailure = false,
+  ): void => {
     if (typeof text !== 'string') return
     for (const path of references(text)) {
       const [root, field, ...rest] = path
       const ref = `${label}: {{${path.join('.')}}}`
-      if (root === 'inputs') {
+      if (root === 'last_failure') {
+        if (!seesFailure) errors.push(`${ref}: last_failure is only available in retry targets and handlers`)
+        else if (field !== undefined) errors.push(`${ref}: last_failure has no fields`)
+      } else if (root === 'inputs') {
         if (field === undefined) errors.push(`${ref}: name an input, as in {{inputs.<name>}}`)
         else if (!inputNames.has(field)) errors.push(`${ref}: no input "${field}"`)
         else if (rest.length) errors.push(`${ref}: an input has no fields`)
@@ -334,12 +399,19 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
     }
   }
-  const checkNode = (node: Raw, earlier: Set<string>, forEach?: string): void => {
-    const label = `node "${node.id}"`
-    check(node.when, label, RUN_FIELDS, earlier, forEach)
-    check(node.shell, label, RUN_FIELDS, earlier, forEach)
-    check(node.prompt, label, RUN_FIELDS, earlier, forEach)
-    for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach)
+  /** Where each handler is called from: the nodes that have run there, and the caller's for-each. */
+  const callers = new Map<unknown, { caller: string, earlier: Set<string>, forEach?: string }[]>()
+  const addCaller = (node: Raw, earlier: Set<string>, forEach?: string): void => {
+    if (!Array.isArray(node.on_failure)) return
+    for (const id of node.on_failure) {
+      callers.set(id, [...callers.get(id) ?? [], { caller: node.id as string, earlier: new Set([...earlier, node.id as string]), forEach }])
+    }
+  }
+  const checkNode = (node: Raw, label: string, earlier: Set<string>, forEach?: string, seesFailure = retryTargets.has(node.id)): void => {
+    check(node.when, label, RUN_FIELDS, earlier, forEach, seesFailure)
+    check(node.shell, label, RUN_FIELDS, earlier, forEach, seesFailure)
+    check(node.prompt, label, RUN_FIELDS, earlier, forEach, seesFailure)
+    for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach, seesFailure)
   }
   check(doc.base, '"base"', ['id'], new Set())
   check(doc.run_branch, '"run_branch"', ['id', 'base'], new Set())
@@ -347,17 +419,29 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
   for (const node of doc.nodes as Raw[]) {
     if ('nodes' in node) {
       const label = `node "${node.id}"`
+      addCaller(node, earlier)
       check(node.when, label, RUN_FIELDS, earlier)
       check(node.for_each, label, RUN_FIELDS, earlier)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
       for (const child of node.nodes as Raw[]) {
-        checkNode(child, inner, node.id as string)
+        checkNode(child, `node "${child.id}"`, inner, node.id as string)
+        addCaller(child, inner, node.id as string)
         inner.add(child.id as string)
       }
     } else {
-      checkNode(node, earlier)
+      checkNode(node, `node "${node.id}"`, earlier)
+      addCaller(node, earlier)
       earlier.add(node.id as string)
+    }
+  }
+  // A handler runs in its caller's context, so its templates must resolve there, for every caller.
+  // A handler no node calls yet is checked as if the last top-level node called it.
+  for (const handler of (doc.handlers ?? []) as Raw[]) {
+    const label = `node "${handler.id}"`
+    const places = callers.get(handler.id) ?? [{ caller: undefined, earlier, forEach: undefined }]
+    for (const { caller, earlier, forEach } of places) {
+      checkNode(handler, caller === undefined ? label : `${label} (on_failure of "${caller}")`, earlier, forEach, true)
     }
   }
 }

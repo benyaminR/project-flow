@@ -15,6 +15,8 @@ export interface NodeState {
   runs: number
   output?: string
   failure?: string
+  /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
+  lastFailure?: string
   sessions?: SessionRecord[]
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
