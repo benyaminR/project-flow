@@ -14,7 +14,7 @@ nodes:
     shell: "echo out; echo err >&2"
 `
 
-const EVENT = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) {2}(\S+) +(\S+) +(start|ok|fail|wait|skip|stop) +(.*)$/
+const EVENT = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) {2}(\S+) +(\S+) +(start|ok|fail|wait|skip|stop|tool) +(.*)$/
 
 test('events.log has one fixed-column line per event, item `run` for top-level nodes', () => {
   const repo = new TestRepo()

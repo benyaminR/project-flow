@@ -104,6 +104,10 @@ _Avoid_: Checkout, sandbox
 The folder that holds one node's command and combined output each time the node runs (`logs/<item>/<node>-<n>/`).
 _Avoid_: Execution dir, attempt dir
 
+**Event**:
+One line of a run's `events.log`: the UTC time, the item (`run` for top-level nodes), `node#n`, a mark and a text, in fixed columns. The marks are `start`, `ok`, `fail`, `wait`, `skip`, `stop` and `tool`, one line per tool call of an agent session, which the grid shows in the `now` column and leaves out of "recent".
+_Avoid_: Log entry, message
+
 **Item branch**:
 The branch a single for-each item's work happens on before it is merged into the run branch.
 _Avoid_: Unit branch, feature branch
