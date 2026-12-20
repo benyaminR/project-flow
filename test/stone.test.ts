@@ -274,7 +274,7 @@ test('a Stone-shaped run where one item runs out of budget ends waiting / needs-
   assert.equal(items.a.reason, 'budget used up')
   assert.equal(items.a.nodes.implement.runs, 2)
   assert.equal(items.c.status, 'quarantined')
-  assert.match(items.c.reason, /blocked by a/)
+  assert.match(items.c.reason, /depends on quarantined a/)
   assert.equal(items.b.status, 'done')
   assert.equal(s.nodes.pr.status, 'skipped')
   assert.equal(existsSync(join(h, 'pr')), false, 'the PR script never ran')

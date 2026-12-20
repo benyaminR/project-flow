@@ -108,7 +108,7 @@ test('status of a run waiting on quarantined items shows why each is stuck, ⏸ 
   const at = out.findIndex((line) => line.startsWith('⏸ units'))
   assert.equal(out[at], '⏸ units     for_each · concurrency 2 · 1/3 done')
   assert.match(out[at + 4], /^ {2}✗ b Session store {2}✓² {4}✗² {2}│ {2}· {5}· {3}│ {2}· {5}quarantined: budget used up$/)
-  assert.match(out[at + 5], /^ {2}✗ c Login form {5}· {5}· {3}│ {2}· {5}· {3}│ {2}· {5}quarantined: blocked by b$/)
+  assert.match(out[at + 5], /^ {2}✗ c Login form {5}· {5}· {3}│ {2}· {5}· {3}│ {2}· {5}quarantined: depends on quarantined b$/)
   assert.equal(out[at + 6], '  ✓ done  ✗ failed  ·  ² = 2nd run')
   assert.equal(out[at + 7], '– pr        skipped')
   assert.match(r.stdout, /^waiting · needs-you {2}hello · items are quarantined {3}exit 4$/m)

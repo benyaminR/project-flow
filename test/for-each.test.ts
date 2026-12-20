@@ -172,9 +172,9 @@ nodes:
   assert.equal(items.a.reason, 'check failed')
   assert.match(items.a.failure, /a is broken/)
   assert.equal(items.b.status, 'quarantined')
-  assert.equal(items.b.reason, 'blocked by a')
+  assert.equal(items.b.reason, 'depends on quarantined a')
   assert.equal(items.c.status, 'quarantined')
-  assert.equal(items.c.reason, 'blocked by b')
+  assert.equal(items.c.reason, 'depends on quarantined b')
   assert.equal(items.d.status, 'done')
   assert.equal(s.nodes.units.status, 'failed')
   assert.equal(s.nodes.report.status, 'done')
@@ -195,9 +195,9 @@ nodes:
 
   assert.match(r.stdout, /waiting · needs-you +hello · items are quarantined +exit 4/)
   assert.match(r.stdout, new RegExp(`✗ a · check failed\\n +last failure +a is broken\\n +worktree +${worktreeA} \\(kept\\) · branch pf/hello-a`))
-  assert.match(r.stdout, /✗ b · blocked by a\n/)
-  assert.match(r.stdout, /✗ c · blocked by b\n/)
-  assert.match(repo.runFile('hello', 'events.log'), / {2}b +- +fail +quarantined: blocked by a/)
+  assert.match(r.stdout, /✗ b · depends on quarantined a\n/)
+  assert.match(r.stdout, /✗ c · depends on quarantined b\n/)
+  assert.match(repo.runFile('hello', 'events.log'), / {2}b +- +fail +quarantined: depends on quarantined a/)
 })
 
 test('an item that depends on an id not in the list is quarantined up front, with its downstream items', () => {
@@ -218,12 +218,12 @@ nodes:
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const items = state(repo, 'hello').nodes.units.items
   assert.equal(items.a.status, 'quarantined')
-  assert.equal(items.a.reason, 'missing blocker zz')
+  assert.equal(items.a.reason, 'missing dependency zz')
   assert.equal(items.b.status, 'quarantined')
-  assert.equal(items.b.reason, 'blocked by a')
+  assert.equal(items.b.reason, 'depends on quarantined a')
   assert.equal(items.a.nodes.work.runs, 0)
   assert.equal(items.c.status, 'done')
-  assert.match(r.stdout, /✗ a · missing blocker zz\n/)
+  assert.match(r.stdout, /✗ a · missing dependency zz\n/)
 })
 
 test('a dependency cycle is reported and its items, and theirs, are quarantined', () => {
@@ -247,7 +247,7 @@ nodes:
     assert.equal(items[id].status, 'quarantined')
     assert.match(items[id].reason, /^deadlock: dependency cycle /)
   }
-  assert.equal(items.d.reason, 'blocked by c')
+  assert.equal(items.d.reason, 'depends on quarantined c')
   assert.equal(items.e.status, 'done')
   assert.match(repo.runFile('hello', 'events.log'), / {2}run +units#1 +fail +dependency cycle a → c → b → a/)
 })

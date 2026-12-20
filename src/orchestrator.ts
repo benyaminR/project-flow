@@ -742,19 +742,19 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const kept = item.startSha === undefined || run.dryRun ? '' : ' · worktree kept'
     store.event({ item: id, mark: 'fail', text: `quarantined: ${reason}${kept}` })
     for (const [other, dependent] of Object.entries(items)) {
-      if (dependent.status === 'pending' && dependent.dependsOn.includes(id)) quarantine(other, `blocked by ${id}`)
+      if (dependent.status === 'pending' && dependent.dependsOn.includes(id)) quarantine(other, `depends on quarantined ${id}`)
     }
   }
   for (const [id, item] of Object.entries(items)) {
     if (item.status !== 'pending') continue
     if (item.failure !== undefined) { quarantine(id, item.failure); continue }
     const missing = item.dependsOn.find((d) => !(d in items))
-    if (missing !== undefined) quarantine(id, `missing blocker ${missing}`)
+    if (missing !== undefined) quarantine(id, `missing dependency ${missing}`)
   }
   for (const cycle of dependencyCycles(items)) {
     const path = [...cycle, cycle[0]].join(' → ')
     store.event({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `dependency cycle ${path}` })
-    // Mark the whole cycle first, so no item in it is reported as merely blocked by another.
+    // Mark the whole cycle first, so no item in it is reported as merely depending on another.
     const fresh = cycle.filter((id) => items[id].status === 'pending')
     for (const id of fresh) items[id].status = 'running'
     for (const id of fresh) quarantine(id, `deadlock: dependency cycle ${path}`)
