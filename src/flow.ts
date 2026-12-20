@@ -116,8 +116,32 @@ export function flatten<T>(nodes: T[]): T[] {
   return nodes.flatMap((n) => isMap(n) && 'lock' in n && Array.isArray(n.nodes) ? [n, ...n.nodes as T[]] : [n])
 }
 
+/** One node of a for-each's body as it runs, with the locked section it belongs to, if any. */
+export interface Section {
+  node: FlowNode
+  /** The id of the node with `lock:`, or of the lock block, that holds the lock; undefined outside a lock. */
+  sectionId?: string
+  lock?: string
+  /** Whether the section is a lock block, whose nodes run in the run worktree. */
+  isBlock: boolean
+}
+
+/** A for-each's body as the nodes it runs, in order, each lock block opened into its own nodes. */
+export function listSections(body: (FlowNode | LockBlock)[]): Section[] {
+  return body.flatMap((node): Section[] => 'nodes' in node
+    ? node.nodes.map((inner) => ({ node: inner, sectionId: node.id, lock: node.lock, isBlock: true }))
+    : [{ node, sectionId: node.lock === undefined ? undefined : node.id, lock: node.lock, isBlock: false }])
+}
+
 export function loadFlow(path: string): LoadResult {
-  const source = readFileSync(path, 'utf8')
+  return parseFlow(readFileSync(path, 'utf8'), path)
+}
+
+/**
+ * Parses a flow file's source. `path` is where it lives, for its name and its prompt files.
+ * Without `isPromptFileRead`, an agent's `.md` prompt file is not read: a prompt is then as written.
+ */
+export function parseFlow(source: string, path: string, { isPromptFileRead = true } = {}): LoadResult {
   let doc: unknown
   try {
     doc = parse(source)
@@ -240,7 +264,7 @@ export function loadFlow(path: string): LoadResult {
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
     if (type === 'agent') {
       if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
-      else if (/^\S+\.md$/.test(node.agent.trim())) {
+      else if (isPromptFileRead && /^\S+\.md$/.test(node.agent.trim())) {
         const file = resolve(dirname(path), node.agent.trim())
         if (existsSync(file)) node.prompt = readFileSync(file, 'utf8')
         else errors.push(`${label}: no prompt file ${file}`)

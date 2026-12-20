@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ClaudeCli } from './agent.ts'
-import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
+import { loadFlow, parseFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { listRuns, liveOrchestrator, readState, resolveRun, resumeRun, startRun } from './orchestrator.ts'
@@ -140,7 +140,10 @@ function status(given?: string): void {
 function gridOf(runHome: string, state: RunState, color: boolean): string[] {
   const path = join(runHome, 'events.log')
   const events = existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(parseEvent).filter((e) => e !== null) : []
-  return runGrid(state, readFileSync(join(runHome, 'flow.yaml'), 'utf8'), events, color)
+  // The snapshot passed the loader when the run started; its prompt files are not needed to draw it.
+  const flow = parseFlow(readFileSync(join(runHome, 'flow.yaml'), 'utf8'), state.flowPath ?? join(runHome, 'flow.yaml'), { isPromptFileRead: false })
+  if (!flow.ok) return [`${NAMES.cli}: the run's flow snapshot is not a valid flow:`, ...flow.errors.map((e) => `  ${e}`)]
+  return runGrid(state, flow.flow, events, color)
 }
 
 /** The live `start` view: the grid, redrawn in place whenever the run changes and once a second for the clocks. */

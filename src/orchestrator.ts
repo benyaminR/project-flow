@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { flatten, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
+import { flatten, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopNode } from './flow.ts'
 import type { AgentRunner } from './agent.ts'
 import { addItemWorktree, addRunWorktree, changedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktree, undoHalfwayMerge, branchExists, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
@@ -849,9 +849,9 @@ async function runItem(
     },
   }
   // The body as it runs, each node with the locked section it belongs to, if any.
-  const body = block.nodes.flatMap((node) => 'lock' in node && 'nodes' in node
-    ? node.nodes.map((inner) => ({ node: inner, section: { id: node.id, lock: node.lock, block: true } }))
-    : [{ node, section: node.lock === undefined ? undefined : { id: node.id, lock: node.lock, block: false } }])
+  const body = listSections(block.nodes).map(({ node, sectionId, lock, isBlock }) => ({
+    node, section: sectionId === undefined ? undefined : { id: sectionId, lock: lock!, block: isBlock },
+  }))
   /** The locked section this item is inside, holding its lock, and the nodes of it whose last run failed. */
   let held: { id: string, lock: string, n: number, red: Set<string> } | undefined
   /** Leaves the locked section: the lock goes to the next item, and the last green commit moves up if everything passed. */
