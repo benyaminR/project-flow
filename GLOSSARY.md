@@ -20,6 +20,10 @@ _Avoid_: Prompt node, AI step
 A deterministic check whose verdict alone decides whether work passes; an agent never decides its own success.
 _Avoid_: Validation, test step
 
+**Check**:
+One command of a gate, with its own id and log file; checks run in order or together in groups, and the first failing check fails the gate.
+_Avoid_: Gate step, job
+
 **Run**:
 One execution of a flow, with its own state, logs and lifecycle (started, stopped, resumed, finished).
 _Avoid_: Job, execution

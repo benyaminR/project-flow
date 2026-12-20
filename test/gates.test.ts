@@ -141,7 +141,7 @@ const flaky = (name: string, failures: number, say: string): string =>
 const runs = (repo: TestRepo, name: string): number =>
   worktreeFile(repo, 'g', `${name}.runs`).trimEnd().split('\n').length
 
-test('retry_on reruns a check once when its output matches, and only once', () => {
+test('retry_on runs a check again once when its output matches, and only once', () => {
   const repo = new TestRepo()
   repo.writeFlow('g', `
 run_branch: pf/g
@@ -165,7 +165,7 @@ nodes:
   assert.match(state.nodes.check.failure, /crashes_twice/)
 })
 
-test('a failure whose output does not match retry_on is not rerun', () => {
+test('a failure whose output does not match retry_on is not run again', () => {
   const repo = new TestRepo()
   repo.writeFlow('g', `
 run_branch: pf/g

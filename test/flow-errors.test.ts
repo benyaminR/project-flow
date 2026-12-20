@@ -182,6 +182,18 @@ nodes:
 `, /gate "quick": check 1: missing id/)
 })
 
+test('a check id that is not a plain file name is refused, since it names the check\'s log file', () => {
+  refuses(`
+run_branch: pf/bad
+gates:
+  quick:
+    checks:
+      - { id: ../escape, run: "true" }
+nodes:
+  - { id: check, gate: quick }
+`, /gate "quick": check 1: id "\.\.\/escape" may only use letters, digits/)
+})
+
 test('a check without run is refused', () => {
   refuses(`
 run_branch: pf/bad

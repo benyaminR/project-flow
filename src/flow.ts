@@ -12,11 +12,11 @@ export type FlowNode = ShellNode | GateNode
 export interface Check { id: string, run: string, cwd?: string, retry_on?: string, timeout?: string }
 
 /** A group runs its children together (`parallel`) or in order (`checks`). */
-export type CheckGroup = { id: string, parallel: GateStep[] } | { id: string, checks: GateStep[] }
+export type CheckGroup = { id: string, parallel: CheckOrGroup[] } | { id: string, checks: CheckOrGroup[] }
 
-export type GateStep = Check | CheckGroup
+export type CheckOrGroup = Check | CheckGroup
 
-export interface Gate { retry_on?: string, timeout?: string, checks: GateStep[] }
+export interface Gate { retry_on?: string, timeout?: string, checks: CheckOrGroup[] }
 
 const DURATION = /^(\d+)(s|m|h)$/
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000 }
@@ -52,6 +52,8 @@ const NODE_KEYS: Record<string, string[]> = {
 const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
+/** A check id names its log file, so it must be a plain file name. */
+const CHECK_ID = /^(?!\.\.?$)[\w.-]+$/
 const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'lock']
 /** Node types this build can run; the others are valid schema but refused for now. */
 const SUPPORTED = ['shell', 'gate']
@@ -133,39 +135,40 @@ export function loadFlow(path: string): LoadResult {
   const checkGate = (name: string, gate: unknown): void => {
     if (!isMap(gate)) { errors.push(`gate "${name}": must be a map`); return }
     const ids = new Set<string>()
-    const checkSteps = (steps: unknown, where: string): void => {
-      if (!Array.isArray(steps)) { errors.push(`${where} must be a list`); return }
-      steps.forEach((step: unknown, i) => {
+    const checkChecks = (list: unknown, where: string): void => {
+      if (!Array.isArray(list)) { errors.push(`${where} must be a list`); return }
+      list.forEach((entry: unknown, i) => {
         let label = `gate "${name}": check ${i + 1}`
-        if (!isMap(step)) { errors.push(`${label}: must be a map`); return }
-        if (step.id === undefined) errors.push(`${label}: missing id`)
-        else if (typeof step.id !== 'string' || step.id === '') errors.push(`${label}: id must be a non-empty string`)
+        if (!isMap(entry)) { errors.push(`${label}: must be a map`); return }
+        if (entry.id === undefined) errors.push(`${label}: missing id`)
+        else if (typeof entry.id !== 'string' || entry.id === '') errors.push(`${label}: id must be a non-empty string`)
+        else if (!CHECK_ID.test(entry.id)) errors.push(`${label}: id "${entry.id}" may only use letters, digits, ., _ and - (it names the check's log file)`)
         else {
-          label = `gate "${name}": check "${step.id}"`
-          if (ids.has(step.id)) errors.push(`gate "${name}": duplicate check id "${step.id}"`)
-          ids.add(step.id)
+          label = `gate "${name}": check "${entry.id}"`
+          if (ids.has(entry.id)) errors.push(`gate "${name}": duplicate check id "${entry.id}"`)
+          ids.add(entry.id)
         }
-        const shapes = ['run', 'parallel', 'checks'].filter((k) => k in step)
+        const shapes = ['run', 'parallel', 'checks'].filter((k) => k in entry)
         if (shapes.length !== 1) {
           errors.push(`${label}: needs run, parallel or checks${shapes.length ? ` (has ${shapes.join(', ')})` : ''}`)
           return
         }
         const allowed = shapes[0] === 'run' ? CHECK_KEYS : GROUP_KEYS
-        for (const key of Object.keys(step)) if (!allowed.includes(key)) errors.push(`${label}: unknown key "${key}"`)
-        if ('paths' in step) errors.push(`${label}: paths is not supported yet`)
+        for (const key of Object.keys(entry)) if (!allowed.includes(key)) errors.push(`${label}: unknown key "${key}"`)
+        if ('paths' in entry) errors.push(`${label}: paths is not supported yet`)
         if (shapes[0] === 'run') {
           for (const key of ['run', 'cwd']) {
-            if (step[key] !== undefined && typeof step[key] !== 'string') errors.push(`${label}: ${key} must be a string`)
+            if (entry[key] !== undefined && typeof entry[key] !== 'string') errors.push(`${label}: ${key} must be a string`)
           }
-          checkRetryAndTimeout(step, label)
+          checkRetryAndTimeout(entry, label)
         }
-        if (shapes[0] !== 'run') checkSteps(step[shapes[0]], `${label}: ${shapes[0]}`)
+        if (shapes[0] !== 'run') checkChecks(entry[shapes[0]], `${label}: ${shapes[0]}`)
       })
     }
     for (const key of Object.keys(gate)) if (!GATE_KEYS.includes(key)) errors.push(`gate "${name}": unknown key "${key}"`)
     if ('changed_only' in gate) errors.push(`gate "${name}": changed_only is not supported yet`)
     checkRetryAndTimeout(gate, `gate "${name}"`)
-    checkSteps(gate.checks, `gate "${name}": checks`)
+    checkChecks(gate.checks, `gate "${name}": checks`)
   }
 
   if (doc.gates !== undefined && !isMap(doc.gates)) errors.push('"gates" must be a map of named gates')
