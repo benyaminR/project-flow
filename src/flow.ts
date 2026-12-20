@@ -394,6 +394,11 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
     if (spec.description !== undefined && typeof spec.description !== 'string') errors.push(`${label}: description must be a string`)
     inputs.push({ name, type: spec.type as InputType, default: spec.default as InputValue | undefined, description: spec.description as string | undefined })
   }
+  // `--no-<x>` sets a boolean input <x> to false, so an input named no-<x> could never be given.
+  for (const input of inputs) {
+    const negated = inputs.find((other) => other.type === 'boolean' && `no-${other.name}` === input.name)
+    if (negated) errors.push(`input "${input.name}": collides with --${input.name}, the negation of boolean input "${negated.name}"`)
+  }
   return inputs
 }
 

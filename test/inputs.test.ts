@@ -92,6 +92,17 @@ nodes:
 `, [], /input "dry-run": collides with the CLI flag --dry-run/)
 })
 
+test('an input named no-<x> next to a boolean input <x> is a flow error', () => {
+  refusesToStart(`
+inputs:
+  pr: { type: boolean, default: true }
+  no-pr: { type: string, default: "x" }
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "touch ran" }
+`, [], /input "no-pr": collides with --no-pr, the negation of boolean input "pr"/)
+})
+
 test('--help is a CLI flag too', () => {
   refusesToStart(`
 inputs:
