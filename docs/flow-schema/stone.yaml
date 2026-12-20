@@ -1,0 +1,196 @@
+# DRAFT: Stone's v1 flow, written to validate the flow schema.
+# Decided in the wayfinder ticket "What is the flow file schema?"
+# (https://github.com/benyaminR/project-flow/issues/11).
+# In project-stone it would live at .project-flow/flows/stone.yaml and run as
+#   project-flow start stone --spec 412 [--no-pr] [--no-baseline]
+# Prompt files and scripts are paths relative to this file; they are Stone's to write.
+
+inputs:
+  spec:     { type: number,  description: "Spec issue number" }
+  pr:       { type: boolean, default: true, description: "Push and open or update the PR" }
+  baseline: { type: boolean, default: true, description: "Run the full gate before any Unit starts" }
+
+base: master
+run_branch: "claude/project-stone-{{inputs.spec}}"
+
+defaults:
+  timeout: 45m
+
+# Values that exist only to be pasted with YAML anchors. Top-level `x-` keys are ignored.
+x-paths:
+  backend: &backend_paths
+    - services/api/**
+    - packages/api-client/**
+    - packages/admin-console-client/**
+    - .github/workflows/pr-check-backend.yml
+  console: &console_paths
+    - apps/admin-console/**
+    - packages/admin-console-client/**
+    - package.json
+    - package-lock.json
+    - .github/workflows/pr-check-console.yml
+  mobile: &mobile_paths
+    - apps/mobile/**
+    - packages/api-client/**
+    - services/api/src/Stone.Domain/Daily/daily-word-dictionary.*
+    - package.json
+    - package-lock.json
+    - .github/workflows/pr-check-mobile.yml
+
+# ---------------------------------------------------------------------------------------------
+# Gates. Mirror .github/workflows/pr-check-*.yml. Checks run in list order; `parallel:` runs a
+# group together; `checks:` runs a group in order. A group whose `paths` match no changed file is
+# skipped (only with `changed_only: true`). The first failing check fails the gate.
+
+gates:
+  unit:
+    changed_only: true
+    retry_on: "Test host process crashed|Test Run Aborted|active test run was aborted"
+    checks:
+      - id: all
+        parallel:
+          - &naming { id: naming, run: npm run naming }
+          - &flaky  { id: flaky,  run: npm run flaky }
+          - id: backend
+            paths: *backend_paths
+            checks:
+              - { id: restore, cwd: services/api, run: "dotnet restore Stone.sln" }
+              - { id: build,   cwd: services/api, run: "dotnet build Stone.sln --no-restore --configuration Release -t:Rebuild '-flp:logfile=obj/complexity.log;warningsonly'" }
+              - id: after_build
+                parallel:
+                  - { id: format,     cwd: services/api, run: "dotnet format Stone.sln --no-restore --verify-no-changes" }
+                  - { id: unit_tests, cwd: services/api, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~UnitTests" }
+                  - id: drift                        # both build Stone.Api in Debug: one at a time
+                    checks:
+                      - { id: api_client_drift,   run: npm run api:check }
+                      - { id: admin_client_drift, run: npm run admin-api:check }
+          - &console
+            id: console
+            paths: *console_paths
+            parallel:
+              - { id: console_typecheck, run: "npm run typecheck -w @stone/admin-console" }
+              - { id: console_lint,      run: "npm run lint -w @stone/admin-console" }
+              - { id: console_tests,     run: "npm run test -w @stone/admin-console" }
+          - &mobile
+            id: mobile
+            paths: *mobile_paths
+            parallel:
+              - { id: mobile_lint,      run: "npm run lint -w @stone/mobile" }
+              - { id: mobile_typecheck, run: "npm run typecheck -w @stone/mobile" }
+              - { id: mobile_tests,     run: "npm run test -w @stone/mobile" }
+
+  # The unit gate's checks over every file, plus the integration suite after the build.
+  full:
+    retry_on: "Test host process crashed|Test Run Aborted|active test run was aborted"
+    checks:
+      - id: all
+        parallel:
+          - *naming
+          - *flaky
+          - id: backend
+            checks:
+              - { id: restore, cwd: services/api, run: "dotnet restore Stone.sln" }
+              - { id: build,   cwd: services/api, run: "dotnet build Stone.sln --no-restore --configuration Release -t:Rebuild '-flp:logfile=obj/complexity.log;warningsonly'" }
+              - id: after_build
+                parallel:
+                  - { id: format,            cwd: services/api, run: "dotnet format Stone.sln --no-restore --verify-no-changes" }
+                  - { id: unit_tests,        cwd: services/api, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~UnitTests" }
+                  - { id: integration_tests, cwd: services/api, timeout: 15m, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~IntegrationTests" }
+                  - id: drift
+                    checks:
+                      - { id: api_client_drift,   run: npm run api:check }
+                      - { id: admin_client_drift, run: npm run admin-api:check }
+          - *console
+          - *mobile
+
+# ---------------------------------------------------------------------------------------------
+# Handlers: never run in sequence, only when a failure names them. They run in the caller's
+# context (same item, same checkout), so {{merge.pre_sha}} and {{last_failure}} resolve.
+
+handlers:
+  - id: conflict
+    agent: prompts/conflict.md               # {{last_failure}} names the conflicting files
+  - id: reset
+    shell: "git reset -q --hard {{merge.pre_sha}} && git clean -fdq"
+
+# ---------------------------------------------------------------------------------------------
+# Top-level nodes run in list order, in the run's worktree ({{run.worktree}}).
+
+nodes:
+  - id: docker
+    shell: docker info
+
+  - id: discover                             # Units = native sub-issues; depends_on = open "blocked by" links
+    shell: "node .project-flow/scripts/discover.mjs {{inputs.spec}}"
+    dry_run: run                             # prints [{"id", "title", "body", "depends_on"}, ...]
+
+  - id: precheck                             # readiness rules; skips device checks when PROJECT_FLOW_DRY_RUN=1
+    shell: "node .project-flow/scripts/precheck.mjs {{inputs.spec}}"
+    dry_run: run
+
+  - id: install
+    shell: "npm ci || npm install --legacy-peer-deps"
+
+  - id: baseline
+    gate: full
+    when: "{{inputs.baseline}}"
+
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 3
+    item_branch: "claude/project-stone-{{inputs.spec}}-{{item.id}}"
+    catch_up: true
+    catch_up_on_failure: [conflict]
+    nodes:
+      - id: unit_install
+        shell: "npm ci || npm install --legacy-peer-deps"
+      - id: implement
+        agent: prompts/implement.md          # {{item.id}} {{item.title}} {{item.body}} {{item.branch}} {{last_failure}}
+        max_runs: 3
+        timeout: 90m
+      - id: unit_gate
+        gate: unit
+        retry_from: implement
+      - id: review
+        agent: prompts/review.md             # the diff is {{item.start_sha}}...HEAD
+        retry_from: implement
+      - id: review_gate
+        gate: unit
+        retry_from: implement
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+            on_failure: [conflict]
+            retry_from: implement
+          - id: reinstall
+            shell: "npm ci || npm install --legacy-peer-deps"
+            on_failure: [reset]
+            retry_from: implement
+          - id: full_gate
+            gate: full
+            on_failure: [reset]
+            retry_from: implement
+      - id: close_issue
+        shell: 'gh issue close {{item.id}} --comment "Merged in {{merge.merged_sha}} into {{run.branch}}"'
+        continue_on_error: true
+
+  # Reports change no code. They run together after every Unit merged green.
+  - id: reports
+    parallel:
+      - id: spec_review
+        agent: prompts/spec-review.md        # {{discover.output}}, diff {{run.base}}...{{run.branch}}
+        continue_on_error: true
+      - id: naming_audit
+        agent: prompts/naming-audit.md
+        continue_on_error: true
+
+  - id: pr                                   # push, open or update the PR; never auto-merge
+    when: "{{inputs.pr}}"
+    shell: "node .project-flow/scripts/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
+    env:
+      SPEC_REVIEW: "{{spec_review.output}}"           # empty if the review failed
+      SPEC_REVIEW_STATUS: "{{spec_review.status}}"    # done | failed | skipped
+      NAMING_AUDIT: "{{naming_audit.output}}"
+      NAMING_AUDIT_STATUS: "{{naming_audit.status}}"

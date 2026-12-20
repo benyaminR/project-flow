@@ -40,6 +40,10 @@ _Avoid_: Built-in, hard-coded behaviour
 The node a failing node sends work back to; it holds the budget of how many times it may run per item.
 _Avoid_: Attempt, retry step
 
+**Handler**:
+A node that never runs in the flow's sequence, only when a failure names it, such as resolving a merge conflict or resetting the run branch.
+_Avoid_: Hook, callback, cleanup step
+
 **For-each**:
 A group of nodes that runs once per item of a list, items in parallel where their dependencies allow.
 _Avoid_: Fan-out, loop, map
