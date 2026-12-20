@@ -3,9 +3,9 @@ import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
-export type RunStatus = 'running' | 'waiting' | 'finished'
-export type RunReason = 'needs-you'
-export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
+export type RunReason = 'needs-you' | 'user' | 'crashed'
+export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'interrupted'
 
 export interface NodeState {
   status: NodeStatus

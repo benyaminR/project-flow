@@ -1,10 +1,8 @@
-// Shell node executor: runs one command and captures stdout and the combined output.
+// Shell runner for gate checks (nodes run through the supervisor), and the failure tail of output.
 import { spawn } from 'node:child_process'
+import { KILL_AFTER_MS } from './supervisor.ts'
 
 export interface ShellResult { exitCode: number, stdout: string, combined: string, timedOut?: boolean }
-
-/** How long a killed process group gets after TERM before it is sent KILL. */
-const KILL_AFTER_MS = 5000
 
 export interface ShellOptions {
   /** Extra environment on top of this process's. */

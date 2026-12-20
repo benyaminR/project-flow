@@ -7,8 +7,12 @@ import { runShell, tail } from './shell.ts'
 
 export type GateResult = { ok: true } | { ok: false, check: string, failure: string }
 
-export async function runGate(gate: Gate, cwd: string, logFolder: string): Promise<GateResult> {
+/** Aborting `signal` (the run stopping) kills every check still running, as a failure does. */
+export async function runGate(gate: Gate, cwd: string, logFolder: string, signal?: AbortSignal): Promise<GateResult> {
   const abort = new AbortController()
+  const stop = (): void => abort.abort()
+  if (signal?.aborted) stop()
+  else signal?.addEventListener('abort', stop, { once: true })
   let firstFailure: GateResult | undefined
 
   const runCheckOrGroup = async (check: CheckOrGroup): Promise<void> => {
@@ -49,5 +53,6 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string): Promi
     }
   }
   await runInOrder(gate.checks)
+  signal?.removeEventListener('abort', stop)
   return firstFailure ?? { ok: true }
 }
