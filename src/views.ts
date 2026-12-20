@@ -4,12 +4,16 @@ import { logFolder, RUN_ITEM, type RunState } from './store.ts'
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
- * one `stopped` for any reason other than the user.
+ * one `stopped` for any reason other than the user or a usage limit.
  */
-export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, stopped: 130 } as const
+export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, 'usage-limit': 75, stopped: 130 } as const
 
 export function exitCode(state: Pick<RunState, 'status' | 'reason'>): number {
-  if (state.status === 'stopped') return state.reason === 'user' ? EXIT_CODES.stopped : EXIT_CODES.crashed
+  if (state.status === 'stopped') {
+    return state.reason === 'user' ? EXIT_CODES.stopped
+      : state.reason === 'usage-limit' ? EXIT_CODES['usage-limit']
+      : EXIT_CODES.crashed
+  }
   return state.status === 'running' ? EXIT_CODES.crashed : EXIT_CODES[state.status]
 }
 
@@ -18,6 +22,10 @@ export function exitSummary(state: RunState, runHome: string, elapsedMs: number)
   const lines = ['━'.repeat(72)]
   if (state.status === 'finished') {
     lines.push(`finished  ${state.id} in ${formatDuration(elapsedMs)}   exit ${code}`)
+  } else if (state.status === 'stopped' && state.reason === 'usage-limit') {
+    const resets = state.resetsAt ? `resets ${new Date(state.resetsAt).toLocaleString()}` : 'reset time unknown'
+    lines.push(`stopped · ${state.reason}  ${state.id} · ${resets}   exit ${code}`)
+    lines.push(`  next     after the reset, ${NAMES.cli} resume ${state.id}`)
   } else if (state.status === 'stopped') {
     lines.push(`stopped · ${state.reason}  ${state.id} after ${formatDuration(elapsedMs)}   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) if (node.status === 'interrupted') lines.push(`  ■ ${id} interrupted`)

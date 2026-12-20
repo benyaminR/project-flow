@@ -4,14 +4,18 @@ import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
-export type RunReason = 'needs-you' | 'user' | 'crashed'
+export type RunReason = 'needs-you' | 'user' | 'crashed' | 'usage-limit'
 export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'interrupted'
+
+/** One agent session: the `n`th run of its node. */
+export interface SessionRecord { n: number, turns: number | null, durationMs: number }
 
 export interface NodeState {
   status: NodeStatus
   runs: number
   output?: string
   failure?: string
+  sessions?: SessionRecord[]
 }
 
 export interface RunState {
@@ -19,6 +23,8 @@ export interface RunState {
   flow: string
   status: RunStatus
   reason?: RunReason
+  /** When a usage limit that stopped the run resets, as an ISO time. */
+  resetsAt?: string
   inputs: Record<string, InputValue>
   base: string
   branch: string
@@ -30,7 +36,7 @@ export interface RunState {
 /** The `item` of top-level nodes, in `events.log` and under `logs/`. */
 export const RUN_ITEM = 'run'
 
-export type Mark = 'start' | 'ok' | 'fail' | 'wait' | 'skip' | 'stop'
+export type Mark = 'start' | 'ok' | 'fail' | 'wait' | 'skip' | 'stop' | 'tool'
 
 export interface RunEvent { item: string, node?: string, n?: number, mark: Mark, text: string }
 
