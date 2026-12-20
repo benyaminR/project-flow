@@ -508,7 +508,7 @@ handlers:
   - { id: reset, shell: "git reset --hard {{nowhere.output}}" }
 nodes:
   - { id: implement, shell: "true", on_failure: [reset] }
-`, /node "reset": \{\{nowhere.output\}\} refers to nothing named "nowhere"/)
+`, /node "reset" \(on_failure of "implement"\): \{\{nowhere.output\}\} refers to nothing named "nowhere"/)
 })
 
 test('a handler can\'t be a block or send work back itself', () => {
@@ -545,4 +545,30 @@ nodes:
   const r = repo.cli('start', 'ok')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
+})
+
+test('retry_from can\'t name a block, and a block can\'t have retry_from', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - id: discover
+    shell: echo '[]'
+  - id: units
+    for_each: "{{discover.output}}"
+    retry_from: discover
+    nodes:
+      - { id: work, shell: "true" }
+  - { id: check, shell: "true", retry_from: units }
+`, /node "units": a block can't have retry_from[\s\S]*node "check": retry_from "units" names a block; it must name a node/)
+})
+
+test('a handler\'s templates must resolve where each caller runs it', () => {
+  refuses(`
+run_branch: pf/bad
+handlers:
+  - { id: report, shell: "echo '{{item.id}} {{later.output}}'" }
+nodes:
+  - { id: check, shell: "true", on_failure: [report] }
+  - { id: later, shell: "true" }
+`, /node "report" \(on_failure of "check"\): \{\{item.id\}\}: item is only defined inside a for-each[\s\S]*node "report" \(on_failure of "check"\): \{\{later.output\}\} refers to "later", which can't have run yet/)
 })

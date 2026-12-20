@@ -15,6 +15,8 @@ export interface NodeState {
   runs: number
   output?: string
   failure?: string
+  /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
+  lastFailure?: string
   sessions?: SessionRecord[]
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
@@ -33,8 +35,6 @@ export interface ItemState {
   worktree: string
   startSha?: string
   failure?: string
-  /** The failure that last sent the work back to a retry target, for `{{last_failure}}`. */
-  lastFailure?: string
   nodes: Record<string, NodeState>
 }
 
@@ -50,8 +50,6 @@ export interface RunState {
   branch: string
   worktree: string
   lastGreen: string
-  /** The failure that last sent top-level work back to a retry target, for `{{last_failure}}`. */
-  lastFailure?: string
   nodes: Record<string, NodeState>
 }
 
