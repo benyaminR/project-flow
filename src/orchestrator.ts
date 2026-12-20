@@ -83,10 +83,13 @@ export async function startRun(
       return finish()
     }
   }
-  if (groupFailed !== undefined) {
+  // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
+  const quarantinedGroups = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
+  if (groupFailed !== undefined || quarantinedGroups.length) {
     state.status = 'waiting'
     state.reason = 'needs-you'
-    store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${groupFailed}, items are quarantined` })
+    const why = groupFailed ?? quarantinedGroups.map((node) => `${node.id} failed`).join(', ')
+    store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}, items are quarantined` })
     return finish()
   }
   state.status = 'finished'
@@ -247,8 +250,12 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 
   const items: Record<string, ItemState> = {}
   blockState.items = items
+  /** Which item each rendered item branch belongs to: two items can't share one. */
+  const branchOwners = new Map<string, string>()
   for (const { id, dependsOn, fields } of list.items) {
     const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...templateScope(state), item: fields })
+    const owner = branch.ok ? branchOwners.get(branch.text) : undefined
+    if (branch.ok && owner === undefined) branchOwners.set(branch.text, id)
     items[id] = {
       status: 'pending',
       fields,
@@ -257,6 +264,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       worktree: join(runHome, 'worktrees', id),
       nodes: Object.fromEntries(block.nodes.map((node) => [node.id, { status: 'pending', runs: 0 }])),
       ...(!branch.ok && { failure: `item_branch: ${branch.error}` }),
+      ...(owner !== undefined && { failure: `item_branch: "${branch.ok ? branch.text : ''}" is already item ${owner}'s branch` }),
     }
   }
   store.event({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `for-each over ${list.items.length} items` })
@@ -300,8 +308,10 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     await Promise.race(running.values())
   }
   // Nothing is running, so whatever is still pending can never start.
-  for (const [id, item] of Object.entries(items)) {
-    if (item.status === 'pending') quarantine(id, `deadlock: waiting on ${item.dependsOn.filter((d) => items[d].status !== 'done').join(', ')}`)
+  const stuck = Object.keys(items).filter((id) => items[id].status === 'pending')
+  if (stuck.length) store.event({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `deadlock: ${stuck.join(', ')} can never start` })
+  for (const id of stuck) {
+    if (items[id].status === 'pending') quarantine(id, `deadlock: waiting on ${items[id].dependsOn.filter((d) => items[d].status !== 'done').join(', ')}`)
   }
 
   const quarantined = Object.keys(items).filter((id) => items[id].status === 'quarantined')
@@ -318,8 +328,16 @@ async function runItem(
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
+  try {
+    addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
+  } catch (err) {
+    item.failure = (err as Error).message
+    quarantine(id, 'item worktree not created')
+    store.writeState(state)
+    return
+  }
+  // Set only once the item worktree exists: it marks an item whose work is kept.
   item.startSha = state.lastGreen
-  addItemWorktree(repo, item.worktree, item.branch, item.startSha)
   store.event({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
   store.writeState(state)
   const place: Place = {
@@ -342,8 +360,13 @@ async function runItem(
     }
   }
   item.status = 'done'
-  removeItemWorktree(repo, item.worktree, item.branch)
-  store.event({ item: id, mark: 'ok', text: 'item done · worktree and branch removed' })
+  let removed = 'worktree and branch removed'
+  try {
+    removeItemWorktree(repo, item.worktree, item.branch)
+  } catch (err) {
+    removed = `worktree and branch not removed · ${(err as Error).message}`
+  }
+  store.event({ item: id, mark: 'ok', text: `item done · ${removed}` })
   store.writeState(state)
 }
 

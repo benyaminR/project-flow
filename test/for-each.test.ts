@@ -251,3 +251,80 @@ nodes:
   assert.equal(items.e.status, 'done')
   assert.match(repo.runFile('hello', 'events.log'), / {2}run +units#1 +fail +dependency cycle a → c → b → a/)
 })
+
+test('a for-each with continue_on_error lets later nodes run, but quarantined items still leave the run waiting', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    continue_on_error: true
+    nodes:
+      - { id: check, shell: "test {{item.id}} != a" }
+  - { id: pr, shell: "echo opened > pr.txt" }
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const s = state(repo, 'hello')
+  assert.equal(s.status, 'waiting')
+  assert.equal(s.reason, 'needs-you')
+  assert.equal(s.nodes.units.status, 'failed')
+  assert.equal(s.nodes.units.items.a.status, 'quarantined')
+  assert.equal(s.nodes.pr.status, 'done')
+  assert.match(r.stdout, /✗ a · check failed\n/)
+})
+
+test('two items whose item_branch renders the same: the second is quarantined and the run goes on', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","area":"ui"},{"id":"b","area":"ui"},{"id":"c","area":"api"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    item_branch: "pf/hello-{{item.area}}"
+    nodes:
+      - { id: work, shell: "true" }
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const items = state(repo, 'hello').nodes.units.items
+  assert.equal(items.a.status, 'done')
+  assert.equal(items.b.status, 'quarantined')
+  assert.equal(items.b.reason, 'item_branch: "pf/hello-ui" is already item a\'s branch')
+  assert.equal(items.c.status, 'done')
+})
+
+test('an item whose item worktree cannot be created is quarantined with the git error', () => {
+  const repo = new TestRepo()
+  repo.git('branch', 'pf/hello-a')
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    item_branch: "pf/hello-{{item.id}}"
+    nodes:
+      - { id: work, shell: "true" }
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const items = state(repo, 'hello').nodes.units.items
+  assert.equal(items.a.status, 'quarantined')
+  assert.equal(items.a.reason, 'item worktree not created')
+  assert.match(items.a.failure, /already exists/)
+  assert.equal(items.a.startSha, undefined)
+  assert.equal(items.b.status, 'done')
+})

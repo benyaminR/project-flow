@@ -84,6 +84,10 @@ _Avoid_: Execution dir, attempt dir
 The branch a single for-each item's work happens on before it is merged into the run branch.
 _Avoid_: Unit branch, feature branch
 
+**Item worktree**:
+The git worktree, owned by the orchestrator, where one for-each item's nodes run on its item branch, started from the last green commit; removed when the item is done, kept when it is quarantined.
+_Avoid_: Unit worktree, item checkout, sandbox
+
 **Lock**:
 A named key that lets only one item at a time through a node or block of nodes, so that items don't interfere on shared state such as the run branch.
 _Avoid_: Mutex, merge slot, queue
