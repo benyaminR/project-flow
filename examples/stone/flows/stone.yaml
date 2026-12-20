@@ -1,0 +1,221 @@
+# Stone's spec pipeline as a project-flow flow: the steps of project-stone's spec-run profile
+# (.spec-run/profile.mjs), without the design review.
+#
+# Per Unit: implement → gate → review → gate → simplify → merge under a lock → full gate.
+# After every Unit merged green: spec review, naming audit and architecture review, one after
+# the other, then the PR.
+#
+# In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
+# then run
+#   project-flow start stone --spec 412 [--no-pr] [--no-baseline]
+# Prompt paths are relative to this file. Shell commands run in a worktree of the repo, so the
+# script paths are relative to the repo root.
+
+inputs:
+  spec:     { type: number,  description: "Spec issue number" }
+  pr:       { type: boolean, default: true, description: "Push the run branch and open or update the PR" }
+  baseline: { type: boolean, default: true, description: "Run the full gate before any Unit starts" }
+
+base: master
+run_branch: "claude/project-stone-{{inputs.spec}}"
+
+defaults:
+  timeout: 45m
+
+# Values that exist only to be pasted with YAML anchors. Top-level `x-` keys are ignored.
+x-paths:
+  backend: &backend_paths
+    - services/api/**
+    - packages/api-client/**
+    - packages/admin-console-client/**
+    - .github/workflows/pr-check-backend.yml
+  console: &console_paths
+    - apps/admin-console/**
+    - packages/admin-console-client/**
+    - package.json
+    - package-lock.json
+    - .github/workflows/pr-check-console.yml
+  mobile: &mobile_paths
+    - apps/mobile/**
+    - packages/api-client/**
+    - services/api/src/Stone.Domain/Daily/daily-word-dictionary.*
+    - package.json
+    - package-lock.json
+    - .github/workflows/pr-check-mobile.yml
+
+# ---------------------------------------------------------------------------------------------
+# Gates. They mirror .github/workflows/pr-check-*.yml: change both together.
+# The build writes obj/complexity.log; scripts/complexity.mjs reads the C# findings from it.
+
+gates:
+  unit:
+    changed_only: true
+    retry_on: "Test host process crashed|Test Run Aborted|active test run was aborted"
+    checks:
+      - id: all
+        parallel:
+          - &naming { id: naming, run: npm run naming }
+          - &flaky  { id: flaky,  run: npm run flaky }
+          - id: backend
+            paths: *backend_paths
+            checks:
+              - { id: restore, cwd: services/api, run: "dotnet restore Stone.sln" }
+              - { id: build,   cwd: services/api, run: "dotnet build Stone.sln --no-restore --configuration Release -t:Rebuild '-flp:logfile=obj/complexity.log;warningsonly'" }
+              - id: after_build
+                parallel:
+                  - { id: format,     cwd: services/api, run: "dotnet format Stone.sln --no-restore --verify-no-changes" }
+                  - { id: unit_tests, cwd: services/api, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~UnitTests" }
+                  - id: drift                        # both build Stone.Api in Debug: one at a time
+                    checks:
+                      - { id: api_client_drift,   run: npm run api:check }
+                      - { id: admin_client_drift, run: npm run admin-api:check }
+          - &console
+            id: console
+            paths: *console_paths
+            parallel:
+              - { id: console_typecheck, run: "npm run typecheck -w @stone/admin-console" }
+              - { id: console_lint,      run: "npm run lint -w @stone/admin-console" }
+              - { id: console_tests,     run: "npm run test -w @stone/admin-console" }
+          - &mobile
+            id: mobile
+            paths: *mobile_paths
+            parallel:
+              - { id: mobile_lint,      run: "npm run lint -w @stone/mobile" }
+              - { id: mobile_typecheck, run: "npm run typecheck -w @stone/mobile" }
+              - { id: mobile_tests,     run: "npm run test -w @stone/mobile" }
+
+  # The unit gate's checks over every file, plus the integration suite after the build.
+  full:
+    retry_on: "Test host process crashed|Test Run Aborted|active test run was aborted"
+    checks:
+      - id: all
+        parallel:
+          - *naming
+          - *flaky
+          - id: backend
+            checks:
+              - { id: restore, cwd: services/api, run: "dotnet restore Stone.sln" }
+              - { id: build,   cwd: services/api, run: "dotnet build Stone.sln --no-restore --configuration Release -t:Rebuild '-flp:logfile=obj/complexity.log;warningsonly'" }
+              - id: after_build
+                parallel:
+                  - { id: format,            cwd: services/api, run: "dotnet format Stone.sln --no-restore --verify-no-changes" }
+                  - { id: unit_tests,        cwd: services/api, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~UnitTests" }
+                  - { id: integration_tests, cwd: services/api, timeout: 15m, run: "dotnet test Stone.sln --no-build --configuration Release --filter FullyQualifiedName~IntegrationTests" }
+                  - id: drift
+                    checks:
+                      - { id: api_client_drift,   run: npm run api:check }
+                      - { id: admin_client_drift, run: npm run admin-api:check }
+          - *console
+          - *mobile
+
+# ---------------------------------------------------------------------------------------------
+# Handlers run only when a failure names them, in the caller's context (same item, same
+# checkout), so {{last_failure}} and {{merge.pre_sha}} resolve.
+
+handlers:
+  - id: conflict
+    agent: prompts/conflict.md               # {{last_failure}} names the conflicting files
+  - id: reset
+    shell: "git reset -q --hard {{merge.pre_sha}} && git clean -fdq"
+
+# ---------------------------------------------------------------------------------------------
+# Top-level nodes run in list order, in the run worktree.
+
+nodes:
+  - id: docker                               # the integration tests start Postgres and Redis in Docker
+    shell: docker info
+
+  - id: discover                             # Units: open ready-for-agent issues whose "## Parent" is the spec
+    shell: "node .project-flow/scripts/discover.mjs {{inputs.spec}}"
+    dry_run: run                             # prints [{"id", "title", "body", "depends_on"}, ...]
+
+  - id: install
+    shell: "npm ci || npm install --legacy-peer-deps"
+
+  - id: baseline
+    gate: full
+    when: "{{inputs.baseline}}"
+
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 3
+    item_branch: "claude/project-stone-{{inputs.spec}}-{{item.id}}"
+    catch_up: true
+    catch_up_on_failure: [conflict]
+    nodes:
+      - id: unit_install
+        shell: "npm ci || npm install --legacy-peer-deps"
+
+      - id: implement
+        agent: prompts/implement.md
+        max_runs: 3
+        timeout: 90m
+      - id: unit_gate
+        gate: unit
+        retry_from: implement
+
+      - id: review
+        agent: prompts/review.md
+        retry_from: implement
+      - id: review_gate
+        gate: unit
+        retry_from: implement
+
+      # Simplify never fails a Unit: if its gate is red, the Unit merges the reviewed code.
+      - id: complexity                       # prints true when the changed files have complexity findings
+        shell: "node .project-flow/scripts/complexity.mjs {{run.branch}}"
+      - id: pre_simplify
+        shell: "git rev-parse HEAD"
+      - id: simplify
+        agent: prompts/simplify.md
+        when: "{{complexity.output}}"
+      - id: simplify_gate
+        gate: unit
+        when: "{{complexity.output}}"
+        continue_on_error: true
+      - id: keep_reviewed
+        shell: '[ "{{simplify_gate.status}}" != failed ] || { git reset -q --hard {{pre_simplify.output}} && git clean -fdq; }'
+
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+            on_failure: [conflict]
+            retry_from: implement
+          - id: reinstall
+            shell: "npm ci || npm install --legacy-peer-deps"
+            on_failure: [reset]
+            retry_from: implement
+          - id: full_gate
+            gate: full
+            on_failure: [reset]
+            retry_from: implement
+      - id: close_issue
+        shell: 'gh issue close {{item.id}} --comment "Merged into {{run.branch}} as {{merge.merged_sha}} by project-flow."'
+        continue_on_error: true
+
+  # Reports change no code. They run one after the other once every Unit has merged green.
+  - id: spec_review
+    agent: prompts/spec-review.md
+    continue_on_error: true
+
+  - id: naming_audit
+    agent: prompts/naming-audit.md
+    continue_on_error: true
+
+  - id: architecture_review
+    agent: prompts/architecture-review.md
+    continue_on_error: true
+
+  - id: pr                                   # push, open or update the PR; never auto-merge
+    when: "{{inputs.pr}}"
+    shell: "node .project-flow/scripts/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
+    env:
+      UNITS: "{{discover.output}}"
+      SPEC_REVIEW: "{{spec_review.output}}"                   # empty unless the review is done
+      SPEC_REVIEW_STATUS: "{{spec_review.status}}"            # done | failed | skipped
+      NAMING_AUDIT: "{{naming_audit.output}}"
+      NAMING_AUDIT_STATUS: "{{naming_audit.status}}"
+      ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
+      ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
