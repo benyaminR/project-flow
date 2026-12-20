@@ -23,6 +23,17 @@ export function addRunWorktree(repo: string, worktree: string, branch: string, b
   git(repo, 'worktree', 'add', '-q', '-b', branch, worktree, base)
 }
 
+/** An item's worktree on its own item branch, started from `startSha`. */
+export function addItemWorktree(repo: string, worktree: string, branch: string, startSha: string): void {
+  git(repo, 'worktree', 'add', '-q', '-b', branch, worktree, startSha)
+}
+
+/** Removes a finished item's worktree and its item branch. */
+export function removeItemWorktree(repo: string, worktree: string, branch: string): void {
+  git(repo, 'worktree', 'remove', '--force', worktree)
+  git(repo, 'branch', '-D', '-q', branch)
+}
+
 /** Commits everything the node left behind, if anything. Returns the new sha, or null. */
 export function commitIfChanged(worktree: string, message: string): string | null {
   git(worktree, 'add', '-A')

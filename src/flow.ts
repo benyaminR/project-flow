@@ -10,6 +10,20 @@ export interface GateNode { id: string, gate: string, when?: string, continue_on
 
 export type FlowNode = ShellNode | GateNode
 
+/** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
+export interface ForEachBlock {
+  id: string
+  for_each: string
+  concurrency?: number
+  item_branch?: string
+  when?: string
+  continue_on_error?: boolean
+  timeout?: string
+  nodes: FlowNode[]
+}
+
+export type TopNode = FlowNode | ForEachBlock
+
 export interface Check { id: string, run: string, cwd?: string, retry_on?: string, timeout?: string }
 
 /** A group runs its children together (`parallel`) or in order (`checks`). */
@@ -34,7 +48,7 @@ export interface Flow {
   gates: Record<string, Gate>
   inputs: Input[]
   defaults: { timeout?: string }
-  nodes: FlowNode[]
+  nodes: TopNode[]
 }
 
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
@@ -92,12 +106,12 @@ export function loadFlow(path: string): LoadResult {
   }
 
   const seen = new Set<string>()
-  const checkList = (list: unknown, where: string): void => {
+  const checkList = (list: unknown, where: string, inForEach = false): void => {
     if (list === undefined) return
     if (!Array.isArray(list)) { errors.push(`"${where}" must be a list`); return }
-    list.forEach((node, i) => checkNode(node, `${where === 'nodes' ? 'node' : where} ${i + 1}`))
+    list.forEach((node, i) => checkNode(node, `${where === 'nodes' ? 'node' : where} ${i + 1}`, inForEach))
   }
-  const checkNode = (node: unknown, position: string): void => {
+  const checkNode = (node: unknown, position: string, inForEach: boolean): void => {
     if (!isMap(node)) { errors.push(`${position}: must be a map`); return }
     let label = position
     if (node.id === undefined) errors.push(`${position}: missing id`)
@@ -110,8 +124,12 @@ export function loadFlow(path: string): LoadResult {
     }
     if ('nodes' in node) {
       for (const key of Object.keys(node)) if (!BLOCK_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
-      errors.push(`${label}: blocks (for_each, lock) are not supported yet`)
-      checkList(node.nodes, `${label} nodes`)
+      const kinds = ['for_each', 'lock'].filter((k) => k in node)
+      if (kinds.length !== 1) errors.push(`${label}: a block needs exactly one of for_each, lock${kinds.length ? ` (has ${kinds.join(', ')})` : ''}`)
+      else if (kinds[0] === 'lock') errors.push(`${label}: lock blocks are not supported yet`)
+      else if (inForEach) errors.push(`${label}: a for-each can't be nested inside another for-each`)
+      else checkForEach(node, label)
+      checkList(node.nodes, `${label} nodes`, true)
       return
     }
     const payloads = PAYLOAD_KEYS.filter((k) => k in node)
@@ -135,6 +153,23 @@ export function loadFlow(path: string): LoadResult {
     if (node.env !== undefined && (!isMap(node.env) || !Object.values(node.env).every((v) => typeof v === 'string'))) {
       errors.push(`${label}: env must be a map of strings`)
     }
+  }
+
+  const checkForEach = (block: Raw, label: string): void => {
+    if (typeof block.for_each !== 'string' || !/^\s*\{\{[^{}]*\}\}\s*$/.test(block.for_each) || references(block.for_each)[0][1] !== 'output') {
+      errors.push(`${label}: for_each must be one template naming an earlier node's output, as in "{{discover.output}}"`)
+    }
+    if (block.concurrency !== undefined && !(Number.isInteger(block.concurrency) && (block.concurrency as number) > 0)) {
+      errors.push(`${label}: concurrency must be a whole number above 0`)
+    }
+    if (block.item_branch !== undefined && typeof block.item_branch !== 'string') errors.push(`${label}: item_branch must be a string`)
+    for (const key of ['catch_up', 'catch_up_on_failure']) if (key in block) errors.push(`${label}: ${key} is not supported yet`)
+    if (!Array.isArray(block.nodes) || !block.nodes.length) errors.push(`${label}: nodes must be a non-empty list`)
+    if (block.continue_on_error !== undefined && typeof block.continue_on_error !== 'boolean') {
+      errors.push(`${label}: continue_on_error must be true or false`)
+    }
+    if (block.when !== undefined && typeof block.when !== 'string') errors.push(`${label}: when must be a string`)
+    checkDuration(block.timeout, label, errors)
   }
 
   /** The fields a gate and a check share: retry_on and timeout, as defaults or overrides. */
@@ -211,7 +246,7 @@ export function loadFlow(path: string): LoadResult {
       gates: (doc.gates ?? {}) as Record<string, Gate>,
       inputs,
       defaults: (doc.defaults ?? {}) as { timeout?: string },
-      nodes: doc.nodes as FlowNode[],
+      nodes: doc.nodes as TopNode[],
     },
   }
 }
@@ -247,7 +282,14 @@ const NODE_FIELDS = ['output', 'status']
 /** Every template must refer to something that exists by the time it renders. */
 function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: string[]): void {
   const inputNames = new Set(inputs.map((i) => i.name))
-  const check = (text: unknown, label: string, runFields: string[], earlier: Set<string>): void => {
+  /** Each for-each's id and its body's ids: nothing outside that for-each may refer to them. */
+  const forEachIds = new Map<string, string>()
+  for (const node of doc.nodes as Raw[]) {
+    if (!('nodes' in node)) continue
+    forEachIds.set(node.id as string, node.id as string)
+    for (const inner of node.nodes as Raw[]) forEachIds.set(inner.id as string, node.id as string)
+  }
+  const check = (text: unknown, label: string, runFields: string[], earlier: Set<string>, forEach?: string): void => {
     if (typeof text !== 'string') return
     for (const path of references(text)) {
       const [root, field, ...rest] = path
@@ -261,10 +303,15 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         else if (!RUN_FIELDS.includes(field)) errors.push(`${ref}: run has no "${field}"`)
         else if (!runFields.includes(field)) errors.push(`${ref}: run has no "${field}" yet`)
         else if (rest.length) errors.push(`${ref}: run.${field} has no fields`)
+      } else if (root === 'item') {
+        if (forEach === undefined) errors.push(`${ref}: item is only defined inside a for-each`)
+        else if (field === undefined) errors.push(`${ref}: name a field of the item, as in {{item.id}}`)
       } else if (earlier.has(root)) {
         if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
         // Only an output can be a JSON document to walk into.
         else if (field === 'status' && rest.length) errors.push(`${ref}: a node's status has no fields`)
+      } else if (forEachIds.has(root) && forEachIds.get(root) !== forEach) {
+        errors.push(`${ref} refers to "${root}", which is inside the for-each "${forEachIds.get(root)}"; only nodes of that for-each can refer to it`)
       } else if (ids.has(root)) {
         errors.push(`${ref} refers to "${root}", which can't have run yet`)
       } else {
@@ -272,15 +319,30 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
     }
   }
+  const checkNode = (node: Raw, earlier: Set<string>, forEach?: string): void => {
+    const label = `node "${node.id}"`
+    check(node.when, label, RUN_FIELDS, earlier, forEach)
+    check(node.shell, label, RUN_FIELDS, earlier, forEach)
+    for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach)
+  }
   check(doc.base, '"base"', ['id'], new Set())
   check(doc.run_branch, '"run_branch"', ['id', 'base'], new Set())
   const earlier = new Set<string>()
   for (const node of doc.nodes as Raw[]) {
-    const label = `node "${node.id}"`
-    check(node.when, label, RUN_FIELDS, earlier)
-    check(node.shell, label, RUN_FIELDS, earlier)
-    for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier)
-    earlier.add(node.id as string)
+    if ('nodes' in node) {
+      const label = `node "${node.id}"`
+      check(node.when, label, RUN_FIELDS, earlier)
+      check(node.for_each, label, RUN_FIELDS, earlier)
+      check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
+      const inner = new Set(earlier)
+      for (const child of node.nodes as Raw[]) {
+        checkNode(child, inner, node.id as string)
+        inner.add(child.id as string)
+      }
+    } else {
+      checkNode(node, earlier)
+      earlier.add(node.id as string)
+    }
   }
 }
 

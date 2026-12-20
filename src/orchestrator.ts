@@ -1,14 +1,15 @@
-// Orchestrator: runs a flow's top-level nodes in list order in the run worktree.
+// Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
+// for-each item's body in its own item worktree.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { parseDuration, type Flow, type InputValue } from './flow.ts'
-import { addRunWorktree, commitIfChanged, defaultBranch, git, repoName } from './git.ts'
+import { parseDuration, type Flow, type FlowNode, type ForEachBlock, type InputValue } from './flow.ts'
+import { addItemWorktree, addRunWorktree, commitIfChanged, removeItemWorktree, defaultBranch, git, repoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { runShell, tail, type ShellResult } from './shell.ts'
-import { RUN_ITEM, RunStore, type RunState } from './store.ts'
-import { render } from './template.ts'
+import { RUN_ITEM, RunStore, type ItemState, type NodeState, type RunState } from './store.ts'
+import { references, render } from './template.ts'
 import { formatDuration } from './views.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
@@ -51,106 +52,329 @@ export async function startRun(
     store.writeState(state)
     return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
   }
+  const run: RunContext = { flow, repo, runHome, state, store }
+  const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
+  /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
+  let groupFailed: string | undefined
   for (const node of flow.nodes) {
-    const nodeState = state.nodes[node.id]
-    nodeState.status = 'running'
-    nodeState.runs += 1
-    const n = nodeState.runs
-    store.writeState(state)
-    const scope = templateScope(state)
-    const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
-    if (when.ok && when.text === 'false') {
-      nodeState.status = 'skipped'
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
+    if (groupFailed !== undefined && !node.continue_on_error) {
+      state.nodes[node.id].status = 'skipped'
+      store.event({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: groupFailed })
       store.writeState(state)
       continue
     }
-    const logFolder = store.makeLogFolder(RUN_ITEM, node.id, n)
-    /** Records the node's failure; null if the run carries on past it (`continue_on_error`). */
-    const fail = (text: string, failure: string): StartResult | null => {
-      nodeState.status = 'failed'
-      nodeState.failure = failure
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'fail', text })
-      if (node.continue_on_error) {
-        store.writeState(state)
-        return null
+    if ('for_each' in node) {
+      if (!await runForEach(run, node) && !node.continue_on_error) groupFailed = `${node.id} failed`
+      continue
+    }
+    const sources = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && references(b.for_each)[0][0] === node.id)
+    const outcome = await runNode(run, node, topLevel, () => {
+      for (const block of sources) {
+        const list = itemList(block, templateScope(state))
+        if (!list.ok) return `for-each "${block.id}": ${list.error}`
       }
+      return undefined
+    })
+    if (outcome === 'failed' && !node.continue_on_error) {
       state.status = 'waiting'
       state.reason = 'needs-you'
       store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${node.id} failed` })
       return finish()
     }
-    const whenError = !when.ok ? when.error
-      : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
-      : undefined
-    if ('gate' in node) {
-      if (whenError !== undefined) {
-        store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
-        const stop = fail(`not rendered · ${whenError}`, whenError)
-        if (stop) return stop
-        continue
-      }
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
-      const result = await runGate(flow.gates[node.gate], state.worktree, logFolder)
-      if (!result.ok) {
-        const stop = fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
-        if (stop) return stop
-        continue
-      }
-      nodeState.status = 'done'
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `gate ${node.gate} passed` })
-      store.writeState(state)
-      continue
-    }
-    const env: Record<string, string> = {}
-    let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
-    for (const [name, value] of Object.entries(node.env ?? {})) {
-      const rendered = render(value, scope)
-      if (rendered.ok) env[name] = rendered.text
-      else if (command.ok) command = rendered
-    }
-    // Set last: a node's env can't pretend this is a dry run.
-    env[`${NAMES.envPrefix}DRY_RUN`] = '0'
-    let result: ShellResult
-    if (command.ok) {
-      writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
-      const timeout = node.timeout ?? flow.defaults.timeout
-      result = await runShell(command.text, state.worktree, { env, timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)! })
-      if (result.timedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
-      writeFileSync(join(logFolder, 'output.log'), result.combined)
-    } else {
-      store.event({ item: RUN_ITEM, node: node.id, n, mark: 'start', text: node.shell })
-      result = { exitCode: -1, stdout: '', combined: command.error }
-    }
-    const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
-    const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
-    // A timeout is a failure even if the command caught TERM and exited 0.
-    if (result.exitCode !== 0 || result.timedOut) {
-      const failure = tail(result.combined)
-      const how = !command.ok ? 'not rendered' : result.timedOut ? 'timed out' : `exit ${result.exitCode}`
-      const stop = fail(`${how}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
-      if (stop) return stop
-      continue
-    }
-    nodeState.status = 'done'
-    nodeState.output = result.stdout.trim()
-    store.event({ item: RUN_ITEM, node: node.id, n, mark: 'ok', text: `exit 0${committed}` })
-    store.writeState(state)
+  }
+  if (groupFailed !== undefined) {
+    state.status = 'waiting'
+    state.reason = 'needs-you'
+    store.event({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${groupFailed}, items are quarantined` })
+    return finish()
   }
   state.status = 'finished'
   store.event({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
   return finish()
 }
 
-/** What templates can see: inputs, the run, and the status and output of every node that has run. */
-function templateScope(state: RunState): Record<string, unknown> {
+interface RunContext { flow: Flow, repo: string, runHome: string, state: RunState, store: RunStore }
+
+/** Where a node runs: top-level in the run worktree, or for one item in its item worktree. */
+interface Place { item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown> }
+
+/**
+ * Runs one shell or gate node and records its execution. `validate` may still fail a node
+ * whose command passed, by returning why.
+ */
+async function runNode(
+  { flow, state, store }: RunContext, node: FlowNode, place: Place, validate?: () => string | undefined,
+): Promise<'done' | 'failed' | 'skipped'> {
+  const { item } = place
+  const nodeState = place.nodes[node.id]
+  nodeState.status = 'running'
+  nodeState.runs += 1
+  const n = nodeState.runs
+  store.writeState(state)
+  const scope = place.scope()
+  const when = node.when === undefined ? { ok: true as const, text: 'true' } : render(node.when, scope)
+  if (when.ok && when.text === 'false') {
+    nodeState.status = 'skipped'
+    store.event({ item, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
+    store.writeState(state)
+    return 'skipped'
+  }
+  const logFolder = store.makeLogFolder(item, node.id, n)
+  const fail = (text: string, failure: string): 'failed' => {
+    nodeState.status = 'failed'
+    nodeState.failure = failure
+    store.event({ item, node: node.id, n, mark: 'fail', text })
+    store.writeState(state)
+    return 'failed'
+  }
+  const pass = (text: string): 'done' | 'failed' => {
+    nodeState.status = 'done'
+    const invalid = validate?.()
+    if (invalid !== undefined) return fail(invalid, invalid)
+    store.event({ item, node: node.id, n, mark: 'ok', text })
+    store.writeState(state)
+    return 'done'
+  }
+  const whenError = !when.ok ? when.error
+    : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
+    : undefined
+  if ('gate' in node) {
+    store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
+    if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
+    const result = await runGate(flow.gates[node.gate], place.worktree, logFolder)
+    if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
+    return pass(`gate ${node.gate} passed`)
+  }
+  const env: Record<string, string> = {}
+  let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
+  for (const [name, value] of Object.entries(node.env ?? {})) {
+    const rendered = render(value, scope)
+    if (rendered.ok) env[name] = rendered.text
+    else if (command.ok) command = rendered
+  }
+  // Set last: a node's env can't pretend this is a dry run.
+  env[`${NAMES.envPrefix}DRY_RUN`] = '0'
+  let result: ShellResult
+  if (command.ok) {
+    writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
+    store.event({ item, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
+    const timeout = node.timeout ?? flow.defaults.timeout
+    result = await runShell(command.text, place.worktree, { env, timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)! })
+    if (result.timedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
+    writeFileSync(join(logFolder, 'output.log'), result.combined)
+  } else {
+    store.event({ item, node: node.id, n, mark: 'start', text: node.shell })
+    result = { exitCode: -1, stdout: '', combined: command.error }
+  }
+  const sha = commitIfChanged(place.worktree, `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`)
+  const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+  // A timeout is a failure even if the command caught TERM and exited 0.
+  if (result.exitCode !== 0 || result.timedOut) {
+    const failure = tail(result.combined)
+    const how = !command.ok ? 'not rendered' : result.timedOut ? 'timed out' : `exit ${result.exitCode}`
+    return fail(`${how}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
+  }
+  nodeState.output = result.stdout.trim()
+  return pass(`exit 0${committed}`)
+}
+
+interface Item { id: string, dependsOn: string[], fields: Record<string, unknown> }
+
+/** The for-each's list: a JSON array of maps, each with a unique `id` and an optional `depends_on` list of ids. */
+function itemList(block: ForEachBlock, scope: Record<string, unknown>): { ok: true, items: Item[] } | { ok: false, error: string } {
+  const rendered = render(block.for_each, scope)
+  if (!rendered.ok) return rendered
+  let list: unknown
+  try {
+    list = JSON.parse(rendered.text)
+  } catch (err) {
+    return { ok: false, error: `the item list is not valid JSON: ${(err as Error).message}` }
+  }
+  if (!Array.isArray(list)) return { ok: false, error: 'the item list must be a JSON array' }
+  const items: Item[] = []
+  const seen = new Set<string>()
+  for (const [i, entry] of list.entries()) {
+    const at = `item ${i + 1}`
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return { ok: false, error: `${at} must be a map` }
+    const fields = entry as Record<string, unknown>
+    if (fields.id === undefined) return { ok: false, error: `${at} has no id` }
+    if (typeof fields.id !== 'string' && typeof fields.id !== 'number') return { ok: false, error: `${at}: id must be a string or a number` }
+    const id = String(fields.id)
+    // The id names the item's worktree and log folder, so it must be one safe path segment.
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || id === '.' || id === '..' || id === RUN_ITEM) {
+      return { ok: false, error: `${at}: id "${id}" may only use letters, digits, ".", "_" and "-", and can't be "${RUN_ITEM}"` }
+    }
+    if (seen.has(id)) return { ok: false, error: `duplicate item id "${id}"` }
+    seen.add(id)
+    const deps = fields.depends_on ?? []
+    if (!Array.isArray(deps) || !deps.every((d) => typeof d === 'string' || typeof d === 'number')) {
+      return { ok: false, error: `item "${id}": depends_on must be a list of ids` }
+    }
+    items.push({ id, dependsOn: deps.map(String), fields })
+  }
+  return { ok: true, items }
+}
+
+/**
+ * Runs a for-each: each item's body in its own item worktree, at most `concurrency` at once, an
+ * item only once every item it depends on is done. Returns whether every item is done.
+ */
+async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean> {
+  const { runHome, state, store } = run
+  const blockState = state.nodes[block.id]
+  blockState.status = 'running'
+  blockState.runs += 1
+  const n = blockState.runs
+  const fail = (text: string): false => {
+    blockState.status = 'failed'
+    blockState.failure = text
+    store.event({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text })
+    store.writeState(state)
+    return false
+  }
+  const when = block.when === undefined ? { ok: true as const, text: 'true' } : render(block.when, templateScope(state))
+  if (when.ok && when.text === 'false') {
+    blockState.status = 'skipped'
+    store.event({ item: RUN_ITEM, node: block.id, n, mark: 'skip', text: `when ${block.when} is false` })
+    store.writeState(state)
+    return true
+  }
+  if (!when.ok) return fail(`not rendered · ${when.error}`)
+  if (when.text !== 'true') return fail(`when must render true or false, got "${when.text}"`)
+  const list = itemList(block, templateScope(state))
+  if (!list.ok) return fail(list.error)
+
+  const items: Record<string, ItemState> = {}
+  blockState.items = items
+  for (const { id, dependsOn, fields } of list.items) {
+    const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...templateScope(state), item: fields })
+    items[id] = {
+      status: 'pending',
+      fields,
+      dependsOn,
+      branch: branch.ok ? branch.text : '',
+      worktree: join(runHome, 'worktrees', id),
+      nodes: Object.fromEntries(block.nodes.map((node) => [node.id, { status: 'pending', runs: 0 }])),
+      ...(!branch.ok && { failure: `item_branch: ${branch.error}` }),
+    }
+  }
+  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `for-each over ${list.items.length} items` })
+
+  /** Gives an item up, and every pending item that depends on it, directly or not. */
+  const quarantine = (id: string, reason: string): void => {
+    const item = items[id]
+    item.status = 'quarantined'
+    item.reason = reason
+    const kept = item.startSha === undefined ? '' : ' · worktree kept'
+    store.event({ item: id, mark: 'fail', text: `quarantined: ${reason}${kept}` })
+    for (const [other, dependent] of Object.entries(items)) {
+      if (dependent.status === 'pending' && dependent.dependsOn.includes(id)) quarantine(other, `blocked by ${id}`)
+    }
+  }
+  for (const [id, item] of Object.entries(items)) {
+    if (item.status !== 'pending') continue
+    if (item.failure !== undefined) { quarantine(id, item.failure); continue }
+    const missing = item.dependsOn.find((d) => !(d in items))
+    if (missing !== undefined) quarantine(id, `missing blocker ${missing}`)
+  }
+  for (const cycle of dependencyCycles(items)) {
+    const path = [...cycle, cycle[0]].join(' → ')
+    store.event({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `dependency cycle ${path}` })
+    // Mark the whole cycle first, so no item in it is reported as merely blocked by another.
+    const fresh = cycle.filter((id) => items[id].status === 'pending')
+    for (const id of fresh) items[id].status = 'running'
+    for (const id of fresh) quarantine(id, `deadlock: dependency cycle ${path}`)
+  }
+  store.writeState(state)
+
+  const concurrency = block.concurrency ?? 1
+  const running = new Map<string, Promise<void>>()
+  for (;;) {
+    for (const [id, item] of Object.entries(items)) {
+      if (running.size >= concurrency) break
+      if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
+      running.set(id, runItem(run, block, id, item, quarantine).finally(() => running.delete(id)))
+    }
+    if (!running.size) break
+    await Promise.race(running.values())
+  }
+  // Nothing is running, so whatever is still pending can never start.
+  for (const [id, item] of Object.entries(items)) {
+    if (item.status === 'pending') quarantine(id, `deadlock: waiting on ${item.dependsOn.filter((d) => items[d].status !== 'done').join(', ')}`)
+  }
+
+  const quarantined = Object.keys(items).filter((id) => items[id].status === 'quarantined')
+  if (quarantined.length) return fail(`${quarantined.length} of ${list.items.length} items quarantined: ${quarantined.join(', ')}`)
+  blockState.status = 'done'
+  store.event({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: `${list.items.length} items done` })
+  store.writeState(state)
+  return true
+}
+
+/** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
+async function runItem(
+  run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
+): Promise<void> {
+  const { repo, state, store } = run
+  item.status = 'running'
+  item.startSha = state.lastGreen
+  addItemWorktree(repo, item.worktree, item.branch, item.startSha)
+  store.event({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
+  store.writeState(state)
+  const place: Place = {
+    item: id,
+    worktree: item.worktree,
+    nodes: item.nodes,
+    scope: () => ({
+      ...templateScope(state),
+      ...nodeScope(item.nodes),
+      item: { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha },
+    }),
+  }
+  for (const node of block.nodes) {
+    const outcome = await runNode(run, node, place)
+    if (outcome === 'failed' && !node.continue_on_error) {
+      item.failure = item.nodes[node.id].failure
+      quarantine(id, `${node.id} failed`)
+      store.writeState(state)
+      return
+    }
+  }
+  item.status = 'done'
+  removeItemWorktree(repo, item.worktree, item.branch)
+  store.event({ item: id, mark: 'ok', text: 'item done · worktree and branch removed' })
+  store.writeState(state)
+}
+
+/** Each cycle in the pending items' dependencies, as the ids around it. */
+function dependencyCycles(items: Record<string, ItemState>): string[][] {
+  const cycles: string[][] = []
+  const done = new Set<string>()
+  const visit = (id: string, path: string[]): void => {
+    const at = path.indexOf(id)
+    if (at !== -1) { cycles.push(path.slice(at)); return }
+    if (done.has(id) || items[id]?.status !== 'pending') return
+    for (const dep of items[id].dependsOn) visit(dep, [...path, id])
+    done.add(id)
+  }
+  for (const id of Object.keys(items)) visit(id, [])
+  return cycles
+}
+
+/** The status and output of every node that has run. */
+function nodeScope(nodes: Record<string, NodeState>): Record<string, unknown> {
   const scope: Record<string, unknown> = {}
-  for (const [id, node] of Object.entries(state.nodes)) {
+  for (const [id, node] of Object.entries(nodes)) {
     if (node.status === 'pending' || node.status === 'running') continue
     scope[id] = { status: node.status, output: node.status === 'done' ? node.output ?? '' : '' }
   }
+  return scope
+}
+
+/** What templates can see: inputs, the run, and the status and output of every node that has run. */
+function templateScope(state: RunState): Record<string, unknown> {
+  const scope = nodeScope(state.nodes)
   scope.inputs = state.inputs
   scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree }
   return scope

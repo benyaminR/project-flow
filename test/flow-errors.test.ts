@@ -397,3 +397,51 @@ nodes:
   - { id: check, gate: quick }
 `, /gate "quick": changed_only is not supported yet[\s\S]*check "a": paths is not supported yet/)
 })
+
+test('referring to a node inside a for-each from outside it is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true" }
+  - { id: after, shell: "echo {{work.output}} {{units.status}}" }
+`, /node "after": \{\{work\.output\}\} refers to "work", which is inside the for-each "units"[\s\S]*\{\{units\.status\}\} refers to "units", which is inside the for-each "units"/)
+})
+
+test('item is only defined inside a for-each', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "echo {{item.id}}" }
+`, /node "a": \{\{item\.id\}\}: item is only defined inside a for-each/)
+})
+
+test('a nested for-each is refused', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: inner
+        for_each: "{{discover.output}}"
+        nodes:
+          - { id: work, shell: "true" }
+`, /node "inner": a for-each can't be nested inside another for-each/)
+})
+
+test("a for-each must name an earlier node's output, and concurrency must be a whole number", () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - id: units
+    for_each: "[1, 2]"
+    concurrency: 0
+    nodes:
+      - { id: work, shell: "true" }
+`, /node "units": for_each must be one template naming an earlier node's output[\s\S]*node "units": concurrency must be a whole number above 0/)
+})
