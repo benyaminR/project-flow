@@ -15,6 +15,9 @@ export interface NodeState {
   runs: number
   /** Runs that don't count against the budget: interrupted ones, and all of a quarantined item's before a resume. */
   uncharged?: number
+  /** When the node's latest run started and ended, as ISO times. */
+  startedAt?: string
+  endedAt?: string
   output?: string
   /** A dry run stubbed it: templates see its output as a stub. */
   stubbed?: boolean
@@ -41,11 +44,16 @@ export interface ItemState {
   branch: string
   worktree: string
   startSha?: string
+  /** When the item started in its worktree, and when it ended done or quarantined, as ISO times. */
+  startedAt?: string
+  endedAt?: string
   failure?: string
   /** The lock this item holds while inside a locked section. */
   holds?: string
   /** The retry target this item is catching up for, while the catch-up runs: a stopped catch-up is done again on resume. */
   catchingUpFor?: string
+  /** The lock the item is waiting for, until another item lets go of it. */
+  waitingFor?: string
   nodes: Record<string, NodeState>
 }
 
@@ -63,6 +71,8 @@ export interface RunState {
   branch: string
   worktree: string
   lastGreen: string
+  /** Each held lock, by name: the item holding it. */
+  locks?: Record<string, string>
   nodes: Record<string, NodeState>
   startedAt: string
   /** When the orchestrator last let go of the run. */

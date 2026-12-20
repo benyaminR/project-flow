@@ -1,6 +1,7 @@
-// Terminal views: the plain exit summary printed when `start` ends, the `runs` table and `logs` lines on a TTY.
+// Terminal views: the item × node grid of `status` and the live `start`, the plain exit summary printed when `start` ends, the `runs` table and `logs` lines on a TTY.
+import { parse as parseYaml } from 'yaml'
 import { NAMES } from './names.ts'
-import { logFolder, RUN_ITEM, type LoggedEvent, type Mark, type RunState } from './store.ts'
+import { logFolder, RUN_ITEM, type ItemState, type LoggedEvent, type Mark, type NodeState, type RunState } from './store.ts'
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
@@ -135,4 +136,308 @@ export function dryRunSummary(state: RunState): string[] {
     : state.status === 'stopped' ? `■ dry run stopped · ${state.reason}`
     : '✗ dry run failed · flow logic does not complete'
   return ['━'.repeat(72), `${how}   exit ${code}`]
+}
+
+/** What the grid needs to know of a flow, read back from the run's flow-file snapshot. */
+interface GridNode {
+  id: string
+  shell?: string, agent?: string, gate?: string, merge?: unknown, when?: string
+  for_each?: string, concurrency?: number, lock?: string, nodes?: GridNode[]
+  max_runs?: number, on_failure?: string[], continue_on_error?: boolean
+}
+
+const SGR = { bold: 1, red: 31, green: 32, yellow: 33, magenta: 35, cyan: 36, gray: 90 } as const
+type Style = keyof typeof SGR
+
+/** Styles a piece of the grid: in colour on a terminal, as plain text otherwise. */
+interface Paint { (style: Style, text: string): string }
+
+/** What every part of the grid draws from. */
+interface GridContext {
+  state: RunState
+  events: LoggedEvent[]
+  /** The flow's handlers, by id. */
+  handlers: Map<string, GridNode>
+  paint: Paint
+  now: number
+}
+
+/** Every mark a grid cell or line can show. */
+type GridMark = NodeState['status'] | 'waiting' | 'stopped' | 'stale' | 'onfail' | 'lock'
+
+/** Each mark's glyph, its style and its legend text. The legend lists them in this order. */
+const GRID_MARKS: Record<GridMark, { glyph: string, style: Style, legend: string }> = {
+  done: { glyph: '✓', style: 'green', legend: '✓ done' },
+  running: { glyph: '●', style: 'cyan', legend: '● running' },
+  failed: { glyph: '✗', style: 'red', legend: '✗ failed' },
+  stale: { glyph: '↻', style: 'yellow', legend: '↻ will run again' },
+  waiting: { glyph: '⏸', style: 'magenta', legend: '⏸ needs you' },
+  skipped: { glyph: '–', style: 'gray', legend: '– skipped (when)' },
+  interrupted: { glyph: '◌', style: 'yellow', legend: '◌ interrupted' },
+  stopped: { glyph: '◼', style: 'yellow', legend: '◼ stopped' },
+  onfail: { glyph: '⚑', style: 'red', legend: '⚑ on_failure running' },
+  lock: { glyph: '⧗', style: 'yellow', legend: '⧗ waiting for lock' },
+  pending: { glyph: '·', style: 'gray', legend: '· not yet' },
+}
+
+const ESC = String.fromCharCode(27)
+/** A colour code; built from a string, as a regex literal may not hold the escape character. */
+const COLOR_CODE = `${ESC}\\[[0-9;]*m`
+const uncolored = (text: string): string => text.replace(new RegExp(COLOR_CODE, 'g'), '')
+
+/** The visible length of a line, without colour codes. */
+const visible = (text: string): number => [...uncolored(text)].length
+/** A line cut to `width` visible characters, keeping its colour codes and ending with a reset. */
+export function fitLine(line: string, width: number): string {
+  if (visible(line) <= width) return line
+  let out = ''
+  let n = 0
+  for (const part of line.split(new RegExp(`(${COLOR_CODE})`))) {
+    if (part.startsWith(`${ESC}[`)) { out += part; continue }
+    for (const ch of part) {
+      if (n >= width - 1) return `${out}…${ESC}[0m`
+      out += ch
+      n++
+    }
+  }
+  return out
+}
+
+const pad = (text: string, width: number): string => text + ' '.repeat(Math.max(0, width - visible(text)))
+
+/** How long a node's latest run took, or has been going. */
+function nodeElapsed(node: NodeState, now: number): string {
+  const started = node.startedAt === undefined ? now : Date.parse(node.startedAt)
+  return formatDuration((node.endedAt === undefined ? now : Date.parse(node.endedAt)) - started)
+}
+
+/**
+ * `status` and the live `start` view: the run as an item × node grid. Two lines on the run, one
+ * line per top-level node with one row per item under a for-each, a legend of the marks in the
+ * rows and the last events.
+ */
+export function runGrid(state: RunState, flowSource: string, events: LoggedEvent[], color: boolean, now = Date.now()): string[] {
+  const paint: Paint = (style, text) => color ? `${ESC}[${SGR[style]}m${text}${ESC}[0m` : text
+  const flow = parseYaml(flowSource) as { nodes: GridNode[], handlers?: GridNode[] }
+  const ctx: GridContext = { state, events, handlers: new Map((flow.handlers ?? []).map((h) => [h.id, h])), paint, now }
+  const ended = state.endedAt === undefined || state.status === 'running' ? now : Date.parse(state.endedAt)
+  const items = Object.values(state.nodes).flatMap((node) => Object.values(node.items ?? {}))
+  const quarantined = items.filter((i) => i.status === 'quarantined').length
+  const turns = Object.values(state.nodes).flatMap((node) => [node, ...Object.values(node.items ?? {}).flatMap((i) => Object.values(i.nodes))])
+    .flatMap((node) => node.sessions ?? []).reduce((sum, s) => sum + (s.turns ?? 0), 0)
+  const inputs = Object.entries(state.inputs).map(([name, value]) => `${name}=${value}`).join(' ')
+  const lines = [
+    `${paint('bold', state.id)}  ${runBadge(state, paint)}${state.reason ? ` · ${state.reason}` : ''}  ${paint('gray', `${formatDuration(ended - Date.parse(state.startedAt))} elapsed · started ${localTime(new Date(state.startedAt))}`)}`,
+    paint('gray', [
+      `flow ${state.flow}.yaml`, ...inputs ? [inputs] : [], `run branch ${state.branch}`, `last green ${state.lastGreen.slice(0, 7)}`,
+      `items ${items.filter((i) => i.status === 'done').length}/${items.length} done`, ...quarantined ? [`${quarantined} quarantined`] : [], `${turns} turns`,
+    ].join(' · ')),
+    '',
+  ]
+  const idWidth = Math.max(10, ...flow.nodes.map((node) => node.id.length + 2))
+  for (const node of flow.nodes) {
+    const nodeState = state.nodes[node.id] ?? { status: 'pending', runs: 0 }
+    const { glyph, style } = GRID_MARKS[topMark(node, nodeState, state)]
+    lines.push(`${paint(style, glyph)} ${pad(paint('bold', node.id), idWidth)}${paint('gray', topDetail(node, nodeState, now))}`)
+    if (node.for_each === undefined || !nodeState.items) continue
+    // The legend under the rows explains the marks in them.
+    const used = new Set<GridMark>()
+    lines.push(...itemGrid(node, nodeState.items, ctx, used))
+    const legend = (Object.keys(GRID_MARKS) as GridMark[]).filter((mark) => mark === 'done' || (mark !== 'pending' && used.has(mark)))
+    lines.push(paint('gray', `  ${legend.map((mark) => GRID_MARKS[mark].legend).join('  ')}  ·  ² = 2nd run`))
+  }
+  lines.push('', paint('gray', `── recent ${'─'.repeat(40)}`))
+  for (const e of events.filter((e) => e.mark !== 'tool').slice(-6)) lines.push(recentLine(e, color))
+  return lines
+}
+
+/** An event under the grid: local time, the item, `node#n` (blank for the run's own events), its glyph and text. */
+function recentLine(e: LoggedEvent, color: boolean): string {
+  const glyph = color ? MARK_GLYPHS[e.mark] : uncolored(MARK_GLYPHS[e.mark])
+  return `${localTime(e.at)}  ${e.item.padEnd(4)} ${(e.node === '-' ? '' : e.node).padEnd(14)} ${glyph} ${e.text}`
+}
+
+/**
+ * A top-level node's mark follows the run: a node still in flight, or the failure the run waits
+ * on, shows ⏸ while the run is waiting and ◼ while it is stopped.
+ */
+function topMark(node: GridNode, nodeState: NodeState, state: RunState): GridMark {
+  const inFlight = nodeState.status === 'running' || nodeState.status === 'interrupted'
+  if (state.status === 'waiting' && (inFlight || (nodeState.status === 'failed' && !node.continue_on_error))) return 'waiting'
+  if (state.status === 'stopped' && inFlight) return 'stopped'
+  return nodeState.status
+}
+
+const COLUMN_WIDTH = 6
+const SUPERSCRIPTS = '⁰¹²³⁴⁵⁶⁷⁸⁹'
+
+/** A node id short enough for its column: `implement` → `impl`, `unit_gate` → `ugate`, `close_issue` → `close`. */
+function columnLabel(id: string): string {
+  if (id.length <= 5) return id
+  const parts = id.split(/[_-]/).filter(Boolean)
+  const last = parts.at(-1) ?? id
+  if (parts.length > 1 && last.length <= 4) return (parts.slice(0, -1).map((p) => p[0]).join('') + last).slice(0, 5)
+  return parts.length > 1 ? parts[0].slice(0, 5) : id.slice(0, 4)
+}
+
+/** The column labels of a for-each's body; two ids that would share a label get numbered ones instead. */
+function columnLabels(ids: string[]): string[] {
+  const labels = ids.map(columnLabel)
+  return labels.map((label, i) => labels.indexOf(label) === labels.lastIndexOf(label) ? label
+    : `${label.slice(0, 4)}${labels.slice(0, i).filter((l) => l === label).length + 1}`)
+}
+
+const center = (text: string, width = COLUMN_WIDTH): string => {
+  const left = Math.max(0, Math.floor((width - visible(text)) / 2))
+  return ' '.repeat(left) + pad(text, width - left)
+}
+
+/** A for-each's items as rows under its line, one column per body node, a bracket over each locked section. */
+function itemGrid(
+  block: GridNode, items: Record<string, ItemState>, ctx: GridContext, used: Set<GridMark>,
+): string[] {
+  const { state, paint } = ctx
+  const columns = (block.nodes ?? []).flatMap((node) => node.nodes && node.lock !== undefined
+    ? node.nodes.map((inner) => ({ node: inner, section: node.id, lock: node.lock }))
+    : [{ node, section: node.lock === undefined ? undefined : node.id, lock: node.lock }])
+  const labels = columnLabels(columns.map((c) => c.node.id))
+  // A stop puts an item it caught midway back to pending, for resume; it is drawn as the in-flight item it was.
+  const titled = Object.entries(items).map(([id, stored]) => {
+    const item = stored.status === 'pending' && stored.startSha !== undefined ? { ...stored, status: 'running' as const } : stored
+    const title = typeof item.fields.title === 'string' ? item.fields.title.slice(0, 30) : ''
+    return { id, item, title }
+  })
+  const nameWidth = Math.max(0, ...titled.map(({ id, title }) => 4 + id.length + (title ? 1 + title.length : 0)))
+  // A locked section is drawn between a bar left of its first column and right of its last.
+  const opens = (i: number): boolean => columns[i].section !== undefined && columns[i - 1]?.section !== columns[i].section
+  const closes = (i: number): boolean => columns[i].section !== undefined && columns[i + 1]?.section !== columns[i].section
+  const cells = (cell: (i: number) => string): string =>
+    columns.map((_, i) => `${opens(i) ? paint('yellow', '│') : ''}${cell(i)}${closes(i) ? paint('yellow', '│') : ''}`).join('')
+
+  let bracket = ' '.repeat(nameWidth)
+  for (let i = 0; i < columns.length; i++) {
+    if (!opens(i)) {
+      if (columns[i].section === undefined) bracket += ' '.repeat(COLUMN_WIDTH)
+      continue
+    }
+    const span = columns.filter((c) => c.section === columns[i].section).length * COLUMN_WIDTH
+    const lock = columns[i].lock!
+    const holder = state.locks?.[lock]
+    // The widest label that fits over the section: a narrow one names only the holder, or only the lock.
+    const label = [
+      ...holder === undefined ? [] : [` lock ${lock} ▸${holder} `, ` ▸${holder} `], ` lock ${lock} `, ` ${lock} `,
+    ].find((l) => visible(l) <= span) ?? ''
+    const dash = span - visible(label)
+    bracket += paint('yellow', `┌${'─'.repeat(Math.floor(dash / 2))}${label}${'─'.repeat(Math.ceil(dash / 2))}┐`)
+  }
+  const lines = [
+    ...columns.some((c) => c.section !== undefined) ? [bracket] : [],
+    ' '.repeat(nameWidth) + cells((i) => paint('gray', center(labels[i]))) + `  ${paint('gray', 'now')}`,
+  ]
+
+  for (const { id, item, title } of titled) {
+    const [glyph, style] = item.waitingFor !== undefined ? ['⧗', 'yellow'] as const : ITEM_MARKS[item.status]
+    const name = pad(`  ${paint(style, glyph)} ${paint('bold', id)}${title ? ` ${title}` : ''}`, nameWidth)
+    const handler = Object.keys(item.nodes).find((n) => !columns.some((c) => c.node.id === n) && item.nodes[n].status === 'running'
+      && !(block.nodes ?? []).some((b) => b.id === n))
+    const current = columns.findIndex((c) => item.nodes[c.node.id]?.status === 'running' || item.nodes[c.node.id]?.status === 'interrupted')
+    // The failed node whose on_failure handler is running.
+    const caller = handler === undefined ? -1
+      : columns.findIndex((c) => c.node.on_failure?.includes(handler) && ['failed', 'running'].includes(item.nodes[c.node.id]?.status))
+    const at = caller !== -1 ? caller : current
+    const row = cells((i) => {
+      const node = item.nodes[columns[i].node.id] ?? { status: 'pending', runs: 0 }
+      let mark: GridMark = node.status
+      if (i === caller) mark = 'onfail'
+      else if (item.waitingFor !== undefined && columns[i].lock === item.waitingFor && opens(i)) mark = 'lock'
+      // A node past the one running passed before; the retry runs it again. A failed one keeps its ✗ until then.
+      else if (item.status === 'running' && at !== -1 && i > at && node.status === 'done') mark = 'stale'
+      used.add(mark)
+      const { glyph, style } = GRID_MARKS[mark]
+      const count = node.runs > 1 ? [...String(node.runs)].map((d) => SUPERSCRIPTS[Number(d)]).join('') : ''
+      return center(paint(style, glyph) + (count ? paint('yellow', count) : ' '))
+    })
+    lines.push(`${name}${row}  ${itemNow(id, item, block, columns.map((c) => c.node), handler, caller, ctx)}`)
+  }
+  return lines
+}
+
+const ITEM_MARKS: Record<ItemState['status'], [string, Style]> = {
+  done: ['✓', 'green'], running: ['●', 'cyan'], quarantined: ['✗', 'red'], pending: ['·', 'gray'],
+}
+
+/** What an item is doing, or why it isn't moving. */
+function itemNow(
+  id: string, item: ItemState, block: GridNode, body: GridNode[], handler: string | undefined, caller: number, ctx: GridContext,
+): string {
+  const { state, events, paint, now } = ctx
+  /** An agent's last tool call in its current session, or that it is still thinking before the first. */
+  const lastTool = (node: GridNode, n: number): string => {
+    if (node.agent === undefined) return ''
+    const tool = events.findLast((e) => e.item === id && e.node === `${node.id}#${n}` && e.mark === 'tool')
+    return paint('gray', `  ▸ ${tool?.text ?? 'thinking…'}`)
+  }
+  if (item.status === 'done') return paint('gray', `done in ${formatDuration(Date.parse(item.endedAt!) - Date.parse(item.startedAt!))}`)
+  if (item.status === 'quarantined') return paint('red', `quarantined: ${item.reason}`)
+  if (item.status === 'pending') {
+    const after = item.dependsOn.filter((d) => state.nodes[block.id].items?.[d]?.status !== 'done')
+    return paint('gray', after.length ? `queued · after ${after.join(', ')}` : 'queued')
+  }
+  if (item.waitingFor !== undefined) {
+    return paint('yellow', `waiting for lock ${item.waitingFor} (held by ${state.locks?.[item.waitingFor] ?? 'nobody'})`)
+  }
+  if (handler !== undefined) {
+    const node = item.nodes[handler]
+    const of = caller === -1 ? '' : paint('red', ` ← on_failure of ${body[caller].id}`)
+    return `${handler}${of} ${paint('gray', nodeElapsed(node, now))}${lastTool(ctx.handlers.get(handler) ?? { id: handler }, node.runs)}`
+  }
+  const at = body.find((n) => ['running', 'interrupted'].includes(item.nodes[n.id]?.status))
+  if (at === undefined) return ''
+  const node = item.nodes[at.id]
+  if (node.status === 'interrupted') return `${at.id} ${paint('gray', nodeElapsed(node, now))}`
+  const repeat = node.runs > 1 ? paint('yellow', ` #${node.runs}`) : ''
+  const budget = at.max_runs !== undefined && node.runs > 1 ? paint('yellow', ` run ${node.runs}/${at.max_runs}`) : ''
+  return `${at.id}${repeat}${budget} ${paint('gray', nodeElapsed(node, now))}${lastTool(at, node.runs)}`
+}
+
+const RUN_BADGES: Record<RunState['status'], [string, Style]> = {
+  running: ['● running', 'cyan'], waiting: ['⏸ waiting', 'magenta'], stopped: ['◼ stopped', 'yellow'], finished: ['✓ finished', 'green'],
+}
+
+function runBadge(state: RunState, paint: Paint): string {
+  const [text, style] = RUN_BADGES[state.status]
+  return paint(style, text)
+}
+
+/** What a top-level line says beside its node's id: what it will do, how long it took, or how far its items are. */
+function topDetail(node: GridNode, nodeState: NodeState, now: number): string {
+  if (node.for_each !== undefined && nodeState.items) {
+    const items = Object.values(nodeState.items)
+    return `for_each · concurrency ${node.concurrency ?? 1} · ${items.filter((i) => i.status === 'done').length}/${items.length} done`
+  }
+  if (nodeState.status === 'skipped') return 'skipped'
+  if (nodeState.status === 'pending') return [what(node), ...node.when === undefined ? [] : [`when ${node.when.replace(/^\{\{\s*|\s*\}\}$/g, '')}`]].join(' · ')
+  const took = nodeElapsed(nodeState, now)
+  if (nodeState.status === 'failed') return `failed · ${took}`
+  const list = listLength(nodeState.output)
+  return list === undefined ? took : `${list} items · ${took}`
+}
+
+/** What a node does, in a few words: its command's first line, its prompt, its gate or its merge. */
+function what(node: GridNode): string {
+  if (node.shell !== undefined) return node.shell.trim().split('\n')[0]
+  if (node.agent !== undefined) return node.agent.endsWith('.md') ? `agent ${node.agent}` : 'agent'
+  if (node.gate !== undefined) return `gate ${node.gate}`
+  if (node.merge !== undefined) return 'merge'
+  return node.for_each !== undefined ? 'for_each' : ''
+}
+
+/** The length of an output that is a JSON list, such as the items a discovery node found. */
+function listLength(output: string | undefined): number | undefined {
+  try {
+    const value: unknown = JSON.parse(output ?? '')
+    return Array.isArray(value) ? value.length : undefined
+  } catch {
+    return undefined
+  }
 }

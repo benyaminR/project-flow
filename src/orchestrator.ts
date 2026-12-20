@@ -25,7 +25,7 @@ export function runsRoot(repo: string): string {
 
 export async function startRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, agents: AgentRunner, onEvent: (line: string) => void = () => {},
-  { dryRun = false }: { dryRun?: boolean } = {},
+  { dryRun = false, onStarted }: { dryRun?: boolean, onStarted?: (runHome: string) => void } = {},
 ): Promise<StartResult> {
   const started = Date.now()
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
@@ -64,6 +64,8 @@ export async function startRun(
     store.snapshotFlow(flow.source)
     store.writeState(state)
     store.event({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
+    // A dry run writes no run home to watch.
+    if (!dryRun) onStarted?.(runHome)
   })
 }
 
@@ -293,7 +295,11 @@ async function acquireLock(run: RunContext, name: string, item: string, node: st
   run.locks.set(name, lock)
   // An item resumed inside a locked section was given the lock before anything else ran.
   if (lock.holder === item) return
-  if (lock.holder === undefined) { lock.holder = item; return }
+  if (lock.holder === undefined) {
+    lock.holder = item
+    run.state.locks = { ...run.state.locks, [name]: item }
+    return
+  }
   run.store.event({ item, node, n, mark: 'wait', text: `waiting for lock ${name} · held by ${lock.holder}` })
   await new Promise<void>((admit) => lock.behind.push({ item, admit }))
 }
@@ -303,6 +309,13 @@ function releaseLock(run: RunContext, name: string): void {
   const lock = run.locks.get(name)!
   const next = lock.behind.shift()
   lock.holder = next?.item
+  // A stopping run keeps who held each lock on record: the grid of the stopped run still shows it.
+  if (!stopping(run)) {
+    const locks = { ...run.state.locks }
+    if (next === undefined) delete locks[name]
+    else locks[name] = next.item
+    run.state.locks = locks
+  }
   next?.admit()
 }
 
@@ -336,6 +349,8 @@ async function runNode(
   if (continuing) nodeState.uncharged = (nodeState.uncharged ?? 0) + 1
   nodeState.status = 'running'
   nodeState.runs += 1
+  nodeState.startedAt = new Date().toISOString()
+  delete nodeState.endedAt
   const n = nodeState.runs
   store.writeState(state)
   // A handler's place already carries its caller's failure as last_failure.
@@ -343,6 +358,7 @@ async function runNode(
   const when: RenderResult = node.when === undefined ? { ok: true, text: 'true' } : render(node.when, scope)
   if (when.ok && when.text === 'false') {
     nodeState.status = 'skipped'
+    nodeState.endedAt = new Date().toISOString()
     store.event({ item, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
     store.writeState(state)
     return 'skipped'
@@ -350,6 +366,7 @@ async function runNode(
   const fail = (text: string, failure: string): 'failed' => {
     nodeState.status = 'failed'
     nodeState.failure = failure
+    nodeState.endedAt = new Date().toISOString()
     store.event({ item, node: node.id, n, mark: 'fail', text })
     store.writeState(state)
     return 'failed'
@@ -358,6 +375,7 @@ async function runNode(
     nodeState.status = 'done'
     const invalid = validate?.()
     if (invalid !== undefined) return fail(invalid, invalid)
+    nodeState.endedAt = new Date().toISOString()
     store.event({ item, node: node.id, n, mark: 'ok', text })
     store.writeState(state)
     return 'done'
@@ -365,6 +383,7 @@ async function runNode(
   /** Records the node as interrupted: it runs again on resume, without charging its budget. */
   const interrupt = (text = 'interrupted'): 'stopped' => {
     nodeState.status = 'interrupted'
+    nodeState.endedAt = new Date().toISOString()
     store.event({ item, node: node.id, n, mark: 'stop', text })
     store.writeState(state)
     return 'stopped'
@@ -701,6 +720,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const item = items[id]
     item.status = 'quarantined'
     item.reason = reason
+    if (item.startedAt !== undefined) item.endedAt = new Date().toISOString()
     const kept = item.startSha === undefined || run.dryRun ? '' : ' · worktree kept'
     store.event({ item: id, mark: 'fail', text: `quarantined: ${reason}${kept}` })
     for (const [other, dependent] of Object.entries(items)) {
@@ -784,6 +804,7 @@ async function runItem(
     }
     // Set only once the item worktree exists: it marks an item whose work is kept.
     item.startSha = state.lastGreen
+    item.startedAt = new Date().toISOString()
     store.event({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
   } else {
     store.event({ item: id, mark: 'start', text: `item resumed on ${item.branch}` })
@@ -883,9 +904,15 @@ async function runItem(
           sectionState.runs += 1
         }
         const n = section.block ? sectionState.runs : sectionState.runs + 1
+        if (run.locks.get(section.lock)?.holder !== undefined) {
+          item.waitingFor = section.lock
+          store.writeState(state)
+        }
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, red: new Set() }
+        // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
         if (stopping(run)) return
+        delete item.waitingFor
         // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
         item.holds = section.lock
         if (section.block) store.event({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
@@ -921,6 +948,7 @@ async function runItem(
     if (item.status === 'running' && stopping(run)) item.status = 'pending'
   }
   item.status = 'done'
+  item.endedAt = new Date().toISOString()
   let removed = 'worktree and branch removed'
   try {
     if (!run.dryRun) removeItemWorktree(repo, item.worktree, item.branch)
