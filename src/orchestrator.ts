@@ -79,9 +79,11 @@ async function drive(
   // Listening before the worktree exists means an early stop is still a stop, not a crash.
   // Gate checks run outside the supervisor; aborting `halt` kills them the same way.
   const halt = new AbortController()
+  const sessions = new AbortController()
   const onSignal = (): void => {
     supervisor.stopAll(supervisor.stopping)
     halt.abort()
+    sessions.abort()
   }
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
@@ -114,7 +116,7 @@ async function drive(
     }
     return supervisor.stopping || halt.signal.aborted ? stop() : null
   }
-  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(),
+  const run: RunContext = { flow, repo, runHome, state, store, agents, supervisor, halt: halt.signal, locks: new Map(), sessions,
     resuming: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
   const topLevel: Place = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => templateScope(state) }
 
@@ -267,6 +269,8 @@ interface RunContext {
   agents: AgentRunner, supervisor: Supervisor, halt: AbortSignal
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
+  /** Aborted when the run stops, by the user or on a usage limit: every running session is stopped. */
+  sessions: AbortController
   /** The for-eaches that already had items when the run resumed: they pick their items up again, once. */
   resuming: Set<string>
   /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
@@ -411,16 +415,22 @@ async function runNode(
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
     const session = await agents.run({ prompt: prompt.text, cwd: place.worktree, env, logFolder, timeoutMs,
       onTool: (summary) => store.event({ item, node: node.id, n, mark: 'tool', text: summary }),
+      signal: run.sessions.signal,
     })
     nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
+    // A user stop leaves the session's changes uncommitted for resume.
+    if (session.result !== 'success' && (supervisor.stopping || halt.aborted)) return interrupt()
     const sha = commitIfChanged(place.worktree, commitMessage)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
     if (session.result === 'usage-limit') {
       run.usageLimit ??= { resetsAt: session.resetsAt }
+      run.sessions.abort()
       const resets = session.resetsAt ? `resets ${session.resetsAt.toISOString()}` : 'reset time unknown'
       return interrupt(`usage limit · ${resets}${committed}`)
     }
+    // A session stopped because another one hit the usage limit: its work is committed, its run not charged.
+    if (session.result !== 'success' && run.usageLimit !== undefined) return interrupt(`stopped · usage limit${committed}`)
     if (session.result !== 'success') {
       const failure = session.result === 'timeout' ? `timed out after ${timeout}`
         : `session ${session.result}${session.output ? `: ${session.output}` : ''}`
@@ -748,6 +758,8 @@ async function runItem(
   } finally {
     // A stopping item lets go of its lock, so no item waits behind it forever.
     if (held !== undefined) releaseLock(run, held.lock)
+    // An item the run stopped in the middle of is still to do.
+    if (item.status === 'running' && stopping(run)) item.status = 'pending'
   }
   item.status = 'done'
   let removed = 'worktree and branch removed'

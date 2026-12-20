@@ -224,3 +224,29 @@ test('stop on a run whose orchestrator died reports it as stopped / crashed and 
   assert.match(r.stderr, /run "hello" is not running \(stopped · crashed\)/)
   await waitFor('the stray grandchild to die', () => !alive(sleeper), 5_000)
 })
+
+test('Ctrl-C during an agent session kills the session\'s process group and leaves its changes uncommitted', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ hang: true, writes: { 'wip.txt': 'wip\n' } }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    agent: Do the thing.
+`)
+  const live = repo.spawnCli('start', 'hello')
+  const pidFile = join(repo.claudeDir, 'hang-0.pid')
+  await waitFor('the session to be running', () => existsSync(pidFile))
+
+  live.child.kill('SIGINT')
+  const r = await live.done
+
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+  const pid = Number(readFileSync(pidFile, 'utf8'))
+  await waitFor('the session\'s group to die', () => !alive(pid), 10_000)
+  const state = JSON.parse(repo.runFile('hello', 'state.json'))
+  assert.equal(state.reason, 'user')
+  assert.equal(state.nodes.implement.status, 'interrupted')
+  assert.equal(repo.git('rev-parse', 'pf/hello'), repo.git('rev-parse', 'main'))
+  assert.match(repo.git('-C', state.worktree, 'status', '--porcelain'), /wip\.txt/)
+})

@@ -23,7 +23,7 @@ export function exitSummary(state: RunState, runHome: string, elapsedMs: number)
   if (state.status === 'finished') {
     lines.push(`finished  ${state.id} in ${formatDuration(elapsedMs)}   exit ${code}`)
   } else if (state.status === 'stopped' && state.reason === 'usage-limit') {
-    const resets = state.resetsAt ? `resets ${new Date(state.resetsAt).toLocaleString()}` : 'reset time unknown'
+    const resets = state.resetsAt ? `resets ${localDateTime(new Date(state.resetsAt))}` : 'reset time unknown'
     lines.push(`stopped · ${state.reason}  ${state.id} · ${resets}   exit ${code}`)
     lines.push(`  next     after the reset, ${NAMES.cli} resume ${state.id}`)
   } else if (state.status === 'stopped') {
