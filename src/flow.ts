@@ -8,7 +8,7 @@ export interface ShellNode { id: string, shell: string, env?: Record<string, str
 
 export interface GateNode { id: string, gate: string, when?: string, continue_on_error?: boolean, timeout?: string }
 
-/** `agent` is the prompt as written: inline, or a `.md` path relative to the flow file. `prompt` is the template to render. */
+/** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
 export interface AgentNode { id: string, agent: string, prompt: string, env?: Record<string, string>, when?: string, continue_on_error?: boolean, timeout?: string }
 
 export type FlowNode = ShellNode | GateNode | AgentNode
@@ -128,7 +128,7 @@ export function loadFlow(path: string): LoadResult {
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'agent') {
       if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
-      else if (/^[^\n]*\.md$/.test(node.agent.trim())) {
+      else if (/^\S+\.md$/.test(node.agent.trim())) {
         const file = resolve(dirname(path), node.agent.trim())
         if (existsSync(file)) node.prompt = readFileSync(file, 'utf8')
         else errors.push(`${label}: no prompt file ${file}`)

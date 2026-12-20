@@ -127,7 +127,7 @@ export async function startRun(
       nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
       const sha = commitIfChanged(state.worktree, `${node.id}: ${runId}`)
       const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
-      // A usage limit is never an attempt: the node is interrupted, not failed, and the run stops.
+      // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
       if (session.result === 'usage-limit') {
         nodeState.status = 'interrupted'
         state.status = 'stopped'

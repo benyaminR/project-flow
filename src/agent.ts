@@ -1,4 +1,4 @@
-// Agent runner: one session of the user's own `claude` CLI per agent node.
+// Agent sessions: one session of the user's own `claude` CLI each time an agent node runs.
 import { spawn, spawnSync } from 'node:child_process'
 import { createWriteStream, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ export interface AgentRequest {
   cwd: string
   /** Extra environment for the session, on top of this process's. */
   env?: Record<string, string>
-  /** The node execution's log folder: `prompt.md`, `transcript.jsonl` and `output.txt` go here. */
+  /** The log folder of this run of the node: `prompt.md`, `transcript.jsonl`, `stderr.txt` and `output.txt` go here. */
   logFolder: string
   timeoutMs?: number
   /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
@@ -34,7 +34,7 @@ export interface AgentRunner {
 /** Appended to every session's system prompt, so no flow can forget or remove it. */
 export function preamble(worktree: string): string {
   return [
-    'You are running non-interactively inside an automated harness: nobody will answer a question, so never ask one.',
+    'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
     'Do not push, and do not open pull requests.',
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
@@ -42,7 +42,7 @@ export function preamble(worktree: string): string {
   ].join('\n')
 }
 
-/** A Bash command a session runs is killed after this long, unless the session sets its own. */
+/** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
 /** How long a killed process group gets after TERM before it is sent KILL. */
@@ -71,10 +71,12 @@ export class ClaudeCli implements AgentRunner {
       '--append-system-prompt', preamble(cwd),
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
-    const env = { ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', BASH_DEFAULT_TIMEOUT_MS }
+    const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
     return new Promise((resolve, reject) => {
       const child = spawn('claude', args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
       const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
+      // A CLI that dies before its first stream-json line says why only here.
+      const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
       let buffer = ''
       let timedOut = false
       let killTimer: NodeJS.Timeout | undefined
@@ -121,7 +123,7 @@ export class ClaudeCli implements AgentRunner {
         buffer = lines.pop()!
         for (const line of lines) onLine(line)
       })
-      child.stderr.setEncoding('utf8').on('data', () => {})
+      child.stderr.pipe(stderr)
       child.on('error', reject)
       child.on('close', (code) => {
         clearTimeout(timer)

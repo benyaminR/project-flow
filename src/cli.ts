@@ -23,8 +23,8 @@ async function start(target: string, args: string[]): Promise<void> {
   const inputs = parseInputs(loaded.flow.inputs, args)
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
   const agents = new ClaudeCli()
-  const loggedOut = agents.checkLogin()
-  if (loggedOut) return refuse([`${NAMES.cli}: ${loggedOut}`])
+  const loginError = agents.checkLogin()
+  if (loginError) return refuse([`${NAMES.cli}: ${loginError}`])
   const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line))
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run

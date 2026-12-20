@@ -16,6 +16,18 @@ _Avoid_: Step, stage, task
 A node whose work is done by one Claude Code session, using the developer's Claude subscription.
 _Avoid_: Prompt node, AI step
 
+**Session**:
+One run of the developer's own `claude` CLI for an agent node; its technical result (success, failure, timeout or usage limit) is all the orchestrator takes from it.
+_Avoid_: Conversation, agent run, chat
+
+**Preamble**:
+The fixed instructions the orchestrator appends to every session's system prompt (non-interactive, don't commit, don't push, don't defer work, the worktree path); no flow can change it.
+_Avoid_: System prompt, header
+
+**Usage limit**:
+The developer's Claude subscription refusing a session until a reset time; it stops the run and never counts against a retry budget.
+_Avoid_: Rate limit, quota, overage
+
 **Gate**:
 A deterministic check whose verdict alone decides whether work passes; an agent never decides its own success.
 _Avoid_: Validation, test step

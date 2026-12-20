@@ -29,6 +29,7 @@ nodes:
   assert.equal(repo.runFile('hello', 'logs/run/implement-1/output.txt'), 'wrote hello.txt')
   const transcript = repo.runFile('hello', 'logs/run/implement-1/transcript.jsonl').trim().split('\n').map((l) => JSON.parse(l))
   assert.equal(transcript.at(-1).type, 'result')
+  assert.ok(repo.runFileExists('hello', 'logs/run/implement-1/stderr.txt'))
   const [call] = repo.claudeCalls()
   assert.equal(call.prompt, 'Write hello.txt for run hello.')
   assert.equal(call.cwd, state.worktree)
@@ -63,6 +64,38 @@ nodes:
   assert.equal(call.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1')
   assert.match(call.env.BASH_DEFAULT_TIMEOUT_MS ?? '', /^\d+$/)
   assert.equal(call.env.HOME, repo.home)
+})
+
+test("a node's env can set its own Bash timeout over the default", () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    agent: Do the thing.
+    env:
+      BASH_DEFAULT_TIMEOUT_MS: "60000"
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeCalls()[0].env.BASH_DEFAULT_TIMEOUT_MS, '60000')
+})
+
+test('an inline prompt of more than one word that ends in .md is a prompt, not a file', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: implement
+    agent: Update README.md
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeCalls()[0].prompt, 'Update README.md')
 })
 
 test('an agent prompt ending in .md is a file next to the flow, rendered as a template', () => {
