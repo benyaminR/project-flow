@@ -442,3 +442,32 @@ test('a gate without changed_only ignores paths', () => {
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.deepEqual(ranChecks(ran), ['backend', 'mobile'])
 })
+
+for (const [where, defaults, nodeTimeout] of [
+  ['defaults.timeout', 'defaults: { timeout: 1s }', ''],
+  ['its own timeout', '', '\n    timeout: 1s'],
+] as const) {
+  test(`a gate node past ${where} fails, and its checks are killed`, { timeout: 60_000 }, () => {
+    const repo = new TestRepo()
+    repo.writeFlow('hello', `
+run_branch: pf/hello
+${defaults}
+gates:
+  slow:
+    checks:
+      - { id: hang, run: "sleep 300" }
+nodes:
+  - id: check
+    gate: slow${nodeTimeout}
+`)
+
+    const started = Date.now()
+    const r = repo.cli('start', 'hello')
+
+    assert.notEqual(r.code, 0, r.stderr + r.stdout)
+    assert.ok(Date.now() - started < 30_000, 'the gate did not wait for its check')
+    const node = JSON.parse(repo.runFile('hello', 'state.json')).nodes.check
+    assert.equal(node.status, 'failed')
+    assert.match(node.failure, /timed out after 1s/)
+  })
+}

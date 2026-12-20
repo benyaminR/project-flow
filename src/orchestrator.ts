@@ -332,6 +332,8 @@ interface Place {
   item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
   /** The item branch a merge merges into the run branch; top-level nodes have none. */
   branch?: string
+  /** Fires when the item's for-each runs past its timeout: the node is interrupted, as on a stop. */
+  deadline?: AbortSignal
 }
 
 /**
@@ -401,11 +403,15 @@ async function runNode(
     store.event({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
     if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
     const changed = place.startSha === undefined ? undefined : changedFiles(place.worktree, place.startSha)
+    const timeout = node.timeout ?? flow.defaults.timeout
+    const gateDeadline = timeout === undefined ? undefined : AbortSignal.timeout(parseDuration(timeout)!)
+    const signals = [halt, place.deadline, gateDeadline].filter((signal) => signal !== undefined)
     const result = await runGate(flow.gates[node.gate], place.worktree, logFolder, {
-      supervisor, item, node: node.id, signal: halt, changed,
+      supervisor, item, node: node.id, signal: AbortSignal.any(signals), changed,
       onSkip: (text) => store.event({ item, node: node.id, n, mark: 'skip', text }),
     })
-    if (halt.aborted) return interrupt()
+    if (halt.aborted || place.deadline?.aborted) return interrupt()
+    if (gateDeadline?.aborted) return fail(`timed out after ${timeout}`, `timed out after ${timeout}`)
     if (!result.ok) return fail(`check ${result.check} failed`, `check ${result.check} failed\n${result.failure}`)
     return pass(`gate ${node.gate} passed`)
   }
@@ -450,11 +456,12 @@ async function runNode(
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
     const session = await agents.run({ prompt: prompt.text, cwd: place.worktree, env, logFolder, timeoutMs,
       onTool: (summary) => store.event({ item, node: node.id, n, mark: 'tool', text: summary }),
-      signal: run.sessions.signal, supervisor, item, node: node.id,
+      signal: place.deadline === undefined ? run.sessions.signal : AbortSignal.any([run.sessions.signal, place.deadline]),
+      supervisor, item, node: node.id,
     })
     nodeState.sessions = [...nodeState.sessions ?? [], { n, turns: session.turns, durationMs: session.durationMs }]
     // A user stop leaves the session's changes uncommitted for resume.
-    if (session.result !== 'success' && (supervisor.stopping || halt.aborted)) return interrupt()
+    if (session.result !== 'success' && (supervisor.stopping || halt.aborted || place.deadline?.aborted)) return interrupt()
     const sha = commitIfChanged(place.worktree, commitMessage)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
@@ -491,6 +498,7 @@ async function runNode(
     result = await supervisor.run(command.text, {
       cwd: place.worktree, item, node: node.id, env: { ...process.env, ...env },
       timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
+      signal: place.deadline,
     })
     if (result.stopped) {
       writeFileSync(join(logFolder, 'output.log'), result.combined)
@@ -758,14 +766,21 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 
   const concurrency = block.concurrency ?? 1
   const running = new Map<string, Promise<void>>()
-  for (;;) {
-    for (const [id, item] of order) {
-      if (running.size >= concurrency || stopping(run)) break
-      if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
-      running.set(id, runItem(run, block, id, item, quarantine, stubbed).finally(() => running.delete(id)))
+  // Past its timeout, the for-each interrupts its running items and starts no more.
+  const deadline = new AbortController()
+  const timer = block.timeout === undefined ? undefined : setTimeout(() => deadline.abort(), parseDuration(block.timeout)!)
+  try {
+    for (;;) {
+      for (const [id, item] of order) {
+        if (running.size >= concurrency || stopping(run) || deadline.signal.aborted) break
+        if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
+        running.set(id, runItem(run, block, id, item, quarantine, stubbed, deadline.signal).finally(() => running.delete(id)))
+      }
+      if (!running.size) break
+      await Promise.race(running.values())
     }
-    if (!running.size) break
-    await Promise.race(running.values())
+  } finally {
+    clearTimeout(timer)
   }
   // A stopping run starts no more items: those not yet started stay pending, for resume.
   if (stopping(run)) {
@@ -773,6 +788,8 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     store.writeState(state)
     return false
   }
+  // Items not done stay pending, so that resume runs them again.
+  if (deadline.signal.aborted) return fail(`timed out after ${block.timeout}`)
   // Nothing is running, so whatever is still pending can never start.
   const stuck = Object.keys(items).filter((id) => items[id].status === 'pending')
   if (stuck.length) store.event({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `deadlock: ${stuck.join(', ')} can never start` })
@@ -791,7 +808,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
-  stubItem = false,
+  stubItem = false, deadline?: AbortSignal,
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
@@ -819,6 +836,7 @@ async function runItem(
     nodes: item.nodes,
     startSha: item.startSha,
     branch: item.branch,
+    deadline,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
       return { ...templateScope(state), ...nodeScope(item.nodes), item: stubItem ? stubFields(fields) : fields }
@@ -898,6 +916,8 @@ async function runItem(
       }
     }
     for (let i = start; i < body.length; i++) {
+      // Past the for-each's timeout, the item starts no more nodes: it is left to resume.
+      if (deadline?.aborted) return
       const { node, section } = body[i]
       if (held !== undefined && held.id !== section?.id) leave()
       if (section !== undefined && held === undefined) {
@@ -914,7 +934,7 @@ async function runItem(
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, red: new Set() }
         // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
-        if (stopping(run)) return
+        if (stopping(run) || deadline?.aborted) return
         delete item.waitingFor
         // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
         item.holds = section.lock
@@ -947,8 +967,8 @@ async function runItem(
   } finally {
     // A stopping item lets go of its lock, so no item waits behind it forever.
     if (held !== undefined) releaseLock(run, held.lock)
-    // An item the run stopped in the middle of is still to do.
-    if (item.status === 'running' && stopping(run)) item.status = 'pending'
+    // An item the run stopped in the middle of, or its for-each's timeout, is still to do.
+    if (item.status === 'running' && (stopping(run) || deadline?.aborted)) item.status = 'pending'
   }
   item.status = 'done'
   item.endedAt = new Date().toISOString()

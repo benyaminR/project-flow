@@ -328,3 +328,30 @@ nodes:
   assert.equal(items.a.startSha, undefined)
   assert.equal(items.b.status, 'done')
 })
+
+test('a for-each past its timeout fails, its running items interrupted and left to resume', { timeout: 60_000 }, () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    timeout: 1s
+    nodes:
+      - id: work
+        shell: sleep 300
+`)
+
+  const started = Date.now()
+  const r = repo.cli('start', 'hello')
+
+  assert.notEqual(r.code, 0, r.stderr + r.stdout)
+  assert.ok(Date.now() - started < 30_000, 'the for-each did not wait for its item')
+  const s = state(repo, 'hello')
+  assert.equal(s.nodes.units.status, 'failed')
+  assert.match(s.nodes.units.failure, /timed out after 1s/)
+  assert.equal(s.nodes.units.items.a.status, 'pending')
+  assert.equal(s.nodes.units.items.a.nodes.work.status, 'interrupted')
+})
