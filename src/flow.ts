@@ -20,7 +20,8 @@ export interface NodeCommon {
   lock?: string
 }
 
-export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string> }
+/** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
+export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string>, dry_run?: 'run' }
 
 export interface GateNode extends NodeCommon { gate: string }
 
@@ -228,6 +229,7 @@ export function loadFlow(path: string): LoadResult {
       if (!inForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
+    if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
     if (type === 'agent') {
       if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
       else if (/^\S+\.md$/.test(node.agent.trim())) {

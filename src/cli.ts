@@ -8,7 +8,7 @@ import { NAMES } from './names.ts'
 import { listRuns, liveOrchestrator, readState, resolveRun, resumeRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
 import { parseEvent } from './store.ts'
-import { EXIT_CODES, exitCode, exitSummary, formatEventForTty, runsTable } from './views.ts'
+import { dryRunExitCode, dryRunSummary, EXIT_CODES, exitCode, exitSummary, formatEventForTty, runsTable } from './views.ts'
 
 function refuse(lines: string[]): void {
   for (const line of lines) console.error(line)
@@ -22,14 +22,21 @@ async function start(target: string, args: string[]): Promise<void> {
   const loaded = loadFlow(path)
   if (!loaded.ok) return refuse([`${NAMES.cli}: ${path} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)])
   if (args.includes('--help')) return help(loaded.flow)
-  const inputs = parseInputs(loaded.flow.inputs, args)
+  const dryRun = args.includes('--dry-run')
+  const inputs = parseInputs(loaded.flow.inputs, args.filter((a) => a !== '--dry-run'))
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
   const agents = new ClaudeCli()
-  const loginError = agents.checkLogin()
+  // A dry run never calls Claude, so it doesn't need a login either.
+  const loginError = dryRun ? null : agents.checkLogin()
   if (loginError) return refuse([`${NAMES.cli}: ${loginError}`])
-  const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line))
+  const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line), { dryRun })
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
+  if (dryRun) {
+    for (const line of dryRunSummary(state)) console.log(line)
+    process.exitCode = dryRunExitCode(state)
+    return
+  }
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
   process.exitCode = exitCode(state)
 }

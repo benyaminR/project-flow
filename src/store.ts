@@ -16,6 +16,8 @@ export interface NodeState {
   /** Runs that don't count against the budget: interrupted ones, and all of a quarantined item's before a resume. */
   uncharged?: number
   output?: string
+  /** A dry run stubbed it: templates see its output as a stub. */
+  stubbed?: boolean
   failure?: string
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
   lastFailure?: string
@@ -96,7 +98,39 @@ export function logFolder(runHome: string, item: string, node: string, n: number
   return join(runHome, 'logs', item, `${node}-${n}`)
 }
 
-export class RunStore {
+/** What the orchestrator records a run through: the run home, or nothing at all in a dry run. */
+export interface Store {
+  snapshotFlow(source: string): void
+  event(e: RunEvent): void
+  makeLogFolder(item: string, node: string, n: number): string
+  writeState(state: RunState): void
+}
+
+/**
+ * A dry run's store: writes nothing. Skips and failures go to the trace; everything else the
+ * dry run prints itself.
+ */
+export class DryRunStore implements Store {
+  private readonly onTrace: (e: RunEvent) => void
+
+  constructor(onTrace: (e: RunEvent) => void) {
+    this.onTrace = onTrace
+  }
+
+  snapshotFlow(): void {}
+
+  event(e: RunEvent): void {
+    if (e.mark === 'skip' || e.mark === 'fail') this.onTrace(e)
+  }
+
+  makeLogFolder(): string {
+    throw new Error('a dry run has no log folders')
+  }
+
+  writeState(): void {}
+}
+
+export class RunStore implements Store {
   readonly dir: string
   private readonly onEvent: (line: string) => void
 

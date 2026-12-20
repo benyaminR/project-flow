@@ -3,7 +3,14 @@
 
 const TEMPLATE = /\{\{\s*([^{}]*?)\s*\}\}/g
 
-export type RenderResult = { ok: true, text: string } | { ok: false, error: string }
+/** `stubbed`: some path ran into stub output, so the text is not what a real run would render. */
+export type RenderResult = { ok: true, text: string, stubbed?: boolean } | { ok: false, error: string }
+
+/**
+ * A dry run's stub output for a value it doesn't have, such as a stubbed node's output: every
+ * dotted path into it exists, and renders as `<dry run: path>`.
+ */
+export class Stub {}
 
 /** Every dotted path a template refers to, split into its segments. */
 export function references(text: string): string[][] {
@@ -12,21 +19,27 @@ export function references(text: string): string[][] {
 
 export function render(text: string, scope: Record<string, unknown>): RenderResult {
   let error: string | null = null
+  let stubbed = false
   const out = text.replace(TEMPLATE, (_, path: string) => {
     const value = lookup(scope, path.split('.'))
     if (value === undefined) {
       error ??= `template {{${path}}}: no such value`
       return ''
     }
+    if (value instanceof Stub) {
+      stubbed = true
+      return `<dry run: ${path}>`
+    }
     return typeof value === 'string' ? value : JSON.stringify(value)
   })
-  return error ? { ok: false, error } : { ok: true, text: out }
+  return error ? { ok: false, error } : { ok: true, text: out, stubbed }
 }
 
 /** Walks a dotted path. A string with path left over (a node's output) is parsed as JSON on demand. */
 function lookup(scope: Record<string, unknown>, path: string[]): unknown {
   let value: unknown = scope
   for (const key of path) {
+    if (value instanceof Stub) return value
     if (typeof value === 'string') {
       try {
         value = JSON.parse(value)
