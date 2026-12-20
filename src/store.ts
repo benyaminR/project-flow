@@ -13,6 +13,9 @@ export interface SessionRecord { n: number, turns: number | null, durationMs: nu
 export interface NodeState {
   status: NodeStatus
   runs: number
+  /** When the node's latest run started and ended, as ISO times. */
+  startedAt?: string
+  endedAt?: string
   output?: string
   failure?: string
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
@@ -37,7 +40,12 @@ export interface ItemState {
   branch: string
   worktree: string
   startSha?: string
+  /** When the item started in its worktree, and when it ended done or quarantined, as ISO times. */
+  startedAt?: string
+  endedAt?: string
   failure?: string
+  /** The lock the item is queued for, while it waits. */
+  waitingFor?: string
   nodes: Record<string, NodeState>
 }
 
@@ -53,6 +61,8 @@ export interface RunState {
   branch: string
   worktree: string
   lastGreen: string
+  /** Each held lock, by name: the item holding it. */
+  locks?: Record<string, string>
   nodes: Record<string, NodeState>
   startedAt: string
   /** When the orchestrator last let go of the run. */

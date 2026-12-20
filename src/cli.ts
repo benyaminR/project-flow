@@ -7,8 +7,8 @@ import { repoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { listRuns, liveOrchestrator, readState, resolveRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
-import { parseEvent } from './store.ts'
-import { EXIT_CODES, exitCode, exitSummary, formatEventForTty, runsTable } from './views.ts'
+import { parseEvent, type RunState } from './store.ts'
+import { EXIT_CODES, exitCode, exitSummary, fitLine, formatEventForTty, runGrid, runsTable } from './views.ts'
 
 function refuse(lines: string[]): void {
   for (const line of lines) console.error(line)
@@ -22,14 +22,19 @@ async function start(target: string, args: string[]): Promise<void> {
   const loaded = loadFlow(path)
   if (!loaded.ok) return refuse([`${NAMES.cli}: ${path} is not a valid flow:`, ...loaded.errors.map((e) => `  - ${e}`)])
   if (args.includes('--help')) return help(loaded.flow)
-  const inputs = parseInputs(loaded.flow.inputs, args)
+  // `--plain` (or a stdout that is no terminal) gets the plain stream instead of the live grid.
+  const live = process.stdout.isTTY === true && !args.includes('--plain')
+  const inputs = parseInputs(loaded.flow.inputs, args.filter((a) => a !== '--plain'))
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
   const agents = new ClaudeCli()
   const loginError = agents.checkLogin()
   if (loginError) return refuse([`${NAMES.cli}: ${loginError}`])
-  const started = await startRun(loaded.flow, repo, inputs.values, agents, (line) => console.log(line))
+  const view = live ? new LiveGrid() : undefined
+  const started = await startRun(loaded.flow, repo, inputs.values, agents,
+    (line) => view ? view.changed() : console.log(line), (runHome) => view?.watch(runHome))
   if (!started.ok) return refuse(started.errors)
   const { state, runHome, elapsedMs } = started.run
+  view?.end(gridOf(runHome, state, true))
   for (const line of exitSummary(state, runHome, elapsedMs)) console.log(line)
   process.exitCode = exitCode(state)
 }
@@ -92,6 +97,70 @@ async function logs(args: string[]): Promise<void> {
     printNew()
   }
   printNew()
+}
+
+/** `status [run]`: the run as an item × node grid, printed once. */
+function status(given?: string): void {
+  const repo = repoRoot(process.cwd())
+  const resolved = resolveRun(repo, given)
+  if (!resolved.ok) return refuse(resolved.errors)
+  const { runHome, state } = resolved
+  for (const line of gridOf(runHome, state, process.stdout.isTTY === true)) console.log(line)
+  if (state.status === 'running') return
+  console.log('')
+  for (const line of exitSummary(state, runHome, Date.parse(state.endedAt ?? state.startedAt) - Date.parse(state.startedAt))) console.log(line)
+}
+
+/** The grid of a run read from its run home: its state, flow-file snapshot and events.log. */
+function gridOf(runHome: string, state: RunState, color: boolean): string[] {
+  const path = join(runHome, 'events.log')
+  const events = existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(parseEvent).filter((e) => e !== null) : []
+  return runGrid(state, readFileSync(join(runHome, 'flow.yaml'), 'utf8'), events, color)
+}
+
+/** The live `start` view: the grid, redrawn in place whenever the run changes and once a second for the clocks. */
+class LiveGrid {
+  private runHome?: string
+  private drawn = 0
+  private pending?: NodeJS.Timeout
+  // Unref'd, so a run that never starts or crashes doesn't keep the process alive.
+  private readonly ticker = setInterval(() => this.draw(), 1000).unref()
+
+  watch(runHome: string): void {
+    this.runHome = runHome
+    this.draw()
+  }
+
+  /** Redraws soon: many events in a burst make one redraw. */
+  changed(): void {
+    this.pending ??= setTimeout(() => {
+      this.pending = undefined
+      this.draw()
+    }, 100).unref()
+  }
+
+  /** The last frame stays on screen, drawn from the run's final state. */
+  end(frame: string[]): void {
+    clearInterval(this.ticker)
+    clearTimeout(this.pending)
+    this.paint(frame)
+    process.stdout.write('\n')
+  }
+
+  private draw(): void {
+    if (this.runHome === undefined) return
+    const state = readState(this.runHome)
+    if (state) this.paint(gridOf(this.runHome, state, true))
+  }
+
+  /** Replaces the last frame; lines are cut to the terminal so none wraps, and the frame to its height. */
+  private paint(frame: string[]): void {
+    const { columns, rows } = process.stdout
+    const fitted = (rows ? frame.slice(0, rows - 1) : frame).map((line) => columns ? fitLine(line, columns) : line)
+    const up = this.drawn ? `\x1b[${this.drawn}F` : ''
+    process.stdout.write(`${up}\x1b[J${fitted.join('\n')}\n`)
+    this.drawn = fitted.length
+  }
 }
 
 /** `runs`: this repo's runs, newest first. */
@@ -171,9 +240,10 @@ const [command, target, ...rest] = process.argv.slice(2)
 async function main(): Promise<void> {
   if (command === 'start' && target) return start(target, rest)
   if (command === 'stop') return stop(target)
+  if (command === 'status') return status(target)
   if (command === 'runs' && !target) return runs()
   if (command === 'logs') return logs(process.argv.slice(3))
-  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | stop [run] | logs [run] [--item X] [--follow] | runs`])
+  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | stop [run] | status [run] | logs [run] [--item X] [--follow] | runs`])
 }
 
 try {
