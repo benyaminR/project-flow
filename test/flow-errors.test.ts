@@ -573,3 +573,55 @@ nodes:
   - { id: later, shell: "true" }
 `, /node "report" \(on_failure of "check"\): \{\{item.id\}\}: item is only defined inside a for-each[\s\S]*node "report" \(on_failure of "check"\): \{\{later.output\}\} refers to "later", which can't have run yet/)
 })
+
+test('a merge and a lock only run inside a for-each, and a merge takes no settings', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - { id: merge, merge: {} }
+  - { id: alone, shell: "true", lock: merge }
+  - id: section
+    lock: merge
+    nodes:
+      - { id: inner, shell: "true" }
+  - id: discover
+    shell: echo '[]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: merge2, merge: { strategy: ours } }
+`, /node "merge": a merge only runs inside a for-each[\s\S]*node "alone": a lock only runs inside a for-each[\s\S]*node "section": a lock only runs inside a for-each[\s\S]*node "merge2": merge takes no settings/)
+})
+
+test('a lock block holds only nodes, and nodes inside it can send work back into the body around it', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - id: discover
+    shell: echo '[]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "true" }
+      - id: integrate
+        lock: merge
+        when: "true"
+        nodes:
+          - { id: merge, merge: {}, retry_from: implement }
+          - { id: gate_it, shell: "true", lock: other, retry_from: nowhere }
+`, /node "integrate": a lock block can't have when[\s\S]*node "gate_it": a node inside a lock block can't take a lock itself[\s\S]*node "gate_it": retry_from "nowhere" must name an earlier node in the same body/)
+})
+
+test('only a merge has pre_sha and merged_sha', () => {
+  refuses(`
+run_branch: pf/bad
+nodes:
+  - id: discover
+    shell: echo '[]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "true" }
+      - { id: report, shell: "echo {{implement.pre_sha}}" }
+`, /node "report": \{\{implement.pre_sha\}\}: a node has only "output" and "status"/)
+})

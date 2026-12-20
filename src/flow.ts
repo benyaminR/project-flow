@@ -16,6 +16,8 @@ export interface NodeCommon {
   on_failure?: string[]
   /** As a retry target: how many times it may run per item (default 1). */
   max_runs?: number
+  /** Inside a for-each: the lock this node holds while it runs, one item at a time. */
+  lock?: string
 }
 
 export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string> }
@@ -25,14 +27,20 @@ export interface GateNode extends NodeCommon { gate: string }
 /** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
 export interface AgentNode extends NodeCommon { agent: string, prompt: string, env?: Record<string, string> }
 
-export type FlowNode = ShellNode | GateNode | AgentNode
+/** Merges the item branch into the run branch, in the run worktree. */
+export interface MergeNode extends NodeCommon { merge: Record<string, never> }
+
+export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode
+
+/** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
+export interface LockBlock { id: string, lock: string, nodes: FlowNode[] }
 
 /** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
 export interface ForEachBlock extends NodeCommon {
   for_each: string
   concurrency?: number
   item_branch?: string
-  nodes: FlowNode[]
+  nodes: (FlowNode | LockBlock)[]
 }
 
 export type TopNode = FlowNode | ForEachBlock
@@ -72,11 +80,12 @@ const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'de
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge']
 const COMMON_KEYS = ['id', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'agent', 'env'],
-  shell: [...COMMON_KEYS, 'shell', 'env', 'dry_run'],
-  gate: [...COMMON_KEYS, 'gate'],
-  merge: [...COMMON_KEYS, 'merge'],
+  agent: [...COMMON_KEYS, 'lock', 'agent', 'env'],
+  shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
+  gate: [...COMMON_KEYS, 'lock', 'gate'],
+  merge: [...COMMON_KEYS, 'lock', 'merge'],
 }
+const LOCK_BLOCK_KEYS = ['id', 'lock', 'nodes']
 const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
@@ -84,7 +93,7 @@ const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 const CHECK_ID = /^(?!\.\.?$)[\w.-]+$/
 const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'lock']
 /** Node types this build can run; the others are valid schema but refused for now. */
-const SUPPORTED = ['shell', 'gate', 'agent']
+const SUPPORTED = ['shell', 'gate', 'agent', 'merge']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
@@ -92,6 +101,11 @@ const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
 type Raw = Record<string, unknown>
 
 const isMap = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** A body with each lock block followed by its own nodes, in the order they run. */
+export function flatten<T>(nodes: T[]): T[] {
+  return nodes.flatMap((n) => isMap(n) && 'lock' in n && Array.isArray(n.nodes) ? [n, ...n.nodes as T[]] : [n])
+}
 
 export function loadFlow(path: string): LoadResult {
   const source = readFileSync(path, 'utf8')
@@ -121,18 +135,20 @@ export function loadFlow(path: string): LoadResult {
   }
 
   const seen = new Set<string>()
-  const checkList = (list: unknown, where: string, inForEach = false): void => {
+  const checkList = (list: unknown, where: string, inForEach = false, inLock = false): void => {
     if (list === undefined) return
     if (!Array.isArray(list)) { errors.push(`"${where}" must be a list`); return }
-    list.forEach((node, i) => checkNode(node, `${where === 'nodes' ? 'node' : where} ${i + 1}`, inForEach))
-    if (where !== 'handlers') checkRetryFrom(list)
+    list.forEach((node, i) => checkNode(node, `${where === 'nodes' ? 'node' : where} ${i + 1}`, inForEach, inLock))
+    // A lock block's nodes are checked with the body around them, which they can send work back into.
+    if (inLock) return
+    if (where !== 'handlers') checkRetryFrom(flatten(list))
     else for (const node of list.filter(isMap)) checkHandler(node)
   }
   /** A handler is one ordinary node that runs where it is called from; it never sends work anywhere itself. */
   const checkHandler = (node: Raw): void => {
     const label = `node "${String(node.id)}"`
     if ('nodes' in node) errors.push(`${label}: a handler can't be a block`)
-    for (const key of ['retry_from', 'on_failure']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
+    for (const key of ['retry_from', 'on_failure', 'lock']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
   }
   /** A retry_from sends work back to an earlier node of the same body, to run on from there in the same worktree. */
   const checkRetryFrom = (list: unknown[]): void => {
@@ -164,7 +180,7 @@ export function loadFlow(path: string): LoadResult {
       errors.push(`${label}: max_runs must be a whole number above 0`)
     }
   }
-  const checkNode = (node: unknown, position: string, inForEach: boolean): void => {
+  const checkNode = (node: unknown, position: string, inForEach: boolean, inLock = false): void => {
     if (!isMap(node)) { errors.push(`${position}: must be a map`); return }
     let label = position
     if (node.id === undefined) errors.push(`${position}: missing id`)
@@ -179,8 +195,15 @@ export function loadFlow(path: string): LoadResult {
       for (const key of Object.keys(node)) if (!BLOCK_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
       const kinds = ['for_each', 'lock'].filter((k) => k in node)
       if (kinds.length !== 1) errors.push(`${label}: a block needs exactly one of for_each, lock${kinds.length ? ` (has ${kinds.join(', ')})` : ''}`)
-      else if (kinds[0] === 'lock') errors.push(`${label}: lock blocks are not supported yet`)
-      else if (inForEach) errors.push(`${label}: a for-each can't be nested inside another for-each`)
+      else if (kinds[0] === 'lock') {
+        for (const key of Object.keys(node)) if (BLOCK_KEYS.includes(key) && !LOCK_BLOCK_KEYS.includes(key)) errors.push(`${label}: a lock block can't have ${key}`)
+        checkLock(node.lock, label)
+        if (!inForEach) errors.push(`${label}: a lock only runs inside a for-each, one item at a time`)
+        else if (inLock) errors.push(`${label}: a lock block can't be nested inside another lock block`)
+        if (!Array.isArray(node.nodes) || !node.nodes.length) errors.push(`${label}: nodes must be a non-empty list`)
+        checkList(node.nodes, `${label} nodes`, true, true)
+        return
+      } else if (inForEach) errors.push(`${label}: a for-each can't be nested inside another for-each`)
       else checkForEach(node, label)
       checkMaxRuns(node, label)
       checkOnFailure(node, label)
@@ -195,6 +218,15 @@ export function loadFlow(path: string): LoadResult {
     const type = payloads[0]
     for (const key of Object.keys(node)) if (!NODE_KEYS[type].includes(key)) errors.push(`${label}: unknown key "${key}"`)
     if (!SUPPORTED.includes(type)) errors.push(`${label}: ${type} nodes are not supported yet`)
+    if (node.lock !== undefined) {
+      checkLock(node.lock, label)
+      if (!inForEach) errors.push(`${label}: a lock only runs inside a for-each, one item at a time`)
+      else if (inLock) errors.push(`${label}: a node inside a lock block can't take a lock itself`)
+    }
+    if (type === 'merge') {
+      if (!isMap(node.merge) || Object.keys(node.merge).length) errors.push(`${label}: merge takes no settings; write merge: {}`)
+      if (!inForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
+    }
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'agent') {
       if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
@@ -220,6 +252,9 @@ export function loadFlow(path: string): LoadResult {
     }
   }
 
+  const checkLock = (lock: unknown, label: string): void => {
+    if (typeof lock !== 'string' || lock === '') errors.push(`${label}: lock must be a lock name`)
+  }
   const checkForEach = (block: Raw, label: string): void => {
     if (typeof block.for_each !== 'string' || !/^\s*\{\{[^{}]*\}\}\s*$/.test(block.for_each) || references(block.for_each)[0][1] !== 'output') {
       errors.push(`${label}: for_each must be one template naming an earlier node's output, as in "{{discover.output}}"`)
@@ -348,21 +383,24 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
 
 const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree']
 const NODE_FIELDS = ['output', 'status']
+const MERGE_FIELDS = [...NODE_FIELDS, 'pre_sha', 'merged_sha']
 
 /** Every template must refer to something that exists by the time it renders. */
 function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: string[]): void {
   const inputNames = new Set(inputs.map((i) => i.name))
+  const merges = new Set<unknown>()
+  for (const node of doc.nodes as Raw[]) for (const n of flatten((node.nodes ?? []) as Raw[])) if ('merge' in n) merges.add(n.id)
   /** Each for-each's id and its body's ids: nothing outside that for-each may refer to them. */
   const forEachIds = new Map<string, string>()
   for (const node of doc.nodes as Raw[]) {
     if (!('nodes' in node)) continue
     forEachIds.set(node.id as string, node.id as string)
-    for (const inner of node.nodes as Raw[]) forEachIds.set(inner.id as string, node.id as string)
+    for (const inner of flatten(node.nodes as Raw[])) forEachIds.set(inner.id as string, node.id as string)
   }
   /** Retry targets and handlers are the only nodes that can see last_failure. */
   const retryTargets = new Set<unknown>()
   for (const node of doc.nodes as Raw[]) {
-    for (const n of [node, ...(node.nodes ?? []) as Raw[]]) if (n.retry_from !== undefined) retryTargets.add(n.retry_from)
+    for (const n of [node, ...flatten((node.nodes ?? []) as Raw[])]) if (n.retry_from !== undefined) retryTargets.add(n.retry_from)
   }
   const check = (
     text: unknown, label: string, runFields: string[], earlier: Set<string>, forEach?: string, seesFailure = false,
@@ -387,7 +425,10 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         if (forEach === undefined) errors.push(`${ref}: item is only defined inside a for-each`)
         else if (field === undefined) errors.push(`${ref}: name a field of the item, as in {{item.id}}`)
       } else if (earlier.has(root)) {
-        if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
+        if (merges.has(root)) {
+          if (field === undefined || !MERGE_FIELDS.includes(field)) errors.push(`${ref}: a merge has only "output", "status", "pre_sha" and "merged_sha"`)
+          else if (field !== 'output' && rest.length) errors.push(`${ref}: a merge's ${field} has no fields`)
+        } else if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
         // Only an output can be a JSON document to walk into.
         else if (field === 'status' && rest.length) errors.push(`${ref}: a node's status has no fields`)
       } else if (forEachIds.has(root) && forEachIds.get(root) !== forEach) {
@@ -424,7 +465,8 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       check(node.for_each, label, RUN_FIELDS, earlier)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
-      for (const child of node.nodes as Raw[]) {
+      for (const child of flatten(node.nodes as Raw[])) {
+        if ('nodes' in child) continue
         checkNode(child, `node "${child.id}"`, inner, node.id as string)
         addCaller(child, inner, node.id as string)
         inner.add(child.id as string)

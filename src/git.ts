@@ -1,7 +1,8 @@
 // Workspace (git): the run worktree, the run branch and orchestrator commits.
 // The user's working copy is never touched.
 import { spawnSync } from 'node:child_process'
-import { basename, dirname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 export function git(cwd: string, ...args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
@@ -36,6 +37,8 @@ export function removeItemWorktree(repo: string, worktree: string, branch: strin
 
 /** Commits everything the node left behind, if anything. Returns the new sha, or null. */
 export function commitIfChanged(worktree: string, message: string): string | null {
+  // A merge in progress is the merge node's to conclude or abort, never a node's commit.
+  if (mergeInProgress(worktree)) return null
   git(worktree, 'add', '-A')
   if (git(worktree, 'status', '--porcelain') === '') return null
   git(worktree, 'commit', '-q', '-m', message)
@@ -54,9 +57,43 @@ export function defaultBranch(repo: string): string {
   return 'HEAD'
 }
 
+function mergeInProgress(worktree: string): boolean {
+  return spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status === 0
+}
+
+/**
+ * Merges `branch` into the branch checked out in `worktree`. On a conflict the merge is left in
+ * progress, for its on_failure handlers to resolve, and the conflicting files are returned.
+ */
+export function mergeBranch(worktree: string, branch: string, message: string): { ok: true, sha: string } | { ok: false, conflicts: string[], output: string } {
+  const r = spawnSync('git', ['merge', '--no-ff', '-m', message, branch], { cwd: worktree, encoding: 'utf8' })
+  if (r.status === 0) return { ok: true, sha: git(worktree, 'rev-parse', 'HEAD') }
+  const output = `${r.stdout}${r.stderr}`.trim()
+  if (!mergeInProgress(worktree)) throw new Error(`git merge ${branch}: ${output}`)
+  return { ok: false, conflicts: git(worktree, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean), output }
+}
+
+const CONFLICT_MARKER = /^(<{7}|>{7})( |$)|^={7}$/m
+
+/**
+ * Concludes a merge left in progress if none of `files` still holds a conflict marker: commits it
+ * and returns the merge commit. Otherwise aborts it, leaving the branch as it was, and returns why.
+ */
+export function concludeMerge(worktree: string, files: string[], message: string): { ok: true, sha: string } | { ok: false, reason: string } {
+  if (!mergeInProgress(worktree)) return { ok: false, reason: 'the merge is no longer in progress' }
+  const marked = files.filter((f) => existsSync(join(worktree, f)) && CONFLICT_MARKER.test(readFileSync(join(worktree, f), 'utf8')))
+  if (marked.length) {
+    git(worktree, 'merge', '--abort')
+    return { ok: false, reason: `conflict markers left in ${marked.join(', ')}` }
+  }
+  git(worktree, 'add', '-A')
+  git(worktree, 'commit', '-q', '--no-edit', '-m', message)
+  return { ok: true, sha: git(worktree, 'rev-parse', 'HEAD') }
+}
+
 /** Undoes a merge caught halfway (`git merge --abort`), so the branch is left clean. Returns whether there was one. */
 export function undoHalfwayMerge(worktree: string): boolean {
-  if (spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status !== 0) return false
+  if (!mergeInProgress(worktree)) return false
   git(worktree, 'merge', '--abort')
   return true
 }
