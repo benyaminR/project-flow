@@ -37,6 +37,15 @@ Fix what is real:
   motion.
 - Fix each known gap of the implement report below that the issue asks for.
 
+## An earlier review
+
+If the text below is not empty, your last run's edits turned the gate red. The worktree still has
+them. Fix that failure first, then finish the review:
+
+```
+{{last_failure}}
+```
+
 ## The implement session's report
 
 ```

@@ -154,12 +154,13 @@ nodes:
         gate: unit
         retry_from: implement
 
+      # unit_gate was green, so a red review_gate is the review's doing: the review fixes it.
       - id: review
         agent: prompts/review.md
-        retry_from: implement
+        max_runs: 2
       - id: review_gate
         gate: unit
-        retry_from: implement
+        retry_from: review
 
       # Simplify never fails a Unit: if its gate is red, the Unit merges the reviewed code.
       - id: complexity                       # prints true when the changed files have complexity findings
@@ -179,10 +180,11 @@ nodes:
       - id: integrate
         lock: merge
         nodes:
+          # A conflict the handler can't resolve fails the Unit. A red gate after a clean merge
+          # means the Unit breaks the run branch: undo the merge, catch up, and implement fixes it.
           - id: merge
             merge: {}
             on_failure: [conflict]
-            retry_from: implement
           - id: reinstall
             shell: "npm ci || npm install --legacy-peer-deps"
             on_failure: [reset]
