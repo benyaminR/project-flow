@@ -1,0 +1,154 @@
+// The one test seam: the real `project-flow` CLI run as a subprocess against a temp git repo,
+// with HOME pointed at a temp folder so the run home is isolated.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { NAMES } from '../src/names.ts'
+import type { RecordedSession, FakeScript } from './fake-claude.ts'
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
+const FAKE_CLAUDE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.ts')
+
+export interface CliResult { code: number | null, stdout: string, stderr: string }
+
+/** A CLI process still running, for tests that signal or stop it. */
+export interface LiveCli { child: ChildProcess, done: Promise<CliResult>, stdout: () => string }
+
+/** Polls until `check` returns true; waits on the condition, never on a fixed time. */
+export async function waitFor(what: string, check: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+/** Whether a process (or, with a negative pid, a process group) is alive. */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+export class TestRepo {
+  readonly dir: string
+  readonly home: string
+  /** Where the fake `claude` reads its script and records its sessions. */
+  readonly claudeDir: string
+
+  constructor() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'pf-test-')))
+    this.dir = join(root, 'repo')
+    this.home = join(root, 'home')
+    this.claudeDir = join(root, 'claude')
+    mkdirSync(this.dir)
+    mkdirSync(this.home)
+    mkdirSync(join(this.claudeDir, 'bin'), { recursive: true })
+    const fake = join(this.claudeDir, 'bin', 'claude')
+    writeFileSync(fake, `#!/bin/sh\nexec node --no-warnings=ExperimentalWarning '${FAKE_CLAUDE}' "$@"\n`)
+    chmodSync(fake, 0o755)
+    this.git('init', '-q', '-b', 'main')
+    this.git('config', 'user.name', 'Test')
+    this.git('config', 'user.email', 'test@example.com')
+    this.write('README.md', '# test repo\n')
+    this.git('add', '-A')
+    this.git('commit', '-q', '-m', 'initial')
+  }
+
+  get name(): string { return basename(this.dir) }
+
+  write(path: string, content: string): void {
+    const full = join(this.dir, path)
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, content)
+  }
+
+  read(path: string): string { return readFileSync(join(this.dir, path), 'utf8') }
+
+  exists(path: string): boolean { return existsSync(join(this.dir, path)) }
+
+  /** Scripts the fake `claude` for the sessions this test's runs start. */
+  scriptClaude(script: FakeScript): void {
+    writeFileSync(join(this.claudeDir, 'script.json'), JSON.stringify(script))
+  }
+
+  /** Every session the fake `claude` was asked to run, in order. */
+  claudeSessions(): RecordedSession[] {
+    const path = join(this.claudeDir, 'calls.jsonl')
+    if (!existsSync(path)) return []
+    return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as RecordedSession)
+  }
+
+  writeFlow(name: string, yaml: string): void {
+    this.write(join(NAMES.flowsFolder, `${name}.yaml`), yaml)
+  }
+
+  git(...args: string[]): string {
+    const r = spawnSync('git', args, { cwd: this.dir, encoding: 'utf8', env: { ...process.env, HOME: this.home } })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`)
+    return r.stdout.trim()
+  }
+
+  cli(...args: string[]): CliResult {
+    return this.cliWithEnv({}, ...args)
+  }
+
+  /** Runs the CLI with extra environment, such as a time zone. */
+  cliWithEnv(env: NodeJS.ProcessEnv, ...args: string[]): CliResult {
+    const r = spawnSync(CLI, args, { cwd: this.dir, encoding: 'utf8', env: { ...this.cliEnv(), ...env }, timeout: 60_000 })
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr }
+  }
+
+  /** The CLI's env: an isolated HOME, and the fake `claude` first on PATH. */
+  private cliEnv(): NodeJS.ProcessEnv {
+    return {
+      ...process.env,
+      HOME: this.home,
+      PATH: `${join(this.claudeDir, 'bin')}:${process.env.PATH}`,
+      FAKE_CLAUDE_DIR: this.claudeDir,
+    }
+  }
+
+  /** Runs the CLI with a pseudo-terminal as its stdout (through `script`), as a developer's terminal would. */
+  cliOnTty(env: NodeJS.ProcessEnv, ...args: string[]): CliResult {
+    const argv = process.platform === 'darwin'
+      ? ['-q', '/dev/null', CLI, ...args]
+      : ['-qec', [CLI, ...args].map((a) => `'${a}'`).join(' '), '/dev/null']
+    const r = spawnSync('script', argv, {
+      cwd: this.dir,
+      encoding: 'utf8',
+      env: { ...this.cliEnv(), ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    })
+    return { code: r.status, stdout: r.stdout.replace(/\r\n/g, '\n'), stderr: r.stderr }
+  }
+
+  /** Spawns the CLI without waiting for it, so a test can signal it mid-run. */
+  spawnCli(...args: string[]): LiveCli {
+    const child = spawn(CLI, args, { cwd: this.dir, env: this.cliEnv() })
+    let stdout = ''
+    let stderr = ''
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => { stdout += d })
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d })
+    const done = new Promise<CliResult>((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })))
+    return { child, done, stdout: () => stdout }
+  }
+
+  runHome(runId: string): string {
+    return join(this.home, NAMES.homeFolder, this.name, runId)
+  }
+
+  runFile(runId: string, path: string): string {
+    return readFileSync(join(this.runHome(runId), path), 'utf8')
+  }
+
+  runFileExists(runId: string, path: string): boolean {
+    return existsSync(join(this.runHome(runId), path))
+  }
+}

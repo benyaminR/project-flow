@@ -1,0 +1,145 @@
+// Agent sessions: one session of the user's own `claude` CLI each time an agent node runs.
+import { spawnSync } from 'node:child_process'
+import { createWriteStream, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Supervisor } from './supervisor.ts'
+
+export interface AgentRequest {
+  prompt: string
+  /** The worktree the session works in. */
+  cwd: string
+  /** Extra environment for the session, on top of this process's. */
+  env?: Record<string, string>
+  /** The log folder of this run of the node: `prompt.md`, `transcript.jsonl`, `stderr.txt` and `output.txt` go here. */
+  logFolder: string
+  timeoutMs?: number
+  /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
+  onToolCalled?: (summary: string) => void
+  /** Fires when the run stops: the session's process group gets TERM, then KILL after 5 s. */
+  signal?: AbortSignal
+  /** Starts the session, so that it is recorded and killed like every other child of the run. */
+  supervisor: Supervisor
+  /** The item and node the session runs for, as recorded in run.json. */
+  item: string
+  node: string
+}
+
+export type AgentResult = {
+  outcome: 'success' | 'failure' | 'timeout' | 'usage-limit'
+  /** When the usage limit resets, if the session said; only with `usage-limit`. */
+  resetsAt?: Date
+  output: string
+  turns: number | null
+  durationMs: number
+}
+
+/** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
+export interface SessionLauncher {
+  /** Null if the user is logged in, else why not. */
+  readLoginProblem(): string | null
+  run(request: AgentRequest): Promise<AgentResult>
+}
+
+/** Appended to every session's system prompt, so no flow can forget or remove it. */
+export function buildPreamble(worktree: string): string {
+  return [
+    'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
+    'Do not commit: the orchestrator commits whatever you change.',
+    'Do not push, and do not open pull requests.',
+    'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
+    `Your worktree is ${worktree}. Work only in it.`,
+  ].join('\n')
+}
+
+/** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
+const BASH_DEFAULT_TIMEOUT_MS = '300000'
+
+export class ClaudeCli implements SessionLauncher {
+  readLoginProblem(): string | null {
+    const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
+    if (r.error) return `could not run claude auth status: ${r.error.message}`
+    let isLoggedIn = false
+    try {
+      isLoggedIn = JSON.parse(r.stdout).loggedIn === true
+    } catch {
+      // not JSON: not logged in as far as we can tell
+    }
+    return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
+  }
+
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
+    writeFileSync(join(logFolder, 'prompt.md'), prompt)
+    const started = Date.now()
+    const args = [
+      '-p', '--output-format', 'stream-json', '--verbose',
+      '--permission-mode', 'bypassPermissions',
+      '--strict-mcp-config',
+      '--append-system-prompt', buildPreamble(cwd),
+    ]
+    // Under -p, a command that runs long is moved to the background and its result never arrives.
+    const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
+    const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
+    // A CLI that dies before its first stream-json line says why only here.
+    const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
+    let buffer = ''
+    let resultEvent: Record<string, unknown> | undefined
+    let usageLimit: { resetsAt?: Date } | undefined
+    const onLine = (line: string): void => {
+      if (!line.trim().startsWith('{')) return
+      let event: Record<string, unknown>
+      try {
+        event = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (event.type === 'result') resultEvent = event
+      // Only the limit itself being rejected stops a session; a rejected overage (with the
+      // limit still allowed) is not a usage limit.
+      if (event.type === 'rate_limit_event') {
+        const info = (event.rate_limit_info ?? {}) as { status?: unknown, resetsAt?: unknown }
+        if (info.status === 'rejected') usageLimit = { resetsAt: typeof info.resetsAt === 'number' ? new Date(info.resetsAt * 1000) : undefined }
+      }
+      if (event.type === 'assistant' && onToolCalled) {
+        const content = (event.message as { content?: unknown } | undefined)?.content
+        for (const block of Array.isArray(content) ? content : []) {
+          if (block?.type === 'tool_use') onToolCalled(summariseToolCall(String(block.name), block.input ?? {}, cwd))
+        }
+      }
+    }
+    const child = await supervisor.spawn('claude', args, {
+      cwd, env, item, node, timeoutMs, signal, stdin: prompt,
+      onStdout: (d) => {
+        transcript.write(d)
+        buffer += d
+        const lines = buffer.split('\n')
+        buffer = lines.pop()!
+        for (const line of lines) onLine(line)
+      },
+      onStderr: (d) => { stderr.write(d) },
+    })
+    onLine(buffer)
+    transcript.end()
+    stderr.end()
+    const isSuccess = child.exitCode === 0 && resultEvent !== undefined && resultEvent.is_error !== true
+    const output = typeof resultEvent?.result === 'string' ? resultEvent.result : ''
+    writeFileSync(join(logFolder, 'output.txt'), output)
+    return {
+      outcome: child.hasTimedOut ? 'timeout' : isSuccess ? 'success' : usageLimit ? 'usage-limit' : 'failure',
+      ...(!isSuccess && usageLimit?.resetsAt && { resetsAt: usageLimit.resetsAt }),
+      output,
+      turns: typeof resultEvent?.num_turns === 'number' ? resultEvent.num_turns : null,
+      durationMs: Date.now() - started,
+    }
+  }
+}
+
+/** `Read GLOSSARY.md`, `Bash npm test`, `Grep Session src/`: the tool and what it works on, on one line. */
+export function summariseToolCall(name: string, input: Record<string, unknown>, cwd: string): string {
+  const strings = (...keys: string[]): string[] => keys.map((k) => input[k]).filter((v): v is string => typeof v === 'string' && v !== '')
+  const target = strings('file_path', 'notebook_path', 'command', 'pattern', 'path', 'url', 'query', 'description', 'prompt')
+    .slice(0, name === 'Grep' || name === 'Glob' ? 2 : 1)
+    .map((v) => v.startsWith(cwd + '/') ? v.slice(cwd.length + 1) : v)
+    .join(' ')
+  const line = `${name}${target ? ` ${target}` : ''}`.replace(/\s+/g, ' ')
+  return line.length > 100 ? `${line.slice(0, 99)}…` : line
+}

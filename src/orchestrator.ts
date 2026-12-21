@@ -1,0 +1,1185 @@
+// Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
+// for-each item's body in its own item worktree.
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+import { flattenLockBlocks, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
+import type { SessionLauncher } from './agent.ts'
+import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoName } from './git.ts'
+import { NAMES } from './names.ts'
+import { runGate } from './gate.ts'
+import { readLastLines } from './shell.ts'
+import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
+import { isAlive, killStrays, readRunProcesses, Supervisor, type CommandResult } from './supervisor.ts'
+import { readReferences, render, Stub, type RenderResult } from './template.ts'
+import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
+
+export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
+
+export type StartResult = { ok: true, run: RunResult } | { ok: false, errors: string[] }
+
+/** The folder holding every run home of this repo. */
+export function buildRunsRoot(repo: string): string {
+  return join(homedir(), NAMES.homeFolder, readRepoName(repo))
+}
+
+export async function startRun(
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void = () => {},
+  { isDryRun = false, onStarted }: { isDryRun?: boolean, onStarted?: (runHome: string) => void } = {},
+): Promise<StartResult> {
+  const started = Date.now()
+  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
+  // The run id names the run home and the default run branch, so it must be one safe path segment.
+  if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
+    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
+  }
+  const runHome = join(buildRunsRoot(repo), runId)
+  // A dry run writes nothing, so it can't clash with a run, live or not.
+  const earlier = isDryRun ? null : readState(runHome)
+  if (earlier) {
+    const pid = readLiveOrchestratorPid(runHome, earlier)
+    if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${runId}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${runId}`] }
+    reconcileCrashed(runHome, earlier)
+    return { ok: false, errors: buildRunExistsErrors(earlier, runHome) }
+  }
+
+  const base = renderOrThrow(flow.base ?? readDefaultBranch(repo), { inputs, run: { id: runId } })
+  const branch = renderOrThrow(flow.runBranch ?? `${NAMES.product}/${runId}`, { inputs, run: { id: runId, base } })
+  const state: RunState = {
+    id: runId,
+    flowName: flow.name,
+    flowPath: flow.path,
+    status: 'running',
+    inputs,
+    base,
+    branch,
+    worktree: join(runHome, 'run'),
+    lastGreen: runGit(repo, 'rev-parse', `${base}^{commit}`),
+    nodes: Object.fromEntries(flow.nodes.map((n) => [n.id, { status: 'pending', runs: 0 }])),
+    startedAt: new Date(started).toISOString(),
+  }
+  return drive(flow, repo, runHome, state, sessionLauncher, onLinePrinted, started, isDryRun, (store) => {
+    if (isDryRun) onLinePrinted(`DRY RUN · nothing written under ${runHome}, no worktrees, no branches, no Claude`)
+    else addRunWorktree(repo, state.worktree, state.branch, state.base)
+    store.snapshotFlow(flow.source)
+    store.writeState(state)
+    store.appendEvent({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
+    // A dry run writes no run home to watch.
+    if (!isDryRun) onStarted?.(runHome)
+  })
+}
+
+/**
+ * Drives a run to its end, from wherever its state says it is: done nodes are skipped (their
+ * outputs stay cached), everything from the first node that isn't done runs. `prepare` readies
+ * the run home once Ctrl-C and `stop` are already being listened for.
+ */
+async function drive(
+  flow: Flow, repo: string, runHome: string, state: RunState, sessionLauncher: SessionLauncher,
+  onLinePrinted: (line: string) => void, started: number, isDryRun: boolean, prepare: (store: Store) => void,
+): Promise<StartResult> {
+  const store: Store = isDryRun
+    ? new DryRunStore((e) => onLinePrinted(formatTraceLine(e.mark === 'skip' ? 'SKIPPED' : 'FAILED', e.item, e.node ?? '', e.text)))
+    : new RunStore(runHome, onLinePrinted)
+  const supervisor = new Supervisor(isDryRun ? undefined : runHome)
+  // Ctrl-C and `stop` (which sends TERM) do the same thing; a second one kills at once.
+  // Listening before the worktree exists means an early stop is still a stop, not a crash.
+  // Every child runs under the supervisor, so a second signal reaches sessionLauncher and gate checks too.
+  const runStop = new AbortController()
+  const sessionStop = new AbortController()
+  const onSignal = (): void => {
+    supervisor.stopAll(supervisor.isStopping)
+    runStop.abort()
+    sessionStop.abort()
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+  prepare(store)
+
+  const finish = (): StartResult => {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    state.endedAt = new Date().toISOString()
+    store.writeState(state)
+    return { ok: true, run: { state, runHome, elapsedMs: Date.now() - started } }
+  }
+  const stop = (): StartResult => {
+    const aborted = !isDryRun && abortMergeInProgress(state.worktree) ? ' · merge aborted' : ''
+    state.status = 'stopped'
+    state.reason = 'user'
+    store.appendEvent({ item: RUN_ITEM, mark: 'stop', text: `run stopped · user${aborted}` })
+    return finish()
+  }
+
+  /** Why the run must stop now, if it must: a user stop or a usage limit, from any node or item. */
+  const finishIfStopping = (): StartResult | null => {
+    if (run.usageLimit !== undefined) {
+      const { resetsAt } = run.usageLimit
+      state.status = 'stopped'
+      state.reason = 'usage-limit'
+      if (resetsAt) state.resetsAt = resetsAt.toISOString()
+      store.appendEvent({ item: RUN_ITEM, mark: 'stop', text: `run stopped · usage-limit · ${resetsAt ? `resets ${state.resetsAt}` : 'reset time unknown'}` })
+      return finish()
+    }
+    return supervisor.isStopping || runStop.signal.aborted ? stop() : null
+  }
+  const run: RunContext = { flow, repo, runHome, state, store, sessionLauncher, supervisor, stopSignal: runStop.signal, locks: new Map(), isDryRun, printTrace: onLinePrinted, sessionStop,
+    resumingForEaches: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
+  const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state) }
+
+  try {
+    /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
+    let forEachFailure: string | undefined
+    for (let i = findResumeIndex(flow.nodes, state.nodes); i < flow.nodes.length; i++) {
+      const node = flow.nodes[i]
+      const stopped = finishIfStopping()
+      if (stopped) return stopped
+      if (forEachFailure !== undefined && !node.continue_on_error) {
+        state.nodes[node.id].status = 'skipped'
+        store.appendEvent({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: forEachFailure })
+        store.writeState(state)
+        continue
+      }
+      if ('for_each' in node) {
+        const isDone = await runForEach(run, node)
+        const stopped = finishIfStopping()
+        if (stopped) return stopped
+        if (!isDone && !node.continue_on_error) {
+          const failure = state.nodes[node.id].failure ?? `${node.id} failed`
+          if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
+          forEachFailure = `${node.id} failed`
+        }
+        continue
+      }
+      const forEachesOverNode = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && readReferences(b.for_each)[0][0] === node.id)
+      const outcome = await runNode(run, node, topLevel, () => {
+        // A stubbed node's stub output is no item list: its for-each iterates over the stub item.
+        if (isDryRun && !isRunInDryRun(node)) return undefined
+        for (const block of forEachesOverNode) {
+          const list = parseItemList(block, buildTemplateScope(state))
+          if (!list.ok) return `for-each "${block.id}": ${list.error}`
+        }
+        return undefined
+      })
+      if (outcome === 'interrupted') return finishIfStopping() ?? stop()
+      if (outcome === 'failed' && !node.continue_on_error) {
+        const failure = state.nodes[node.id].failure ?? ''
+        if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
+        const target = sendBack(node, flow.nodes, state.nodes, failure)
+        if (target !== undefined) { i = target - 1; continue }
+        const why = node.retry_from === undefined ? `${node.id} failed` : `${node.id} failed · ${BUDGET_USED_UP}`
+        state.status = 'waiting'
+        state.reason = 'needs-you'
+        store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
+        return finish()
+      }
+    }
+    // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
+    const forEachesWithQuarantine = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
+    if (forEachFailure !== undefined || forEachesWithQuarantine.length) {
+      state.status = 'waiting'
+      state.reason = 'needs-you'
+      const why = forEachFailure ?? forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')
+      store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}, items are quarantined` })
+      return finish()
+    }
+    state.status = 'finished'
+    store.appendEvent({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
+    return finish()
+  } catch (err) {
+    // The orchestrator itself broke: record it as crashed, so the run can be resumed.
+    supervisor.stopAll(true)
+    state.status = 'stopped'
+    state.reason = 'crashed'
+    store.appendEvent({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed · ${(err as Error).message.split('\n')[0]}` })
+    return finish()
+  }
+}
+
+export async function resumeRun(
+  repo: string, runArg: string | undefined, isFlowChangeAccepted: boolean, sessionLauncher: SessionLauncher, onLinePrinted?: (line: string) => void,
+): Promise<StartResult> {
+  const started = Date.now()
+  const resolved = resolveRun(repo, runArg)
+  if (!resolved.ok) return resolved
+  const { runHome, state } = resolved
+  const pid = readLiveOrchestratorPid(runHome, state)
+  if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${state.id}`] }
+  if (state.status === 'finished') return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is finished; a finished run can't be resumed`] }
+  const flowPath = state.flowPath ?? join(repo, NAMES.flowsFolder, `${state.flowName}.yaml`)
+  if (!existsSync(flowPath)) return { ok: false, errors: [`${NAMES.cli}: the flow file ${flowPath} of run "${state.id}" is gone`] }
+  const loaded = loadFlow(flowPath)
+  if (!loaded.ok) return { ok: false, errors: [`${NAMES.cli}: ${flowPath} has flow errors:`, ...loaded.errors.map((e) => `  - ${e}`)] }
+  const flow = loaded.flow
+  const snapshotPath = join(runHome, 'flow.yaml')
+  if (!existsSync(snapshotPath)) return { ok: false, errors: [`${NAMES.cli}: the flow snapshot ${snapshotPath} of run "${state.id}" is gone`] }
+  const snapshot = readFileSync(snapshotPath, 'utf8')
+  if (flow.source !== snapshot && !isFlowChangeAccepted) {
+    return { ok: false, errors: [
+      `${NAMES.cli}: the flow file ${flowPath} changed since run "${state.id}" started`,
+      `  to resume on the changed flow: ${NAMES.cli} resume ${state.id} --accept-flow-changes`,
+    ] }
+  }
+  const missing = findMissingWorkspace(repo, state)
+  if (missing.length) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" can't be resumed:`, ...missing.map((m) => `  - ${m}`)] }
+  const loginError = sessionLauncher.readLoginProblem()
+  if (loginError) return { ok: false, errors: [`${NAMES.cli}: ${loginError}`] }
+
+  for (const node of flow.nodes) state.nodes[node.id] ??= { status: 'pending', runs: 0 }
+  // A crashed orchestrator left its nodes running: they were interrupted as much as stopped ones were.
+  for (const node of Object.values(state.nodes)) {
+    for (const nodeState of [node, ...Object.values(node.items ?? {}).flatMap((item) => Object.values(item.nodes))]) {
+      if (nodeState.status === 'running') nodeState.status = 'interrupted'
+    }
+  }
+  state.status = 'running'
+  delete state.reason
+  delete state.resetsAt
+  delete state.endedAt
+  return drive(flow, repo, runHome, state, sessionLauncher, onLinePrinted ?? (() => {}), started, false, (store) => {
+    killStrays(runHome)
+    store.snapshotFlow(flow.source)
+    store.writeState(state)
+    store.appendEvent({ item: RUN_ITEM, mark: 'start', text: `run ${state.id} resumed on ${state.branch}` })
+  })
+}
+
+/** The recorded worktrees and branches a resume needs that no longer exist: the run's, and every started item's not yet done. */
+function findMissingWorkspace(repo: string, state: RunState): string[] {
+  const missing: string[] = []
+  const check = (what: string, worktree: string, branch: string): void => {
+    if (!existsSync(worktree)) missing.push(`${what} worktree ${worktree} is gone`)
+    if (!hasBranch(repo, branch)) missing.push(`${what} branch ${branch} is gone`)
+  }
+  check('the run', state.worktree, state.branch)
+  for (const node of Object.values(state.nodes)) {
+    for (const [id, item] of Object.entries(node.items ?? {})) {
+      if (item.startSha !== undefined && item.status !== 'done') check(`item ${id}'s`, item.worktree, item.branch)
+    }
+  }
+  return missing
+}
+
+/**
+ * Where a body picks up on resume: at its first node that hasn't completed. A node that failed
+ * with continue_on_error completed, unless it is a for-each: its quarantined items run again.
+ * Everything after the first node that didn't complete runs again.
+ */
+function findResumeIndex(body: TopLevelNode[], nodes: Record<string, NodeState>): number {
+  const at = body.findIndex((node) => {
+    const { status } = nodes[node.id]
+    return !(status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error && !('for_each' in node)))
+  })
+  return at === -1 ? body.length : at
+}
+
+interface RunContext {
+  flow: Flow, repo: string, runHome: string, state: RunState, store: Store
+  sessionLauncher: SessionLauncher, supervisor: Supervisor, stopSignal: AbortSignal
+  /** A dry run stubs every node but `dry_run: run` shells, and prints a trace through `trace`. */
+  isDryRun: boolean
+  printTrace: (line: string) => void
+  /** Set once an agent session hits its usage limit: the run stops. */
+  usageLimit?: { resetsAt?: Date }
+  /** Fires when the run stops, by the user or on a usage limit: every running session is stopped. */
+  sessionStop: AbortController
+  /** The for-eaches that already had items when the run resumed: they pick their items up again, once. */
+  resumingForEaches: Set<string>
+  /** This run's locks, by name: the item holding each, and the items behind it in arrival order. */
+  locks: Map<string, { holder?: string, behind: { item: string, admit: () => void }[] }>
+}
+
+/** Waits until `item` holds the lock `name`; items are let through first come, first served. */
+async function acquireLock(run: RunContext, name: string, item: string, node: string, n: number): Promise<void> {
+  const lock = run.locks.get(name) ?? { behind: [] }
+  run.locks.set(name, lock)
+  // An item resumed inside a locked section was given the lock before anything else ran.
+  if (lock.holder === item) return
+  if (lock.holder === undefined) {
+    lock.holder = item
+    run.state.locks = { ...run.state.locks, [name]: item }
+    return
+  }
+  run.store.appendEvent({ item, node, n, mark: 'wait', text: `waiting for lock ${name} · held by ${lock.holder}` })
+  await new Promise<void>((admit) => lock.behind.push({ item, admit }))
+}
+
+/** Hands the lock `name` to the item that has waited longest, if any. */
+function releaseLock(run: RunContext, name: string): void {
+  const lock = run.locks.get(name)!
+  const next = lock.behind.shift()
+  lock.holder = next?.item
+  // A stopping run keeps who held each lock on record: the grid of the stopped run still shows it.
+  if (!isStopping(run)) {
+    const locks = { ...run.state.locks }
+    if (next === undefined) delete locks[name]
+    else locks[name] = next.item
+    run.state.locks = locks
+  }
+  next?.admit()
+}
+
+/** Whether the run is stopping: by the user, or on a usage limit. */
+function isStopping(run: RunContext): boolean {
+  return run.supervisor.isStopping || run.stopSignal.aborted || run.usageLimit !== undefined
+}
+
+/**
+ * The caller: where a node runs, top-level in the run worktree or for one item in its item worktree.
+ * `startSha` is where an item started, for gate path filters; top-level nodes have none.
+ */
+interface Caller {
+  item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
+  /** The item branch a merge merges into the run branch; top-level nodes have none. */
+  branch?: string
+  /** Fires when the item's for-each runs past its timeout: the node is interrupted, as on a stop. */
+  deadline?: AbortSignal
+  /**
+   * The item worktree, when the node runs in the run worktree inside a lock block: a gate's path
+   * filter takes the item's own changes from here, not other items' merges into the run branch.
+   */
+  itemWorktree?: string
+}
+
+/**
+ * Runs one shell, gate or agent node and records its run. `checkOutput` may still fail a node
+ * whose command passed, by returning why. `interrupted` means the run is stopping.
+ */
+async function runNode(
+  run: RunContext, node: FlowNode, caller: Caller, checkOutput?: () => string | undefined,
+): Promise<'done' | 'failed' | 'skipped' | 'interrupted'> {
+  const { flow, state, store, sessionLauncher, supervisor, stopSignal } = run
+  const { item } = caller
+  const nodeState = caller.nodes[node.id]
+  // An interrupted node runs again on resume without charging its budget.
+  const isContinuing = nodeState.status === 'interrupted'
+  if (isContinuing) nodeState.unchargedRuns = (nodeState.unchargedRuns ?? 0) + 1
+  nodeState.status = 'running'
+  nodeState.runs += 1
+  nodeState.startedAt = new Date().toISOString()
+  delete nodeState.endedAt
+  const n = nodeState.runs
+  store.writeState(state)
+  // A handler's caller already carries its own failure as last_failure.
+  const scope = { last_failure: nodeState.lastFailure ?? '', ...caller.scope() }
+  const when: RenderResult = node.when === undefined ? { ok: true, text: 'true' } : render(node.when, scope)
+  if (when.ok && when.text === 'false') {
+    nodeState.status = 'skipped'
+    nodeState.endedAt = new Date().toISOString()
+    store.appendEvent({ item, node: node.id, n, mark: 'skip', text: `when ${node.when} is false` })
+    store.writeState(state)
+    return 'skipped'
+  }
+  const fail = (text: string, failure: string): 'failed' => {
+    nodeState.status = 'failed'
+    nodeState.failure = failure
+    nodeState.endedAt = new Date().toISOString()
+    store.appendEvent({ item, node: node.id, n, mark: 'fail', text })
+    store.writeState(state)
+    return 'failed'
+  }
+  const pass = (text: string): 'done' | 'failed' => {
+    nodeState.status = 'done'
+    const outputError = checkOutput?.()
+    if (outputError !== undefined) return fail(outputError, outputError)
+    nodeState.endedAt = new Date().toISOString()
+    store.appendEvent({ item, node: node.id, n, mark: 'ok', text })
+    store.writeState(state)
+    return 'done'
+  }
+  /** Records the node as interrupted: it runs again on resume, without charging its budget. */
+  const interrupt = (text = 'interrupted'): 'interrupted' => {
+    nodeState.status = 'interrupted'
+    nodeState.endedAt = new Date().toISOString()
+    store.appendEvent({ item, node: node.id, n, mark: 'stop', text })
+    store.writeState(state)
+    return 'interrupted'
+  }
+  const whenError = !when.ok ? when.error
+    : when.stubbed ? undefined
+    : when.text !== 'true' ? `when must render true or false, got "${when.text}"`
+    : undefined
+  // A dry run can't decide a `when` over stub output; it walks the node, as more of the logic gets checked.
+  if (when.ok && when.stubbed) run.printTrace(formatTraceLine('STUBBED', item, node.id, `when ${node.when} renders stub output · taken as true`))
+  if (run.isDryRun) return dryRunNode(run, node, caller, scope, whenError, pass, fail)
+  const logFolder = store.makeLogFolder(item, node.id, n)
+  const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
+  if ('gate' in node) {
+    store.appendEvent({ item, node: node.id, n, mark: 'start', text: `gate ${node.gate}` })
+    if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
+    const changed = caller.startSha === undefined ? undefined : readChangedFiles(caller.itemWorktree ?? caller.worktree, caller.startSha)
+    const timeout = node.timeout ?? flow.defaults.timeout
+    const gateDeadline = timeout === undefined ? undefined : AbortSignal.timeout(parseDuration(timeout)!)
+    const signals = [stopSignal, caller.deadline, gateDeadline].filter((signal) => signal !== undefined)
+    const result = await runGate(flow.gates[node.gate], caller.worktree, logFolder, {
+      supervisor, item, node: node.id, signal: AbortSignal.any(signals), changedFiles: changed,
+      env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
+      onCheckSkipped: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
+    })
+    if (stopSignal.aborted || caller.deadline?.aborted) return interrupt()
+    if (gateDeadline?.aborted) return fail(`timed out after ${timeout}`, `timed out after ${timeout}`)
+    if (!result.ok) return fail(`check ${result.checkId} failed`, `check ${result.checkId} failed\n${result.failure}`)
+    return pass(`gate ${node.gate} passed`)
+  }
+  if ('merge' in node) {
+    store.appendEvent({ item, node: node.id, n, mark: 'start', text: `merge ${caller.branch} into ${state.branch}` })
+    if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
+    // A merge always runs in the run worktree, whichever caller it is called from.
+    const at: Caller = { ...caller, worktree: state.worktree }
+    nodeState.preSha = runGit(at.worktree, 'rev-parse', 'HEAD')
+    nodeState.mergedSha = ''
+    const merged = mergeBranch(at.worktree, caller.branch!, commitMessage)
+    writeFileSync(join(logFolder, 'combined.log'), merged.ok ? '' : merged.output + '\n')
+    if (merged.ok) {
+      nodeState.mergedSha = merged.sha
+      return pass(`merged ${merged.sha.slice(0, 7)}`)
+    }
+    // A conflict: the on_failure handlers are a rescue, run in the run worktree with the merge in progress.
+    const conflict = `merge conflict in ${merged.conflicts.join(', ')}`
+    store.writeState(state)
+    if (await runHandlers(run, node, at, conflict) === 'interrupted') return interrupt()
+    const concluded = concludeMerge(at.worktree, merged.conflicts, commitMessage, nodeState.preSha)
+    if (!concluded.ok) return fail(`${conflict} · ${concluded.reason} · merge aborted`, `${conflict}\n${concluded.reason}`)
+    nodeState.mergedSha = concluded.sha
+    return pass(`conflict resolved · merged ${concluded.sha.slice(0, 7)}`)
+  }
+  if ('agent' in node) {
+    let prompt = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.prompt, scope)
+    const env: Record<string, string> = {}
+    for (const [name, value] of Object.entries(node.env ?? {})) {
+      const rendered = render(value, scope)
+      if (rendered.ok) env[name] = rendered.text
+      else if (prompt.ok) prompt = rendered
+    }
+    if (!prompt.ok) {
+      store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'agent' })
+      return fail(`not rendered · ${prompt.error}`, prompt.error)
+    }
+    // A session that was interrupted left its work behind; the fresh one picks it up.
+    if (isContinuing) prompt = { ok: true, text: `${prompt.text}\n\n${CONTINUE_HINT}` }
+    store.appendEvent({ item, node: node.id, n, mark: 'start', text: isContinuing ? 'agent session · continuing' : 'agent session' })
+    const timeout = node.timeout ?? flow.defaults.timeout
+    const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
+    const session = await sessionLauncher.run({ prompt: prompt.text, cwd: caller.worktree, env, logFolder, timeoutMs,
+      onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
+      signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
+      supervisor, item, node: node.id,
+    })
+    nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: session.turns, durationMs: session.durationMs }]
+    // A user stop leaves the session's changes uncommitted for resume.
+    if (session.outcome !== 'success' && (supervisor.isStopping || stopSignal.aborted || caller.deadline?.aborted)) return interrupt()
+    const sha = commitIfChanged(caller.worktree, commitMessage)
+    const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+    // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
+    if (session.outcome === 'usage-limit') {
+      run.usageLimit ??= { resetsAt: session.resetsAt }
+      run.sessionStop.abort()
+      const resets = session.resetsAt ? `resets ${session.resetsAt.toISOString()}` : 'reset time unknown'
+      return interrupt(`usage limit · ${resets}${committed}`)
+    }
+    // A session stopped because another one hit the usage limit: its work is committed, its run not charged.
+    if (session.outcome !== 'success' && run.usageLimit !== undefined) return interrupt(`stopped · usage limit${committed}`)
+    if (session.outcome !== 'success') {
+      const failure = session.outcome === 'timeout' ? `timed out after ${timeout}`
+        : `session ${session.outcome}${session.output ? `: ${session.output}` : ''}`
+      return fail(`${failure}${committed}`, failure)
+    }
+    nodeState.output = session.output
+    return pass(`session success${committed}`)
+  }
+  const env: Record<string, string> = {}
+  let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
+  for (const [name, value] of Object.entries(node.env ?? {})) {
+    const rendered = render(value, scope)
+    if (rendered.ok) env[name] = rendered.text
+    else if (command.ok) command = rendered
+  }
+  // Set last: a node's env can't pretend this is a dry run.
+  env[`${NAMES.envPrefix}DRY_RUN`] = '0'
+  let result: CommandResult
+  if (command.ok) {
+    writeFileSync(join(logFolder, 'command.sh'), command.text + '\n')
+    store.appendEvent({ item, node: node.id, n, mark: 'start', text: `$ ${command.text}` })
+    const timeout = node.timeout ?? flow.defaults.timeout
+    result = await supervisor.run(command.text, {
+      cwd: caller.worktree, item, node: node.id, env: { ...process.env, ...env },
+      timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
+      signal: caller.deadline,
+    })
+    if (result.isInterrupted) {
+      writeFileSync(join(logFolder, 'combined.log'), result.combined)
+      return interrupt()
+    }
+    if (result.hasTimedOut) result.combined += `${result.combined && !result.combined.endsWith('\n') ? '\n' : ''}timed out after ${timeout}\n`
+    writeFileSync(join(logFolder, 'combined.log'), result.combined)
+  } else {
+    store.appendEvent({ item, node: node.id, n, mark: 'start', text: node.shell })
+    result = { exitCode: -1, stdout: '', combined: command.error, hasTimedOut: false, isInterrupted: false }
+  }
+  const sha = commitIfChanged(caller.worktree, commitMessage)
+  const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+  // A timeout is a failure even if the command caught TERM and exited 0.
+  if (result.exitCode !== 0 || result.hasTimedOut) {
+    const failure = readLastLines(result.combined)
+    const how = !command.ok ? 'not rendered' : result.hasTimedOut ? 'timed out' : `exit ${result.exitCode}`
+    return fail(`${how}${committed} · ${failure.split('\n').at(-1) ?? ''}`, failure)
+  }
+  nodeState.output = result.stdout.trim()
+  return pass(`exit 0${committed}`)
+}
+
+/** Appended to the prompt of an agent node that runs again after it was interrupted. */
+const CONTINUE_HINT = 'An earlier session on this work was interrupted before it finished. Continue it: read `git log` and `git status` first to see what was already done in this worktree, then finish the rest.'
+
+/**
+ * Runs one node of a dry run: prints what it would do and passes it with stub output.
+ * A template that doesn't render still fails it, so a broken flow is caught.
+ */
+async function dryRunNode(
+  run: RunContext, node: FlowNode, caller: Caller, scope: Record<string, unknown>, whenError: string | undefined,
+  pass: (text: string) => 'done' | 'failed', fail: (text: string, failure: string) => 'failed',
+): Promise<'done' | 'failed' | 'interrupted'> {
+  const nodeState = caller.nodes[node.id]
+  const trace = (tag: TraceTag, text: string): void => run.printTrace(formatTraceLine(tag, caller.item, node.id, text))
+  const failed = (error: string): 'failed' => fail(`not rendered · ${error}`, error)
+  if (whenError !== undefined) return failed(whenError)
+  const env: Record<string, string> = {}
+  let error: string | undefined
+  for (const [name, value] of Object.entries(('env' in node ? node.env : undefined) ?? {})) {
+    const rendered = render(value, scope)
+    if (rendered.ok) env[name] = rendered.text
+    else error ??= rendered.error
+  }
+  if (error !== undefined) return failed(error)
+  if ('shell' in node) {
+    const command = render(node.shell, scope)
+    if (!command.ok) return failed(command.error)
+    if (isRunInDryRun(node)) {
+      // Read-only, like discovery: it runs in the developer's own checkout, as no worktree exists,
+      // so a dry run tries the flow's scripts as they are there, committed or not.
+      const timeout = node.timeout ?? run.flow.defaults.timeout
+      const result = await run.supervisor.run(command.text, {
+        cwd: run.repo, item: caller.item, node: node.id,
+        env: { ...process.env, ...env, [`${NAMES.envPrefix}DRY_RUN`]: '1' },
+        timeoutMs: timeout === undefined ? undefined : parseDuration(timeout)!,
+        signal: run.stopSignal,
+      })
+      if (run.stopSignal.aborted) {
+        nodeState.status = 'interrupted'
+        return 'interrupted'
+      }
+      trace('RUN', `$ ${command.text}   (dry_run: run) · exit ${result.exitCode}${result.hasTimedOut ? ' · timed out' : ''}`)
+      if (result.exitCode !== 0 || result.hasTimedOut) {
+        const failure = readLastLines(result.combined)
+        return fail(`exit ${result.exitCode} · ${failure.split('\n').at(-1) ?? ''}`, failure)
+      }
+      nodeState.output = result.stdout.trim()
+      return pass('exit 0')
+    }
+    trace('STUBBED', `$ ${command.text}`)
+    nodeState.isStubbed = true
+    return pass('stubbed')
+  }
+  if ('agent' in node) {
+    const prompt = render(node.prompt, scope)
+    if (!prompt.ok) return failed(prompt.error)
+    trace('STUBBED', ['agent prompt:', ...prompt.text.trimEnd().split('\n').map((line) => `    ${line}`)].join('\n'))
+    nodeState.isStubbed = true
+    return pass('stubbed')
+  }
+  if ('gate' in node) {
+    trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)
+    return pass('stubbed')
+  }
+  trace('STUBBED', `merge ${caller.branch} into ${run.state.branch} · pass`)
+  nodeState.preSha = run.state.lastGreen
+  nodeState.mergedSha = run.state.lastGreen
+  return pass('stubbed')
+}
+
+/** Whether a dry run runs this node for real: a `dry_run: run` shell. */
+function isRunInDryRun(node: TopLevelNode): boolean {
+  return 'shell' in node && node.dry_run === 'run'
+}
+
+/** A gate's check tree on one line: in order with `→`, together with `|`. */
+function describeChecks(checks: CheckOrGroup[], isParallel = false): string {
+  const parts = checks.map((check) => 'run' in check ? check.id
+    : 'parallel' in check ? `(${describeChecks(check.parallel, true)})`
+    : `(${describeChecks(check.checks)})`)
+  return parts.join(isParallel ? ' | ' : ' → ')
+}
+
+/** The one item a dry run's for-each over a stubbed node iterates over. */
+const STUB_ITEM = 'stub'
+
+/** The stub item's fields: any `{{item.*}}` the list would have given is stub output. */
+function buildStubFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const stub = (target: Record<string, unknown>, key: string | symbol): unknown =>
+    Object.hasOwn(target, key) ? target[key as string] : typeof key === 'string' ? new Stub() : undefined
+  return new Proxy(fields, {
+    getOwnPropertyDescriptor: (target, key) => Object.getOwnPropertyDescriptor(target, key)
+      ?? (typeof key === 'string' ? { value: stub(target, key), configurable: true, enumerable: false, writable: false } : undefined),
+    get: stub,
+  })
+}
+
+interface Item { id: string, dependsOn: string[], fields: Record<string, unknown> }
+
+/** The for-each's list: a JSON array of maps, each with a unique `id` and an optional `depends_on` list of ids. */
+function parseItemList(block: ForEachBlock, scope: Record<string, unknown>): { ok: true, items: Item[] } | { ok: false, error: string } {
+  const rendered = render(block.for_each, scope)
+  if (!rendered.ok) return rendered
+  let list: unknown
+  try {
+    list = JSON.parse(rendered.text)
+  } catch (err) {
+    return { ok: false, error: `the item list is not valid JSON: ${(err as Error).message}` }
+  }
+  if (!Array.isArray(list)) return { ok: false, error: 'the item list must be a JSON array' }
+  const items: Item[] = []
+  const seen = new Set<string>()
+  for (const [i, entry] of list.entries()) {
+    const at = `item ${i + 1}`
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return { ok: false, error: `${at} must be a map` }
+    const fields = entry as Record<string, unknown>
+    if (fields.id === undefined) return { ok: false, error: `${at} has no id` }
+    if (typeof fields.id !== 'string' && typeof fields.id !== 'number') return { ok: false, error: `${at}: id must be a string or a number` }
+    const id = String(fields.id)
+    // The id names the item's worktree and log folder, so it must be one safe path segment.
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || id === '.' || id === '..' || id === RUN_ITEM) {
+      return { ok: false, error: `${at}: id "${id}" may only use letters, digits, ".", "_" and "-", and can't be "${RUN_ITEM}"` }
+    }
+    if (seen.has(id)) return { ok: false, error: `duplicate item id "${id}"` }
+    seen.add(id)
+    const deps = fields.depends_on ?? []
+    if (!Array.isArray(deps) || !deps.every((d) => typeof d === 'string' || typeof d === 'number')) {
+      return { ok: false, error: `item "${id}": depends_on must be a list of ids` }
+    }
+    items.push({ id, dependsOn: deps.map(String), fields })
+  }
+  return { ok: true, items }
+}
+
+/**
+ * Runs a for-each: each item's body in its own item worktree, at most `concurrency` at once, an
+ * item only once every item it depends on is done. Returns whether every item is done.
+ */
+async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean> {
+  const { runHome, state, store } = run
+  const blockState = state.nodes[block.id]
+  blockState.status = 'running'
+  blockState.runs += 1
+  const n = blockState.runs
+  const fail = (text: string): false => {
+    blockState.status = 'failed'
+    blockState.failure = text
+    store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text })
+    store.writeState(state)
+    return false
+  }
+  const when: RenderResult = block.when === undefined ? { ok: true, text: 'true' } : render(block.when, buildTemplateScope(state))
+  if (when.ok && when.text === 'false') {
+    blockState.status = 'skipped'
+    store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'skip', text: `when ${block.when} is false` })
+    store.writeState(state)
+    return true
+  }
+  if (!when.ok) return fail(`not rendered · ${when.error}`)
+  if (when.stubbed) run.printTrace(formatTraceLine('STUBBED', RUN_ITEM, block.id, `when ${block.when} renders stub output · taken as true`))
+  else if (when.text !== 'true') return fail(`when must render true or false, got "${when.text}"`)
+  // In a dry run, a for-each over a stubbed node iterates over the one stub item.
+  const source = run.flow.nodes.find((node) => node.id === readReferences(block.for_each)[0][0])
+  const isStubbed = run.isDryRun && (source === undefined || !isRunInDryRun(source))
+  const list = isStubbed
+    ? { ok: true as const, items: [{ id: STUB_ITEM, dependsOn: [], fields: { id: STUB_ITEM } }] }
+    : parseItemList(block, buildTemplateScope(state))
+  if (!list.ok) return fail(list.error)
+  if (run.isDryRun) run.printTrace(formatTraceLine('', RUN_ITEM, block.id, `for-each over ${list.items.length} item${list.items.length === 1 ? '' : 's'}: ${list.items.map((i) => i.id).join(' ')}`))
+
+  // On resume the items are the ones the run already has: done items stay done, the rest run again.
+  // A for-each that work was sent back before, in the same run, starts over on a fresh list.
+  const isResuming = run.resumingForEaches.delete(block.id)
+  const items: Record<string, ItemState> = isResuming ? blockState.items! : {}
+  blockState.items = items
+  if (isResuming) {
+    for (const item of Object.values(items)) {
+      for (const node of flattenLockBlocks(block.nodes)) item.nodes[node.id] ??= { status: 'pending', runs: 0 }
+      if (item.status === 'done') continue
+      // A quarantined item gets a fresh budget: none of its runs so far count.
+      if (item.status === 'quarantined') for (const node of Object.values(item.nodes)) node.unchargedRuns = node.runs
+      // A bad item branch is still bad; every other reason to give the item up is looked at again.
+      if (!item.reason?.startsWith('item_branch')) delete item.failure
+      item.status = 'pending'
+      delete item.reason
+    }
+  }
+  /** Which item each rendered item branch belongs to: two items can't share one. */
+  const branchOwners = new Map<string, string>()
+  for (const { id, dependsOn, fields } of isResuming ? [] : list.items) {
+    const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...buildTemplateScope(state), item: fields })
+    const owner = branch.ok ? branchOwners.get(branch.text) : undefined
+    if (branch.ok && owner === undefined) branchOwners.set(branch.text, id)
+    items[id] = {
+      status: 'pending',
+      fields,
+      dependsOn,
+      branch: branch.ok ? branch.text : '',
+      worktree: join(runHome, 'worktrees', id),
+      nodes: Object.fromEntries(flattenLockBlocks(block.nodes).map((node) => [node.id, { status: 'pending', runs: 0 }])),
+      ...(!branch.ok && { failure: `item_branch: ${branch.error}` }),
+      ...(owner !== undefined && { failure: `item_branch: "${branch.ok ? branch.text : ''}" is already item ${owner}'s branch` }),
+    }
+  }
+  store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `for-each over ${Object.keys(items).length} items` })
+
+  /** Gives an item up, and every pending item that depends on it, directly or not. */
+  const quarantine = (id: string, reason: string): void => {
+    const item = items[id]
+    item.status = 'quarantined'
+    item.reason = reason
+    if (item.startedAt !== undefined) item.endedAt = new Date().toISOString()
+    const kept = item.startSha === undefined || run.isDryRun ? '' : ' · worktree kept'
+    store.appendEvent({ item: id, mark: 'fail', text: `quarantined: ${reason}${kept}` })
+    for (const [other, dependent] of Object.entries(items)) {
+      if (dependent.status === 'pending' && dependent.dependsOn.includes(id)) quarantine(other, `depends on quarantined ${id}`)
+    }
+  }
+  for (const [id, item] of Object.entries(items)) {
+    if (item.status !== 'pending') continue
+    if (item.failure !== undefined) { quarantine(id, item.failure); continue }
+    const missing = item.dependsOn.find((d) => !(d in items))
+    if (missing !== undefined) quarantine(id, `missing dependency ${missing}`)
+  }
+  for (const cycle of findDependencyCycles(items)) {
+    const path = [...cycle, cycle[0]].join(' → ')
+    store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `dependency cycle ${path}` })
+    // EventMark the whole cycle first, so no item in it is reported as merely depending on another.
+    const fresh = cycle.filter((id) => items[id].status === 'pending')
+    for (const id of fresh) items[id].status = 'running'
+    for (const id of fresh) quarantine(id, `deadlock: dependency cycle ${path}`)
+  }
+  store.writeState(state)
+
+  // An item stopped inside a locked section takes its lock back before any other item may enter,
+  // and starts first, so it finishes the section before anything else waits on it.
+  const holders = Object.entries(items).filter(([, item]) => item.status === 'pending' && item.heldLock !== undefined)
+  for (const [id, item] of holders) {
+    const lock = run.locks.get(item.heldLock!) ?? { behind: [] }
+    run.locks.set(item.heldLock!, lock)
+    lock.holder ??= id
+  }
+  const order = [...holders, ...Object.entries(items).filter(([, item]) => item.heldLock === undefined || item.status !== 'pending')]
+
+  const concurrency = block.concurrency ?? 1
+  const running = new Map<string, Promise<void>>()
+  // Past its timeout, the for-each interrupts its running items and starts no more.
+  const deadline = new AbortController()
+  const timer = block.timeout === undefined ? undefined : setTimeout(() => deadline.abort(), parseDuration(block.timeout)!)
+  try {
+    for (;;) {
+      for (const [id, item] of order) {
+        if (running.size >= concurrency || isStopping(run) || deadline.signal.aborted) break
+        if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
+        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal).finally(() => running.delete(id)))
+      }
+      if (!running.size) break
+      await Promise.race(running.values())
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+  // A stopping run starts no more items: those not yet started stay pending, for resume.
+  if (isStopping(run)) {
+    blockState.status = 'interrupted'
+    store.writeState(state)
+    return false
+  }
+  // Items not done stay pending, so that resume runs them again.
+  if (deadline.signal.aborted) return fail(`timed out after ${block.timeout}`)
+  // Nothing is running, so whatever is still pending can never start.
+  const stuck = Object.keys(items).filter((id) => items[id].status === 'pending')
+  if (stuck.length) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'fail', text: `deadlock: ${stuck.join(', ')} can never start` })
+  for (const id of stuck) {
+    if (items[id].status === 'pending') quarantine(id, `deadlock: waiting on ${items[id].dependsOn.filter((d) => items[d].status !== 'done').join(', ')}`)
+  }
+
+  const quarantined = Object.keys(items).filter((id) => items[id].status === 'quarantined')
+  if (quarantined.length) return fail(`${quarantined.length} of ${Object.keys(items).length} items quarantined: ${quarantined.join(', ')}`)
+  blockState.status = 'done'
+  store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: `${Object.keys(items).length} items done` })
+  store.writeState(state)
+  return true
+}
+
+/** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
+async function runItem(
+  run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
+  isStubItem = false, deadline?: AbortSignal,
+): Promise<void> {
+  const { repo, state, store } = run
+  item.status = 'running'
+  // A resumed item already has its worktree, where it left off.
+  if (item.startSha === undefined) {
+    try {
+      if (!run.isDryRun) addItemWorktree(repo, item.worktree, item.branch, state.lastGreen)
+    } catch (err) {
+      item.failure = (err as Error).message
+      quarantine(id, 'item worktree not created')
+      store.writeState(state)
+      return
+    }
+    // Set only once the item worktree exists: it marks an item whose work is kept.
+    item.startSha = state.lastGreen
+    item.startedAt = new Date().toISOString()
+    store.appendEvent({ item: id, mark: 'start', text: `item on ${item.branch} from ${item.startSha.slice(0, 7)}` })
+  } else {
+    store.appendEvent({ item: id, mark: 'start', text: `item resumed on ${item.branch}` })
+  }
+  store.writeState(state)
+  const caller: Caller = {
+    item: id,
+    worktree: item.worktree,
+    nodes: item.nodes,
+    startSha: item.startSha,
+    branch: item.branch,
+    deadline,
+    scope: () => {
+      const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
+      return { ...buildTemplateScope(state), ...buildNodeScope(item.nodes), item: isStubItem ? buildStubFields(fields) : fields }
+    },
+  }
+  // The body as it runs, each node with the locked section it belongs to, if any.
+  const body = listSections(block.nodes).map(({ node, sectionId, lock, isBlock }) => ({
+    node, section: sectionId === undefined ? undefined : { id: sectionId, lock: lock!, isBlock },
+  }))
+  /** The locked section this item is inside, holding its lock, and the nodes of it whose last run failed. */
+  let held: { id: string, lock: string, n: number, failedNodes: Set<string> } | undefined
+  /** Leaves the locked section: the lock goes to the next item, and the last green commit moves up if everything passed. */
+  const leaveLockedSection = (): void => {
+    if (held === undefined) return
+    const { id: section, lock, n, failedNodes: red } = held
+    held = undefined
+    delete item.heldLock
+    // The lock goes to the next item even if recording the exit throws.
+    try {
+      const isGreen = red.size === 0
+      let text = `lock ${lock} released`
+      if (isGreen && !run.isDryRun) {
+        state.lastGreen = runGit(state.worktree, 'rev-parse', 'HEAD')
+        text += ` · last green ${state.lastGreen.slice(0, 7)}`
+      }
+      if (item.nodes[section].status === 'running') item.nodes[section].status = isGreen ? 'done' : 'failed'
+      store.appendEvent({ item: id, node: section, n, mark: isGreen ? 'ok' : 'fail', text })
+    } finally {
+      releaseLock(run, lock)
+    }
+    store.writeState(state)
+  }
+  const nodes = body.map((b) => b.node)
+  /** Gives the item up: it is quarantined, its failure kept for a human. */
+  const giveUp = (failure: string, reason: string): void => {
+    leaveLockedSection()
+    item.failure = failure
+    quarantine(id, reason)
+    store.writeState(state)
+  }
+  /**
+   * Catches the item up before its retry target runs again. A catch-up that fails uses up the
+   * target's run it was for, and is done again while the target's budget lasts.
+   */
+  const catchUpBefore = async (target: number): Promise<'done' | 'interrupted' | { failure: string }> => {
+    const targetNode = nodes[target]
+    const targetState = item.nodes[targetNode.id]
+    for (;;) {
+      item.catchUpTarget = targetNode.id
+      store.writeState(state)
+      const caught = await catchUp(run, block, caller)
+      if (caught === 'interrupted') return caught
+      delete item.catchUpTarget
+      if (caught !== 'done') {
+        targetState.runs += 1
+        targetState.status = 'failed'
+        targetState.failure = caught.failure
+        targetState.lastFailure = caught.failure
+      }
+      store.writeState(state)
+      if (caught === 'done' || !hasBudgetLeft(targetNode, targetState)) return caught
+    }
+  }
+  try {
+    let start = findResumeIndex(nodes, item.nodes)
+    // An item stopped while catching up catches up again on resume, then runs its retry target.
+    if (item.catchUpTarget !== undefined) {
+      const target = nodes.findIndex((n) => n.id === item.catchUpTarget)
+      delete item.catchUpTarget
+      if (target !== -1) {
+        start = target
+        // A crash may have left the catch-up merge halfway.
+        if (!run.isDryRun) abortMergeInProgress(item.worktree)
+        const caught = block.catch_up && !run.isDryRun ? await catchUpBefore(target) : 'done'
+        if (caught === 'interrupted') return
+        if (caught !== 'done') return giveUp(caught.failure, BUDGET_USED_UP)
+      }
+    }
+    for (let i = start; i < body.length; i++) {
+      // Past the for-each's timeout, the item starts no more nodes: it is left to resume.
+      if (deadline?.aborted) return
+      const { node, section } = body[i]
+      if (held !== undefined && held.id !== section?.id) leaveLockedSection()
+      if (section !== undefined && held === undefined) {
+        const sectionState = item.nodes[section.id]
+        if (section.isBlock) {
+          sectionState.status = 'running'
+          sectionState.runs += 1
+        }
+        const n = section.isBlock ? sectionState.runs : sectionState.runs + 1
+        if (run.locks.get(section.lock)?.holder !== undefined) {
+          item.awaitedLock = section.lock
+          store.writeState(state)
+        }
+        await acquireLock(run, section.lock, id, section.id, n)
+        held = { id: section.id, lock: section.lock, n, failedNodes: new Set() }
+        // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
+        if (isStopping(run) || deadline?.aborted) return
+        delete item.awaitedLock
+        // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
+        item.heldLock = section.lock
+        if (section.isBlock) store.appendEvent({ item: id, node: section.id, n, mark: 'start', text: `lock ${section.lock}` })
+      }
+      // Nodes of a lock block run in the run worktree: they work on what was merged there.
+      const at = section?.isBlock ? { ...caller, worktree: state.worktree, itemWorktree: caller.worktree } : caller
+      const outcome = await runNode(run, node, at)
+      if (outcome === 'interrupted') return
+      // A node sent back to and passing on its next run no longer counts against the section.
+      if (outcome === 'failed') held?.failedNodes.add(node.id)
+      else held?.failedNodes.delete(node.id)
+      if (outcome === 'failed' && !node.continue_on_error) {
+        const failure = item.nodes[node.id].failure ?? ''
+        // A merge's handlers already ran, as its rescue.
+        if (!('merge' in node) && await runHandlers(run, node, at, failure) === 'interrupted') return
+        const target = sendBack(node, nodes, item.nodes, failure)
+        // The item leaves its locked section first, so no lock is held while it catches up.
+        if (target !== undefined && block.catch_up && !run.isDryRun) {
+          leaveLockedSection()
+          const caught = await catchUpBefore(target)
+          if (caught === 'interrupted') return
+          if (caught !== 'done') return giveUp(caught.failure, BUDGET_USED_UP)
+        }
+        if (target !== undefined) { i = target - 1; continue }
+        return giveUp(failure, node.retry_from === undefined ? `${node.id} failed` : BUDGET_USED_UP)
+      }
+    }
+    leaveLockedSection()
+  } finally {
+    // A stopping item lets go of its lock, so no item waits behind it forever.
+    if (held !== undefined) releaseLock(run, held.lock)
+    // An item the run stopped in the middle of, or its for-each's timeout, is still to do.
+    if (item.status === 'running' && (isStopping(run) || deadline?.aborted)) item.status = 'pending'
+  }
+  item.status = 'done'
+  item.endedAt = new Date().toISOString()
+  let removed = 'worktree and branch removed'
+  try {
+    if (!run.isDryRun) removeItemWorktreeAndBranch(repo, item.worktree, item.branch)
+  } catch (err) {
+    removed = `worktree and branch not removed · ${(err as Error).message}`
+  }
+  store.appendEvent({ item: id, mark: 'ok', text: `item done · ${removed}` })
+  store.writeState(state)
+}
+
+const BUDGET_USED_UP = 'budget used up'
+
+/**
+ * Merges the last green commit into an item branch, in its worktree, before its retry target runs
+ * again. A conflict runs the for-each's catch_up_on_failure handlers there; if they clear it, the
+ * merge is committed, otherwise it is aborted and the catch-up fails.
+ */
+async function catchUp(run: RunContext, block: ForEachBlock, caller: Caller): Promise<'done' | 'interrupted' | { failure: string }> {
+  const { state, store } = run
+  const { item, worktree } = caller
+  const green = state.lastGreen
+  const message = `catch up: ${state.id}/${item}`
+  const preSha = runGit(worktree, 'rev-parse', 'HEAD')
+  let merged: ReturnType<typeof mergeBranch>
+  try {
+    merged = mergeBranch(worktree, green, message)
+  } catch (err) {
+    // A merge git refused to start, such as over untracked files it would overwrite.
+    const failure = `catch-up not started · ${(err as Error).message}`
+    store.appendEvent({ item, mark: 'fail', text: failure })
+    return { failure }
+  }
+  if (merged.ok) {
+    store.appendEvent({ item, mark: 'ok', text: `caught up with last green ${green.slice(0, 7)}` })
+    return 'done'
+  }
+  const conflict = `catch-up conflict in ${merged.conflicts.join(', ')}`
+  if (await runHandlers(run, block, caller, conflict, block.catch_up_on_failure ?? []) === 'interrupted') {
+    abortMergeInProgress(worktree)
+    return 'interrupted'
+  }
+  const concluded = concludeMerge(worktree, merged.conflicts, message, preSha)
+  if (!concluded.ok) {
+    store.appendEvent({ item, mark: 'fail', text: `${conflict} · ${concluded.reason} · catch-up aborted` })
+    return { failure: `${conflict}\n${concluded.reason}` }
+  }
+  store.appendEvent({ item, mark: 'ok', text: `conflict resolved · caught up with last green ${green.slice(0, 7)}` })
+  return 'done'
+}
+
+/**
+ * Sends a failed node's work back to its retry target while the target's max_runs budget lasts,
+ * and gives the target the failure as its last_failure. Returns the target's index in the body,
+ * or undefined when the node has no retry_from or the budget is used up.
+ */
+function sendBack(node: TopLevelNode, body: TopLevelNode[], nodes: Record<string, NodeState>, failure: string): number | undefined {
+  if (node.retry_from === undefined) return undefined
+  const target = body.findIndex((n) => n.id === node.retry_from)
+  const targetState = nodes[node.retry_from]
+  if (!hasBudgetLeft(body[target], targetState)) return undefined
+  targetState.lastFailure = failure
+  return target
+}
+
+/** Whether a retry target may run again: its charged runs are fewer than its max_runs. */
+function hasBudgetLeft(target: TopLevelNode, targetState: NodeState): boolean {
+  return targetState.runs - (targetState.unchargedRuns ?? 0) < (target.max_runs ?? 1)
+}
+
+/**
+ * Runs a failed node's on_failure handlers in its caller (same item, same worktree), with the
+ * failure as their last_failure. Whether a handler passes or fails, the node's failure still counts.
+ */
+async function runHandlers(run: RunContext, node: TopLevelNode, caller: Caller, failure: string, ids = node.on_failure ?? []): Promise<'done' | 'interrupted'> {
+  for (const id of ids) {
+    const handler = run.flow.handlers.find((h) => h.id === id)!
+    caller.nodes[id] ??= { status: 'pending', runs: 0 }
+    const outcome = await runNode(run, handler, { ...caller, scope: () => ({ ...caller.scope(), last_failure: failure }) })
+    if (outcome === 'interrupted') return 'interrupted'
+  }
+  return 'done'
+}
+
+/** Each cycle in the pending items' dependencies, as the ids around it. */
+function findDependencyCycles(items: Record<string, ItemState>): string[][] {
+  const cycles: string[][] = []
+  const done = new Set<string>()
+  const visit = (id: string, path: string[]): void => {
+    const at = path.indexOf(id)
+    if (at !== -1) { cycles.push(path.slice(at)); return }
+    if (done.has(id) || items[id]?.status !== 'pending') return
+    for (const dep of items[id].dependsOn) visit(dep, [...path, id])
+    done.add(id)
+  }
+  for (const id of Object.keys(items)) visit(id, [])
+  return cycles
+}
+
+/** The status and output of every node that has run. */
+function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknown> {
+  const scope: Record<string, unknown> = {}
+  for (const [id, node] of Object.entries(nodes)) {
+    // A merge's own rescue handlers see its pre_sha while it still runs.
+    if (node.status === 'pending' || (node.status === 'running' && node.preSha === undefined)) continue
+    scope[id] = { status: node.status, output: node.status !== 'done' ? '' : node.isStubbed ? new Stub() : node.output ?? '' }
+    if (node.preSha !== undefined) Object.assign(scope[id] as object, { pre_sha: node.preSha, merged_sha: node.mergedSha ?? '' })
+  }
+  return scope
+}
+
+/** What templates can see: inputs, the run, and the status and output of every node that has run. */
+function buildTemplateScope(state: RunState): Record<string, unknown> {
+  const scope = buildNodeScope(state.nodes)
+  scope.inputs = state.inputs
+  scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree }
+  return scope
+}
+
+/** For templates the flow loader has already checked can always render. */
+function renderOrThrow(text: string, scope: Record<string, unknown>): string {
+  const rendered = render(text, scope)
+  if (!rendered.ok) throw new Error(rendered.error)
+  return rendered.text
+}
+
+export function readState(runHome: string): RunState | null {
+  const path = join(runHome, 'state.json')
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as RunState : null
+}
+
+/**
+ * A run with this id already has a run home, finished or not: never clobber it, since its run
+ * branch may hold merges not yet pushed. Say how to clean it up.
+ */
+function buildRunExistsErrors(earlier: RunState, runHome: string): string[] {
+  return [
+    `${NAMES.cli}: a run "${earlier.id}" already exists (${earlier.status}${earlier.reason ? ` · ${earlier.reason}` : ''})`,
+    '  to start over, remove it first:',
+    `    git worktree remove --force ${earlier.worktree}`,
+    `    git branch -D ${earlier.branch}`,
+    `    rm -rf ${runHome}`,
+  ]
+}
+
+/** The pid of the orchestrator driving this run, if it is alive. */
+export function readLiveOrchestratorPid(runHome: string, state: RunState): number | null {
+  const pid = readRunProcesses(runHome)?.pid
+  return state.status === 'running' && pid !== undefined && isAlive(pid) ? pid : null
+}
+
+/**
+ * A run still marked `running` whose orchestrator is dead has crashed: kill the strays it left
+ * behind and record it as `stopped / crashed`, so that resuming it is enough.
+ */
+export function reconcileCrashed(runHome: string, state: RunState): void {
+  if (state.status !== 'running' || readLiveOrchestratorPid(runHome, state) !== null) return
+  const killed = killStrays(runHome)
+  state.status = 'stopped'
+  state.reason = 'crashed'
+  // The orchestrator's last write is as close as we get to when it died.
+  state.endedAt ??= statSync(join(runHome, 'state.json')).mtime.toISOString()
+  const store = new RunStore(runHome)
+  store.writeState(state)
+  const strays = killed.length ? ` · killed ${killed.length} stray process group${killed.length > 1 ? 's' : ''}` : ''
+  store.appendEvent({ item: RUN_ITEM, mark: 'stop', text: `run stopped · crashed${strays}` })
+}
+
+/** A run read from its run home, with a crashed one already recorded as `stopped / crashed`. */
+export interface StoredRun { runHome: string, state: RunState }
+
+function readRun(runHome: string): StoredRun | null {
+  const state = readState(runHome)
+  if (!state) return null
+  reconcileCrashed(runHome, state)
+  return { runHome, state }
+}
+
+/** Every run of this repo, newest first. */
+export function listRuns(repo: string): StoredRun[] {
+  const root = buildRunsRoot(repo)
+  return (existsSync(root) ? readdirSync(root) : [])
+    .map((id) => readRun(join(root, id)))
+    .filter((r): r is StoredRun => r !== null)
+    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+}
+
+export type ResolveResult = ({ ok: true } & StoredRun) | { ok: false, errors: string[] }
+
+/** `<run>` is optional when the repo has exactly one unfinished run. */
+export function resolveRun(repo: string, runArg?: string): ResolveResult {
+  if (runArg) {
+    if (runArg !== basename(runArg) || runArg.startsWith('.')) return { ok: false, errors: [`${NAMES.cli}: "${runArg}" is not a run id`] }
+    const run = readRun(join(buildRunsRoot(repo), runArg))
+    return run ? { ok: true, ...run } : { ok: false, errors: [`${NAMES.cli}: no run "${runArg}"`] }
+  }
+  const runs = listRuns(repo)
+  const unfinished = runs.filter((r) => r.state.status !== 'finished')
+  if (unfinished.length === 1) return { ok: true, ...unfinished[0] }
+  if (unfinished.length === 0) {
+    if (runs.length === 0) return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, and no run to name`] }
+    return { ok: false, errors: [`${NAMES.cli}: no unfinished run in this repo, name one:`, ...runs.map((r) => `  ${r.state.id}`)] }
+  }
+  return { ok: false, errors: [`${NAMES.cli}: more than one unfinished run, name one:`, ...unfinished.map((r) => `  ${r.state.id}`)] }
+}
