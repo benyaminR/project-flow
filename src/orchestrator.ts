@@ -1,14 +1,15 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
-import type { SessionLauncher } from './agent.ts'
+import type { AgentResult, SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
+import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, type QuestionsRead } from './questions.ts'
 import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
 import { isAlive, killStrays, readRunProcesses, Supervisor, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
@@ -460,12 +461,26 @@ async function runNode(
     store.appendEvent({ item, node: node.id, n, mark: 'start', text: isContinuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
-    const session = await sessionLauncher.run({ prompt: prompt.text, cwd: caller.worktree, env, logFolder, timeoutMs,
-      onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
-      signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
-      supervisor, item, node: node.id,
-    })
-    nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: session.turns, durationMs: session.durationMs }]
+    const launch = async (text: string, folder: string, continuedSessionId?: string): Promise<AgentResult> => {
+      const result = await sessionLauncher.run({ prompt: text, cwd: caller.worktree, env, logFolder: folder, timeoutMs,
+        onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
+        signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
+        supervisor, item, node: node.id, writesQuestions: node.writes_questions, continuedSessionId,
+      })
+      nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
+      return result
+    }
+    let session = await launch(prompt.text, logFolder)
+    // An unreadable question list goes back to the same session with what was wrong, at most MAX_QUESTION_CORRECTIONS times.
+    let questions: QuestionsRead | undefined
+    for (let correction = 1; session.outcome === 'success' && node.writes_questions; correction++) {
+      questions = readQuestions(session.output, caller.worktree)
+      if (questions.ok || correction > MAX_QUESTION_CORRECTIONS || session.sessionId === undefined) break
+      const folder = join(logFolder, `correction-${correction}`)
+      mkdirSync(folder, { recursive: true })
+      store.appendEvent({ item, node: node.id, n, mark: 'start', text: `questions unreadable · correction ${correction} of ${MAX_QUESTION_CORRECTIONS} · ${questions.error}` })
+      session = await launch(buildCorrection(questions.error), folder, session.sessionId)
+    }
     // A user stop leaves the session's changes uncommitted for resume.
     if (session.outcome !== 'success' && (supervisor.isStopping || stopSignal.aborted || caller.deadline?.aborted)) return interrupt()
     const sha = commitIfChanged(caller.worktree, commitMessage)
@@ -483,6 +498,11 @@ async function runNode(
       const failure = session.outcome === 'timeout' ? `timed out after ${timeout}`
         : `session ${session.outcome}${session.output ? `: ${session.output}` : ''}`
       return fail(`${failure}${committed}`, failure)
+    }
+    if (questions !== undefined) {
+      if (!questions.ok) return fail(`questions unreadable · ${questions.error}${committed}`, questions.error)
+      nodeState.output = JSON.stringify(questions.questions)
+      return pass(`${questions.questions.length} questions${committed}`)
     }
     nodeState.output = session.output
     return pass(`session success${committed}`)
