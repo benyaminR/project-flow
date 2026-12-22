@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { listAllRuns, type StoredRun } from './orchestrator.ts'
+import { buildRunView } from './run-view.ts'
 import type { RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
@@ -14,6 +15,9 @@ export interface RunRow { id: string, status: RunState['status'], reason: string
 
 /** The runs of one repo; `path` is null for an older run that doesn't say which repo it is from. */
 export interface RepoGroup { path: string | null, name: string, runs: RunRow[] }
+
+/** The run the app shows, by the repo group it is listed under and its id; null when none is selected. */
+let shown: { repo: string, run: string } | null = null
 
 function buildRunRow({ state }: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(state), line: describeRun(state) }
@@ -78,10 +82,10 @@ function addRepo(folder: string): void {
   if (!repos.includes(repo)) writeAddedRepos([...repos, repo])
 }
 
-function buildRepoGroups(): RepoGroup[] {
+function buildRepoGroups(runs: (StoredRun & { repoKey: string })[]): RepoGroup[] {
   const groups = new Map<string, RepoGroup>()
   for (const repo of readAddedRepos()) groups.set(repo, { path: repo, name: basename(repo), runs: [] })
-  for (const run of listAllRuns()) {
+  for (const run of runs) {
     const key = run.state.repo ?? run.repoKey
     let group = groups.get(key)
     if (!group) {
@@ -101,6 +105,7 @@ function send(message: unknown): void {
 const POLL_MS = 300
 
 let lastSent = ''
+let lastSentView = ''
 
 /** The runs that needed you when the run homes were last read, by repo and id; null before the first read. */
 let neededYou: Set<string> | null = null
@@ -119,26 +124,39 @@ function sendNeedsYou(groups: RepoGroup[]): void {
   neededYou = now
 }
 
-/** Sends the run list when it changed since it was last sent. */
+/** Sends the run list, and the view of the run the app shows, each when it changed since it was last sent. */
 function sendRuns(): void {
-  const groups = buildRepoGroups()
+  const runs = listAllRuns()
+  const groups = buildRepoGroups(runs)
   sendNeedsYou(groups)
   const message = JSON.stringify({ type: 'runs', repos: groups })
-  if (message === lastSent) return
-  lastSent = message
-  process.stdout.write(message + '\n')
+  if (message !== lastSent) {
+    lastSent = message
+    process.stdout.write(message + '\n')
+  }
+  const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
+  if (run === undefined) return
+  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run.state)))
+  if (view === lastSentView) return
+  lastSentView = view
+  process.stdout.write(view + '\n')
 }
 
 function receive(line: string): void {
-  let message: { type?: unknown, path?: unknown } | null
+  let message: { type?: unknown, path?: unknown, repo?: unknown, run?: unknown } | null
   try {
-    message = JSON.parse(line) as { type?: unknown, path?: unknown } | null
+    message = JSON.parse(line) as typeof message
   } catch {
     send({ type: 'error', text: 'The helper got a message that is not JSON.' })
     return
   }
   if (message?.type === 'add-repo' && typeof message.path === 'string' && message.path) {
     addRepo(message.path)
+    sendRuns()
+  }
+  if (message?.type === 'show-run') {
+    shown = typeof message.repo === 'string' && typeof message.run === 'string' ? { repo: message.repo, run: message.run } : null
+    lastSentView = ''
     sendRuns()
   }
 }

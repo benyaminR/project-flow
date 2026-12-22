@@ -263,3 +263,207 @@ nodes:
   assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you'), [])
   await endHelper(helper)
 })
+
+interface ViewNode { id: string, label: string, status: string, output: string | null, runs: number, time: string, logs: string[], items: { done: number, total: number } | null }
+
+/** Asks the helper for one run's view, as the app does when the run is selected, and waits for the view that `check` accepts. */
+async function showRun(helper: LiveHelper, repo: TestRepo, run: string, what: string, check: (m: Record<string, unknown>) => boolean = () => true): Promise<Record<string, unknown>> {
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  helper.send({ type: 'show-run', repo: repo.dir, run })
+  return helper.waitForMessage(what, (m) => m.type === 'run' && m.id === run && check(m))
+}
+
+test('a run without a for-each is a chain of its top-level nodes, each by its label or else its id', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - { id: read_repo, shell: echo read, label: Read the repo }
+  - { id: write_spec, shell: echo written }
+`)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.equal(view.sentence, 'Finished.')
+  assert.equal(view.detail, 'Nothing needs you.')
+  assert.equal(view.needsYou, false)
+  assert.equal(view.graph, null)
+  assert.deepEqual((view.nodes as ViewNode[]).map((n) => [n.id, n.label, n.status]), [['read_repo', 'Read the repo', 'done'], ['write_spec', 'write_spec', 'done']])
+  await endHelper(helper)
+})
+
+interface ViewItem { id: string, title: string, status: string, now: string, x: number, y: number, near: string[], waitsFor: string[], then: string[], nodes: ViewNode[] }
+interface ViewGraph { width: number, height: number, items: ViewItem[], edges: { from: string, to: string, x1: number, y1: number, x2: number, y2: number, gaveUp: boolean }[], focus: { x: number, y: number, width: number, height: number } | null }
+
+const DIAMOND = `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    label: Find the work
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes","depends_on":["a"]},{"id":"c","title":"Friends","depends_on":["a"]},{"id":"d","title":"Potluck","depends_on":["b","c"]}]'
+  - id: build
+    label: Build
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true", label: Do the work }
+  - { id: open_pr, shell: echo opened }
+`
+
+test('a for-each is one node of the strip that counts its items, and its items are a graph of named boxes, left to right', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', DIAMOND)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.deepEqual((view.nodes as ViewNode[]).map((n) => [n.label, n.status, n.items]),
+    [['Find the work', 'done', null], ['Build', 'done', { done: 4, total: 4 }], ['open_pr', 'done', null]])
+  assert.equal(view.sentence, 'Finished.')
+  assert.equal(view.detail, 'All 4 items are done. Nothing needs you.')
+  const graph = view.graph as ViewGraph
+  // Boxes 182 × 48, columns 52 apart, rows 12 apart; each column centred on the tallest.
+  assert.deepEqual(graph.items.map((i) => [i.id, i.title, i.status, i.x, i.y]),
+    [['a', 'Sign up', 'done', 0, 30], ['b', 'Recipes', 'done', 234, 0], ['c', 'Friends', 'done', 234, 60], ['d', 'Potluck', 'done', 468, 30]])
+  assert.equal(graph.width, 650)
+  assert.equal(graph.height, 108)
+  assert.deepEqual(graph.edges.find((e) => e.from === 'a' && e.to === 'c'), { from: 'a', to: 'c', x1: 182, y1: 54, x2: 234, y2: 84, gaveUp: false })
+  assert.equal(graph.edges.length, 4)
+  await endHelper(helper)
+})
+
+test('an item that gave up needs you: the sentence names it, what it holds back is dashed, the graph opens on it, and its panel lists its nodes and logs', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes","depends_on":["a"]},{"id":"c","title":"Friends"}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: prepare, shell: "true", label: Prepare }
+      - { id: work, shell: 'test "{{item.id}}" != a', label: Do the work }
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.equal(view.sentence, 'Needs you: Sign up gave up.')
+  assert.equal(view.detail, '1 of 3 done. 1 more is held back by it. Nothing else can run.')
+  assert.equal(view.needsYou, true)
+  const graph = view.graph as ViewGraph
+  assert.deepEqual(graph.items.map((i) => [i.id, i.status, i.now]), [['a', 'gaveUp', 'gave up at Do the work'], ['b', 'held', 'held back by Sign up'], ['c', 'done', '']])
+  assert.equal(graph.edges.find((e) => e.from === 'a')?.gaveUp, true)
+  assert.deepEqual(graph.focus, { x: 0, y: 0, width: 182, height: 48 })
+  const a = graph.items.find((i) => i.id === 'a')!
+  assert.deepEqual(a.nodes.map((n) => [n.id, n.label, n.status, n.runs, n.logs]), [
+    ['prepare', 'Prepare', 'done', 1, [join(repo.runHome('hello'), 'logs', 'a', 'prepare-1')]],
+    ['work', 'Do the work', 'gaveUp', 1, [join(repo.runHome('hello'), 'logs', 'a', 'work-1')]],
+  ])
+  assert.match(a.nodes[0].time, /^\d+s$/)
+  assert.deepEqual([a.waitsFor, a.then, a.near], [[], ['Recipes'], ['a', 'b']])
+  const b = graph.items.find((i) => i.id === 'b')!
+  assert.deepEqual([b.waitsFor, b.then, b.near], [['Sign up'], [], ['b', 'a']])
+  assert.deepEqual(b.nodes.map((n) => [n.id, n.status, n.runs, n.time, n.logs]), [['prepare', 'pending', 0, '', []], ['work', 'pending', 0, '', []]])
+  await endHelper(helper)
+})
+
+test('a running item shows only the node it is at, and the graph opens on it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes","depends_on":["a"]}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: prepare, shell: "true", label: Prepare }
+      - { id: work, shell: 'touch "$HOME/ready"; sleep 300', label: Do the work }
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const helper = startHelper(repo)
+
+  try {
+    const view = await showRun(helper, repo, 'hello', 'the running view', (m) => (m.graph as ViewGraph | null)?.items[0]?.status === 'running')
+    assert.equal(view.sentence, '1 item in progress.')
+    assert.equal(view.detail, '0 of 2 done. Nothing needs you.')
+    assert.equal(view.needsYou, false)
+    const graph = view.graph as ViewGraph
+    assert.deepEqual(graph.items.map((i) => [i.id, i.status, i.now]), [['a', 'running', 'Do the work'], ['b', 'pending', '']])
+    assert.deepEqual(graph.items[0].nodes.map((n) => [n.id, n.status]), [['prepare', 'done'], ['work', 'running']])
+    assert.deepEqual(graph.focus, { x: 0, y: 0, width: 182, height: 48 })
+  } finally {
+    live.child.kill('SIGINT')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+test('a top-level node that ran shows what came out of it, how often and how long it ran, and its log folders', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', DIAMOND)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  const [discover, build, openPr] = view.nodes as ViewNode[]
+  assert.equal(openPr.output, 'opened')
+  assert.equal(openPr.runs, 1)
+  assert.match(openPr.time, /^\d+s$/)
+  assert.deepEqual(openPr.logs, [join(repo.runHome('hello'), 'logs', 'run', 'open_pr-1')])
+  assert.match(discover.output!, /"title":"Sign up"/)
+  assert.equal(build.output, null)
+  await endHelper(helper)
+})
+
+test('a run at work on a top-level node says which, by its label, and that nothing needs you', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - { id: research, shell: echo done, label: Research }
+  - { id: hang, shell: 'touch "$HOME/ready"; sleep 300', label: Write the spec }
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const helper = startHelper(repo)
+
+  try {
+    const view = await showRun(helper, repo, 'hello', 'the running view', (m) => (m.nodes as ViewNode[])[1]?.status === 'running')
+    assert.equal(view.sentence, 'Working on Write the spec.')
+    assert.equal(view.detail, 'Nothing needs you.')
+    assert.deepEqual((view.nodes as ViewNode[]).map((n) => [n.label, n.status]), [['Research', 'done'], ['Write the spec', 'running']])
+  } finally {
+    live.child.kill('SIGINT')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+test('items in a dependency cycle are still drawn, as items that gave up', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","depends_on":["b"]},{"id":"b","depends_on":["a"]}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true" }
+`)
+  repo.cli('start', 'hello')
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.status]), [['a', 'gaveUp'], ['b', 'gaveUp']])
+  await endHelper(helper)
+})

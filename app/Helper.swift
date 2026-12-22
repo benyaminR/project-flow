@@ -114,6 +114,10 @@ private final class Lines: @unchecked Sendable {
 /** The helper process, alive as long as the app: closing its stdin when the app ends ends it too. */
 @MainActor @Observable final class Helper {
   var repos: [RepoGroup] = []
+  /** The run the app shows, ready to draw; the helper sends it again whenever it changes. */
+  var run: RunView?
+  /** The run the app asked to see, so a screen that goes away clears only its own. */
+  private var shown: Picked?
   /** Why there is no helper: the shell, Node or the clone, in one sentence. */
   var failure: HelperFailure?
   var isStarting = true
@@ -149,7 +153,9 @@ private final class Lines: @unchecked Sendable {
       let d = h.availableData
       if d.isEmpty { h.readabilityHandler = nil; Task { @MainActor in self?.isGone = true }; return }
       for line in lines.take(d) {
-        if let m = try? JSONDecoder().decode(Message.self, from: line) { Task { @MainActor in self?.receive(m) } }
+        guard let m = try? JSONDecoder().decode(Message.self, from: line) else { continue }
+        if m.type == "run" { if let r = try? JSONDecoder().decode(RunView.self, from: line) { Task { @MainActor in self?.run = r } } }
+        else { Task { @MainActor in self?.receive(m) } }
       }
     }
     do { try process.run() } catch { isGone = true; return }
@@ -181,6 +187,17 @@ private final class Lines: @unchecked Sendable {
   func send(_ message: [String: String]) {
     guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
     try? input.write(contentsOf: data + Data([10]))
+  }
+
+  /** Asks for one run's view; the helper sends it again whenever it changes. */
+  func showRun(repo: String, run: String) {
+    shown = Picked(repo: repo, run: run); send(["type": "show-run", "repo": repo, "run": run])
+  }
+
+  /** Stops the view of this run, unless another run was asked for since. */
+  func hideRun(repo: String, run: String) {
+    guard shown == Picked(repo: repo, run: run) else { return }
+    shown = nil; self.run = nil; send(["type": "show-run"])
   }
 
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }

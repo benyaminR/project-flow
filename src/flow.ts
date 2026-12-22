@@ -7,6 +7,8 @@ import { readReferences } from './template.ts'
 /** What every node and block may set: when it runs, and what happens when it fails. */
 export interface NodeCommon {
   id: string
+  /** A readable name the app shows instead of the id. */
+  label?: string
   when?: string
   continue_on_error?: boolean
   timeout?: string
@@ -38,7 +40,7 @@ export interface MergeNode extends NodeCommon { merge: Record<string, never> }
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode
 
 /** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
-export interface LockBlock { id: string, lock: string, nodes: FlowNode[] }
+export interface LockBlock { id: string, label?: string, lock: string, nodes: FlowNode[] }
 
 /** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
 export interface ForEachBlock extends NodeCommon {
@@ -87,7 +89,7 @@ export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge']
-const COMMON_KEYS = ['id', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
+const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
   agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions'],
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
@@ -98,7 +100,7 @@ const NODE_KEYS: Record<string, string[]> = {
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
  * `continue_on_error` and `timeout` go on its nodes. No block takes `retry_from`, which names a node.
  */
-const LOCK_BLOCK_KEYS = ['id', 'lock', 'nodes']
+const LOCK_BLOCK_KEYS = ['id', 'label', 'lock', 'nodes']
 const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
@@ -226,6 +228,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (seen.has(node.id)) errors.push(`duplicate id "${node.id}"`)
       seen.add(node.id)
     }
+    if (node.label !== undefined && (typeof node.label !== 'string' || node.label.trim() === '')) errors.push(`${label}: label must be a non-empty string`)
     if ('nodes' in node) {
       for (const key of Object.keys(node)) if (!BLOCK_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
       const kinds = ['for_each', 'lock'].filter((k) => k in node)

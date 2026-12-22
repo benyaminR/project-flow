@@ -1,0 +1,259 @@
+// The run view: one sentence on how the run is doing, a strip of the flow's top-level nodes, and
+// the items as a dependency graph with a panel for the one you click. Everything here is drawn
+// from what the helper sends, laid out already; the app only decides where to scroll.
+import AppKit
+import SwiftUI
+
+/** One run, ready to draw, as the helper sends it. */
+struct RunView: Decodable, Equatable {
+  let repo, id, sentence, detail: String; let needsYou: Bool; let nodes: [TopNode]; let graph: ItemGraph?
+}
+
+/** A top-level node: a node of the strip, and a box of the chain. A for-each counts its items. */
+struct TopNode: Decodable, Equatable, Identifiable {
+  let id, label, status: String; let items: Count?; let output: String?; let runs: Int; let time: String; let logs: [String]
+}
+struct Count: Decodable, Equatable { let done, total: Int }
+
+struct ItemNode: Decodable, Equatable, Identifiable { let id, label, status: String; let runs: Int; let time: String; let logs: [String] }
+struct GraphItem: Decodable, Equatable, Identifiable {
+  let id, title, status, now: String; let x, y: Double; let nodes: [ItemNode]; let waitsFor, then, near: [String]
+}
+struct GraphEdge: Decodable, Equatable { let from, to: String; let x1, y1, x2, y2: Double; let gaveUp: Bool }
+struct Focus: Decodable, Equatable { let x, y, width, height: Double }
+struct ItemGraph: Decodable, Equatable { let width, height: Double; let items: [GraphItem]; let edges: [GraphEdge]; let focus: Focus? }
+
+/** Done is quiet, running is blue, and only what needs you is orange. */
+func statusColor(_ status: String) -> Color { status == "running" ? .accentColor : status == "gaveUp" ? .orange : status == "done" ? .green : .secondary }
+
+struct StatusMark: View {
+  let status: String; @State private var spin = false; @Environment(\.accessibilityReduceMotion) private var still
+  var body: some View {
+    Group {
+      switch status {
+      case "done": Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.medium)
+      case "gaveUp": Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 17))
+      case "interrupted": Image(systemName: "pause.circle").foregroundStyle(.secondary).font(.system(size: 15))
+      case "skipped": Image(systemName: "minus").foregroundStyle(.tertiary)
+      case "running":
+        Circle().trim(from: 0, to: 0.75).stroke(Color.accentColor, style: .init(lineWidth: 1.75, lineCap: .round)).padding(1.5)
+          .rotationEffect(.degrees(spin ? 360 : 0))
+          .animation(still ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false), value: spin).onAppear { spin = true }.onDisappear { spin = false }
+      default: Circle().strokeBorder(.tertiary, style: .init(lineWidth: 1.5, dash: status == "held" ? [3, 2] : [])).padding(1)
+      }
+    }.frame(width: 18, height: 18).accessibilityLabel(status)
+  }
+}
+
+/** A named box of the graph or the chain; an item held back has a dashed outline. */
+struct Box: View {
+  let name, status, small: String; var width = 182.0, selected = false; @State private var hover = false
+  var body: some View {
+    let quiet = ["done", "pending", "held", "skipped", "interrupted"].contains(status), loud = ["running", "gaveUp"].contains(status)
+    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    HStack(spacing: 9) {
+      StatusMark(status: status)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(name).foregroundStyle(quiet ? .secondary : .primary)
+        if !small.isEmpty { Text(small).font(.system(size: 12)).foregroundStyle(loud ? statusColor(status) : Color.secondary).monospacedDigit() }
+      }.lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .font(.system(size: 13)).padding(.horizontal, 11).frame(width: width, height: 48)
+    .background { shape.fill(Color(nsColor: status == "done" ? .windowBackgroundColor : .controlBackgroundColor)); if loud { shape.fill(statusColor(status).opacity(0.12)) } }
+    .overlay {
+      shape.strokeBorder(loud ? statusColor(status) : hover ? Color.secondary : Color(nsColor: status == "held" ? .tertiaryLabelColor : .separatorColor),
+                         style: .init(lineWidth: 1, dash: status == "held" ? [4, 3] : []))
+    }
+    .overlay { if selected { shape.inset(by: -1.5).stroke(.primary, lineWidth: 2) } }
+    .contentShape(shape).onHover { hover = $0 }
+  }
+}
+
+/** What the panel shows: an item of the graph, or a top-level node. */
+enum PanelPick: Hashable { case item(String), node(String) }
+
+struct RunViewScreen: View {
+  let helper: Helper; let repo: String; let run: String
+  @State private var picked: PanelPick?; @State private var zoom = 1.0; @State private var pinchFrom: Double?
+  @State private var scroll = ScrollPosition(); @State private var room = CGSize.zero; @State private var arrived = false
+
+  var body: some View {
+    Group {
+      if let r = helper.run, r.repo == repo, r.id == run { content(r) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+    }
+    .onAppear { helper.showRun(repo: repo, run: run) }
+    .onDisappear { helper.hideRun(repo: repo, run: run) }
+  }
+
+  @ViewBuilder func content(_ r: RunView) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 8) {
+          if r.needsYou { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+          Text(r.sentence).font(.system(size: 22, weight: .semibold))
+        }
+        Text(r.detail).foregroundStyle(.secondary)
+      }.padding(.horizontal, 28).padding(.top, 20)
+      strip(r)
+      ScrollView([.horizontal, .vertical]) {
+        Group { if let g = r.graph { graph(g) } else { chain(r.nodes) } }
+          .padding(.horizontal, 28).padding(.vertical, 22).frame(minWidth: room.width, minHeight: room.height, alignment: .topLeading)
+      }
+      .scrollPosition($scroll)
+      .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; arrive(r) }
+      .onChange(of: r.graph?.focus) { arrive(r) }
+      .gesture(MagnifyGesture().onChanged { g in let from = pinchFrom ?? zoom; pinchFrom = from; zoom = min(2, max(0.3, from * g.magnification)) }.onEnded { _ in pinchFrom = nil })
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .inspector(isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } })) {
+      Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 460)
+    }
+    .toolbar {
+      ToolbarItem {
+        Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") { fit(r) }.keyboardShortcut("0")
+          .help("Show the whole graph, or go back to full size (⌘0)").disabled(r.graph?.items.isEmpty ?? true)
+      }
+    }
+    .onExitCommand { picked = nil }
+  }
+
+  /** The flow's top-level nodes; clicking one that ran shows what came out of it. */
+  func strip(_ r: RunView) -> some View {
+    HStack(spacing: 18) {
+      ForEach(r.nodes) { n in
+        let now = ["running", "gaveUp"].contains(n.status)
+        Button { pick(.node(n.id)) } label: {
+          HStack(spacing: 6) {
+            StatusMark(status: n.status)
+            Text(n.items.map { "\(n.label) \($0.done)/\($0.total)" } ?? n.label).fontWeight(now ? .semibold : .regular).foregroundStyle(now ? .primary : .secondary)
+          }.fixedSize()
+        }.buttonStyle(.plain).disabled(n.items != nil || n.runs == 0)
+      }
+    }.font(.system(size: 13)).padding(.horizontal, 28).padding(.top, 16)
+  }
+
+  /** A flow without a for-each: its top-level nodes as a vertical chain. */
+  func chain(_ nodes: [TopNode]) -> some View {
+    VStack(spacing: 0) {
+      ForEach(Array(nodes.enumerated()), id: \.element.id) { k, n in
+        if k > 0 { Rectangle().fill(.tertiary).frame(width: 1.5, height: 20) }
+        Button { pick(.node(n.id)) } label: {
+          Box(name: n.label, status: n.status, small: n.status == "running" ? n.time : "", width: 220, selected: picked == .node(n.id))
+        }.buttonStyle(.plain).disabled(n.runs == 0)
+      }
+    }
+  }
+
+  /** The items as boxes where the helper placed them; picking one fades everything not next to it. */
+  func graph(_ g: ItemGraph) -> some View {
+    let selected: String? = if case .item(let id) = picked { id } else { nil }
+    let near = g.items.first { $0.id == selected }.map { Set($0.near) }
+    return ZStack(alignment: .topLeading) {
+      if g.items.isEmpty { Text("The items show here once the run has found them.").foregroundStyle(.secondary) }
+      ForEach([false, true], id: \.self) { bad in
+        ForEach([false, true], id: \.self) { dim in
+          Path { p in
+            for e in g.edges where e.gaveUp == bad && (selected != nil && e.from != selected && e.to != selected) == dim {
+              let m = (e.x1 + e.x2) / 2
+              p.move(to: .init(x: e.x1, y: e.y1)); p.addCurve(to: .init(x: e.x2, y: e.y2), control1: .init(x: m, y: e.y1), control2: .init(x: m, y: e.y2))
+            }
+          }.stroke(bad ? Color.orange : Color(nsColor: .tertiaryLabelColor), lineWidth: 1.5).opacity(dim ? 0.25 : 1)
+        }
+      }
+      ForEach(g.items) { i in
+        Button { pick(.item(i.id)) } label: { Box(name: i.title, status: i.status, small: i.now, selected: selected == i.id) }
+          .buttonStyle(.plain).opacity(near.map { $0.contains(i.id) } ?? true ? 1 : 0.25).offset(x: i.x, y: i.y)
+      }
+    }
+    .frame(width: g.width, height: g.height, alignment: .topLeading)
+    .scaleEffect(zoom, anchor: .topLeading)
+    .frame(width: g.width * zoom, height: g.height * zoom, alignment: .topLeading)
+  }
+
+  @ViewBuilder func panel(_ r: RunView) -> some View {
+    switch picked {
+    case .item(let id): if let i = r.graph?.items.first(where: { $0.id == id }) { ItemPanel(item: i) }
+    case .node(let id): if let n = r.nodes.first(where: { $0.id == id }) { NodePanel(node: n) }
+    case nil: EmptyView()
+    }
+  }
+
+  func pick(_ p: PanelPick) { withAnimation(.snappy(duration: 0.2)) { picked = picked == p ? nil : p } }
+
+  /** A large graph opens centred on what is running or has given up. */
+  func arrive(_ r: RunView) {
+    guard !arrived, room.width > 0, let g = r.graph, !g.items.isEmpty else { return }
+    arrived = true
+    DispatchQueue.main.async { center(g) }
+  }
+
+  func center(_ g: ItemGraph) {
+    guard let f = g.focus else { scroll.scrollTo(point: .zero); return }
+    let x = (f.x + f.width / 2) * zoom + 28, y = (f.y + f.height / 2) * zoom + 22
+    scroll.scrollTo(point: .init(x: max(0, min(x - room.width / 2, g.width * zoom + 56 - room.width)),
+                                y: max(0, min(y - room.height / 2, g.height * zoom + 44 - room.height))))
+  }
+
+  /** Fit shows all of the graph; pressed again, it goes back to full size, centred on what is running. */
+  func fit(_ r: RunView) {
+    guard let g = r.graph, g.width > 0, g.height > 0 else { return }
+    let all = min(1, max(0.3, min((room.width - 56) / g.width, (room.height - 44) / g.height)))
+    if abs(zoom - all) < 0.001 && zoom != 1 { zoom = 1; DispatchQueue.main.async { center(g) } }
+    else { withAnimation(.snappy) { zoom = all }; scroll.scrollTo(point: .zero) }
+  }
+}
+
+/** Opens a log folder in Finder. */
+func openLogs(_ folder: String) { NSWorkspace.shared.open(URL(filePath: folder, directoryHint: .isDirectory)) }
+
+/** An item's nodes, how often and how long each ran, what it waits for and what comes after it. */
+struct ItemPanel: View {
+  let item: GraphItem
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(item.title).font(.title3.weight(.semibold))
+          if !item.now.isEmpty { Text(item.now).foregroundStyle(["running", "gaveUp"].contains(item.status) ? statusColor(item.status) : Color.secondary) }
+        }
+        VStack(spacing: 8) {
+          ForEach(item.nodes) { n in
+            HStack(spacing: 8) {
+              StatusMark(status: n.status); Text(n.label).foregroundStyle(n.status == "pending" ? .tertiary : .primary)
+              if n.runs > 0 { Text(n.runs == 1 ? "ran once" : "ran \(n.runs) times").foregroundStyle(.secondary) }
+              Spacer(); Text(n.time).foregroundStyle(.secondary).monospacedDigit()
+              if let last = n.logs.last { Button("Logs", systemImage: "folder") { openLogs(last) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Open this node's log files") }
+            }
+          }
+        }
+        Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
+          if !item.waitsFor.isEmpty { GridRow { Text("Waits for").foregroundStyle(.secondary); Text(item.waitsFor.joined(separator: ", ")) } }
+          if !item.then.isEmpty { GridRow { Text("Then").foregroundStyle(.secondary); Text(item.then.joined(separator: ", ")) } }
+        }
+      }.padding(20).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    }
+  }
+}
+
+/** A top-level node: what came out of it, and its log files. */
+struct NodePanel: View {
+  let node: TopNode
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(node.label).font(.title3.weight(.semibold))
+          Text([node.runs > 0 ? (node.runs == 1 ? "ran once" : "ran \(node.runs) times") : nil, node.time.isEmpty ? nil : node.time].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+        }
+        if let output = node.output, !output.isEmpty {
+          Text(output).font(.system(size: 12, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+        } else { Text("Nothing came out of it.").foregroundStyle(.secondary) }
+        ForEach(Array(node.logs.enumerated()), id: \.offset) { k, folder in
+          Button(node.logs.count > 1 ? "Open the logs of run \(k + 1)" : "Open the logs", systemImage: "folder") { openLogs(folder) }
+        }
+      }.padding(20).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+    }
+  }
+}
