@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PROTOTYPE: readable PR</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/github-markdown-css@5/github-markdown-light.css">
+<style>
+body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;padding-bottom:110px}
+.wrap{max-width:1216px;margin:auto;padding:24px 16px}
+h1.t{font-size:26px;font-weight:400;margin:0 0 8px}h1.t span{color:#59636e}
+.state{background:#1f883d;color:#fff;border-radius:99px;padding:5px 12px;font-weight:500;margin-right:8px}
+.meta{color:#59636e;padding-bottom:18px;border-bottom:1px solid #d1d9e0;margin-bottom:24px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 256px;gap:24px}
+.box{border:1px solid #d1d9e0;border-radius:6px}.hd{background:#f6f8fa;border-bottom:1px solid #d1d9e0;padding:8px 16px;color:#59636e;border-radius:6px 6px 0 0}
+.markdown-body{padding:16px;font-size:14px}
+.side div{border-bottom:1px solid #d1d9e0;padding:0 0 14px;margin-bottom:14px;color:#59636e;font-size:12px}.side b{display:block;margin-bottom:4px}
+.markdown-body .contains-task-list{padding-left:24px}.markdown-body .task-list-item{list-style:none}
+.markdown-body input[type=checkbox]{margin:0 .4em .25em -1.5em;vertical-align:middle;cursor:pointer}
+.pre{position:relative}.pre button{position:absolute;top:8px;right:8px;border:1px solid #d1d9e0;background:#f6f8fa;border-radius:6px;padding:3px 9px;cursor:pointer;font-size:12px}
+.mermaid{text-align:center;border:1px solid #d1d9e0;border-radius:6px;padding:12px;margin-bottom:16px;overflow:auto}.mermaid svg{max-width:100%}
+#bar{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111;color:#fff;border-radius:99px;padding:8px 10px;display:flex;gap:4px;box-shadow:0 6px 24px #0005;white-space:nowrap}
+#bar button{background:none;border:0;color:#bbb;font:inherit;padding:6px 12px;border-radius:99px;cursor:pointer}#bar button.on{background:#fff;color:#111;font-weight:600}
+@media(max-width:1000px){.cols{grid-template-columns:minmax(0,1fr)}.side{display:none}#bar button{padding:6px 8px;font-size:12px}}
+</style></head><body><div class="wrap">
+<h1 class="t">Spec: project-flow v1 (replace spec-run with YAML flows) <span>#37</span></h1>
+<div class="meta"><span class="state">Open</span> wants to merge into <code>main</code> · <span id="tasks"></span></div>
+<div class="cols"><div class="box"><div class="hd">Description · <span id="size"></span></div><div class="markdown-body" id="body"></div></div>
+<div class="side"><div><b>Reviewers</b>No reviews</div><div><b>Labels</b>None yet</div><div><b>Development</b>Closes #19</div></div></div></div>
+<div id="bar"></div>
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'
+mermaid.initialize({startOnLoad:false,theme:'default'})
+const pages=/*DATA*/null, body=document.getElementById('body'), bar=document.getElementById('bar')
+const current=()=>Math.max(0,pages.findIndex(p=>p.key===(new URLSearchParams(location.search).get('variant')??'A')))
+function countTasks(){const all=[...body.querySelectorAll('input[type=checkbox]')];document.getElementById('tasks').textContent=all.length?`${all.filter(c=>c.checked).length} of ${all.length} tasks`:'no tasks'}
+async function show(i){
+  i=(i+pages.length)%pages.length;const p=pages[i]
+  history.replaceState(null,'','?variant='+p.key);body.innerHTML=p.html;scrollTo(0,0)
+  document.getElementById('size').textContent=`${p.words} words before opening anything`
+  bar.innerHTML='';const add=(t,f,on)=>{const b=document.createElement('button');b.textContent=t;b.className=on?'on':'';b.onclick=f;bar.append(b)}
+  add('←',()=>show(i-1));pages.forEach((q,j)=>add(q.key==='today'?'Today':`${q.key} · ${q.name}`,()=>show(j),j===i));add('→',()=>show(i+1))
+  body.querySelectorAll('input[type=checkbox]').forEach(c=>{c.disabled=false;c.onchange=countTasks});countTasks()
+  const charts=[]
+  body.querySelectorAll('[data-type=mermaid],pre[lang=mermaid],.highlight-source-mermaid').forEach(s=>{
+    const raw=s.querySelector('[data-plain]')?.dataset.plain??s.textContent;const d=document.createElement('div');d.className='mermaid';d.textContent=raw.trim();s.replaceWith(d);charts.push(d)})
+  body.querySelectorAll('pre').forEach(pre=>{const w=document.createElement('div');w.className='pre';pre.replaceWith(w);w.append(pre);const b=document.createElement('button');b.textContent='Copy';b.onclick=()=>{navigator.clipboard.writeText(pre.textContent);b.textContent='Copied'};w.append(b)})
+  for(const [n,d] of charts.entries()){const {svg}=await mermaid.render(`m${Date.now()}${n}`,d.textContent);d.innerHTML=svg}
+  scrollTo(0,0)
+}
+addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;if(e.key==='ArrowLeft')show(current()-1);if(e.key==='ArrowRight')show(current()+1)})
+show(current())
+</script></body></html>
