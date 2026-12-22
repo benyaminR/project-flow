@@ -40,7 +40,7 @@ nodes:
   assert.ok(r.stdout.includes(`${repo.runHome('hello')}/logs/run/broken-1/`))
 })
 
-test('start on a terminal prints the same plain event lines and exit summary, with no grid and no redraw', () => {
+test('start on a terminal prints the same plain event lines and exit summary, with no redraw', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -71,6 +71,7 @@ nodes:
 
     assert.equal(r.code, 2, `${args.join(' ')}: ${r.stderr}${r.stdout}`)
   }
+  assert.match(repo.cli('start', 'hello', '--plain').stderr, /unknown flag "--plain"/)
   const usage = repo.cli('status').stderr
   assert.doesNotMatch(usage, /status|logs|runs/)
   assert.match(usage, /start .*resume .*stop/)
