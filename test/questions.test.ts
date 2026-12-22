@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { TestRepo } from './test-repo.ts'
+import { isKeptInRunHome } from '../src/questions.ts'
 
 const FLOW = `
 run_branch: pf/gaps
@@ -243,4 +244,15 @@ nodes:
 
   assert.equal(r.code, 2, r.stderr + r.stdout)
   assert.match(r.stderr, /node "gaps": writes_questions must be true or false/)
+})
+
+test('a file is kept in the run home only by its full path, and never in a worktree of the run, which is the repo', () => {
+  const home = '/runs/r1'
+  assert.equal(isKeptInRunHome('/runs/r1/designs/round-1/a/index.html', home), true)
+  assert.equal(isKeptInRunHome('/runs/r1/..notes.md', home), true)
+  assert.equal(isKeptInRunHome('designs/round-1/a/index.html', home), false)
+  assert.equal(isKeptInRunHome('/runs/r1/run/design.html', home), false)
+  assert.equal(isKeptInRunHome('/runs/r1/worktrees/12/design.html', home), false)
+  assert.equal(isKeptInRunHome('/runs/r2/designs/a.html', home), false)
+  assert.equal(isKeptInRunHome('/etc/hosts', home), false)
 })

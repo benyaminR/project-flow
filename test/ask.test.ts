@@ -603,3 +603,31 @@ test('a plan whose test setup names a backend that is not on the Mac is not show
   assert.notEqual(lookalike.cliWithEnv({ PLAN: join(lookalike.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 0)
   assert.match(lookalike.runFile('plan', 'events.log'), /not on this Mac: http:\/\/127\.shop\.example\.com:8080/)
 })
+
+test('a plan shows its design, kept in the run home, with each changed screen; a design kept in the repo is not shown', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', PLAN_APPROVAL)
+  const designs = join(repo.runHome('plan'), 'designs')
+  const design = {
+    screens: [
+      { id: 'orders', title: 'Orders', file: join(designs, 'round-1', 'b', 'orders.html'), from: 'picked' },
+      { id: 'receipt', title: 'Receipt', file: null, from: 'agents' },
+    ],
+  }
+  const plan = { ...PLAN_WITH_PATHS, test_setup: undefined, screens: [{ id: 'orders', title: 'Orders' }, { id: 'receipt', title: 'Receipt' }], design }
+  repo.scriptClaude({ sessions: [{ run: `mkdir -p ${designs}/round-1/b && echo '<html></html>' > ${designs}/round-1/b/orders.html && ${writePlanSession(plan).run}` }] })
+
+  assert.equal(repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 4)
+
+  const asked = JSON.parse(repo.runFile('plan', 'questions/run/approve_plan-1.json'))
+  assert.deepEqual(asked.questions[0].plan.design, design)
+
+  const inRepo = new TestRepo()
+  inRepo.writeFlow('plan', PLAN_APPROVAL)
+  const kept = { ...plan, design: { screens: [{ id: 'orders', title: 'Orders', file: 'designs/orders.html', from: 'attached' }] } }
+  inRepo.scriptClaude({ sessions: [{ run: `mkdir -p designs && echo '<html></html>' > designs/orders.html && ${writePlanSession(kept).run}` }] })
+  const r = inRepo.cliWithEnv({ PLAN: join(inRepo.runHome('plan'), 'plan.json') }, 'start', 'plan')
+  assert.notEqual(r.code, 0)
+  assert.equal(inRepo.runFileExists('plan', 'questions/run/approve_plan-1.json'), false)
+  assert.match(inRepo.runFile('plan', 'events.log'), /the design of Orders is not kept in the run home: designs\/orders\.html/)
+})

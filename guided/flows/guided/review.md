@@ -31,7 +31,9 @@ Fix what is real:
   booleans, one word for one concept, and no GLOSSARY *Avoid* word in a name, a string, a comment
   or a test title. A new term goes into `GLOSSARY.md` in the same change.
 - A known gap against a prototype that the issue names is in scope: the prototype wins on look and
-  motion.
+  motion. So is a known gap against the design of a screen the issue touches, listed in
+  `{{run.home}}/design.json` and kept in the run home: the design wins on look. A design never goes
+  into the repo.
 - Fix each known gap of the implement report below that the issue asks for.
 
 ## An earlier review

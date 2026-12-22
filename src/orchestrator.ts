@@ -12,7 +12,7 @@ import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl, type ChecklistGap } from './checklist.ts'
-import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
+import { MAX_QUESTION_CORRECTIONS, buildCorrection, isKeptInRunHome, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
@@ -639,7 +639,7 @@ async function runNode(
         let questions: QuestionsRead | undefined
         let turn: TurnRead | undefined
         for (let correction = 1; session.outcome === 'success' && (node.writes_questions || node.can_ask); correction++) {
-          const read = node.can_ask ? turn = readTurn(session.output, caller.worktree) : questions = readQuestions(session.output, caller.worktree)
+          const read = node.can_ask ? turn = readTurn(session.output, caller.worktree, run.runHome) : questions = readQuestions(session.output, caller.worktree)
           if (read.ok || correction > MAX_QUESTION_CORRECTIONS || session.sessionId === undefined) break
           const correctionFolder = join(folder, `correction-${correction}`)
           mkdirSync(correctionFolder, { recursive: true })
@@ -839,7 +839,7 @@ const PLAN_APPROVAL_OPTIONS = [
 ]
 
 /** The plan a plan approval shows, from its `plan` file. */
-function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, plan: unknown } | { ok: false, error: string } {
+function readPlan(node: AskNode, scope: Record<string, unknown>, runHome: string): { ok: true, plan: unknown } | { ok: false, error: string } {
   const rendered = render(node.plan!, scope)
   if (!rendered.ok) return rendered
   if (!existsSync(rendered.text)) return { ok: false, error: `there is no plan ${rendered.text}` }
@@ -861,10 +861,30 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
       const remote = findRemoteBackend(setup.text)
       if (remote !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${remote}` }
     }
+    const designError = findDesignError((plan as { design?: unknown }).design, runHome)
+    if (designError !== null) return { ok: false, error: `the plan ${rendered.text}: ${designError}` }
     return { ok: true, plan }
   } catch (err) {
     return { ok: false, error: `the plan ${rendered.text} is not valid JSON: ${(err as Error).message}` }
   }
+}
+
+/**
+ * What is wrong with a plan's design, or null: each changed screen has an `id` and a `title`, and its
+ * design's `file` is kept in the run home, never in the repo, or is null when the agents decide how it looks.
+ */
+function findDesignError(design: unknown, runHome: string): string | null {
+  if (design === undefined) return null
+  const screens = (design as { screens?: unknown } | null)?.screens
+  if (!Array.isArray(screens)) return '"design" needs its "screens"'
+  for (const [i, screen] of (screens as Record<string, unknown>[]).entries()) {
+    if (typeof screen !== 'object' || screen === null || typeof screen.id !== 'string' || typeof screen.title !== 'string') return `screen ${i + 1} of the design needs an "id" and a "title"`
+    if (screen.file === null || screen.file === undefined) continue
+    const file = String(screen.file)
+    if (!isKeptInRunHome(file, runHome)) return `the design of ${screen.title} is not kept in the run home: ${file}`
+    if (!existsSync(file)) return `the design of ${screen.title} is not there: ${file}`
+  }
+  return null
 }
 
 /** The first address in a test setup that is not on this Mac, or null: the tester never touches anything else. */
@@ -1084,7 +1104,7 @@ async function runAsk(
     }
     if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
     if (node.kind === 'plan') {
-      const plan = readPlan(node, scope)
+      const plan = readPlan(node, scope, runHome)
       if (!plan.ok) {
         store.appendEvent({ item, node: node.id, n: at, mark: 'start', text: 'ask' })
         return fail(`not rendered · ${plan.error}`, plan.error)

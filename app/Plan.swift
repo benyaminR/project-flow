@@ -1,4 +1,4 @@
-// The plan screen: the spec, what you get once it is merged, the plan's issues as a graph, and your
+// The plan screen: the spec, what you get once it is merged, the plan's issues as a graph, its design, and your
 // answers and the small things decided for you during planning. You approve and start, approve and
 // start later, or say what to change: in one issue, in the whole plan, or in an earlier answer.
 // Nothing is built before you approve; the spec and its issues are already on GitHub.
@@ -38,9 +38,16 @@ struct TestPath: Codable, Equatable, Identifiable {
 /** The test setup the plan wrote, the first time something is to be tested: approved with the plan. */
 struct TestSetup: Decodable, Equatable { let file: String; let text: String }
 
-/** A plan approval's plan: what you get, its issues, and the issues laid out as a graph by the helper; its test paths, or why it has none, and a new test setup. */
+/** A screen the plan changes, and the page in the run home that shows how it looks; no page when the agents decide. */
+struct DesignedScreen: Decodable, Equatable, Identifiable { let id: String; let title: String; let file: String?; let from: String? }
+
+/** How the screens the plan changes look: approved with the plan. */
+struct PlanDesign: Decodable, Equatable { let screens: [DesignedScreen] }
+
+/** A plan approval's plan: what you get, its issues, and the issues laid out as a graph by the helper; its design; its test paths, or why it has none, and a new test setup. */
 struct PlanShown: Decodable, Equatable {
   let summary: String; let issues: [PlanIssue]; let graph: ItemGraph?; let spec: PlanSpec?
+  let design: PlanDesign?
   let test_paths: [TestPath]?; let no_test_paths: String?; let test_setup: TestSetup?
   /** Small things the planning agent decided after its last round. */
   let decided: [String]?
@@ -78,6 +85,7 @@ struct PlanApprovalView: View {
           Text("\(plan.issues.count) \(plan.issues.count == 1 ? "issue" : "issues")").font(.title3.weight(.semibold))
           if let g = plan.graph { graph(g) }
           if let id = picked, let issue = plan.issues.first(where: { $0.id.description == id }) { issuePanel(issue) }
+          if let design = plan.design, !design.screens.isEmpty { designPanel(design) }
           testPaths(plan)
           if let setup = plan.test_setup { testSetup(setup) }
           if let planning {
@@ -138,6 +146,27 @@ struct PlanApprovalView: View {
         Button("Cancel") { changing = nil }
       }
     }
+  }
+
+  /** How each changed screen looks: open its page in the browser. A suggested design is approved with the plan, and a
+   * screen left to the agents says that nobody can check it. */
+  private func designPanel(_ design: PlanDesign) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Design").font(.title3.weight(.semibold))
+      if design.screens.contains(where: { $0.from == "suggested" }) {
+        Text("Suggested with the plan: approving the plan approves it.").font(.callout).foregroundStyle(.secondary)
+      }
+      ForEach(design.screens) { screen in
+        HStack(alignment: .firstTextBaseline) {
+          Text(screen.title).font(.headline)
+          if let file = screen.file {
+            Button("Open in the browser", systemImage: "safari") { NSWorkspace.shared.open(URL(filePath: file)) }.buttonStyle(.link)
+          } else {
+            Text("Left to the agents: they decide how it looks, and the tester can't check it.").font(.callout).foregroundStyle(.orange)
+          }
+        }
+      }
+    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
   }
 
   /** What will be tested, in plain steps: change, add or remove test paths here, and they are approved with the plan. */
