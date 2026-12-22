@@ -2,9 +2,9 @@
 // the items of its for-each as a laid-out dependency graph. The app draws it and holds no rules.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { listSections, parseFlow, type ForEachBlock, type TopLevelNode } from './flow.ts'
+import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
-import { buildLogFolderPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import { buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
@@ -64,6 +64,8 @@ export interface RunView {
   graph: ViewGraph | null
   /** The questions the run asks you and that you haven't answered yet. */
   questions: OpenQuestion[]
+  /** While the AI makes the changes for your gaps: every decision, and whether it needs work; null otherwise. */
+  changes: { decisions: { title: string, decision: string | null, needsWork: boolean }[] } | null
 }
 
 /** The size of a box, and the room between columns and between rows. */
@@ -244,6 +246,29 @@ function pickForEach(flow: TopLevelNode[], state: RunState): ForEachBlock | unde
     ?? blocks.findLast((b) => state.nodes[b.id]?.items !== undefined) ?? blocks[0]
 }
 
+/**
+ * The changes being made, while a node between an ask of gaps and its merge approval is at work:
+ * each gap's decision as it stands now, and whether it needs work.
+ */
+function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: string): RunView['changes'] {
+  if (state.status !== 'running') return null
+  const at = flow.findIndex((n) => 'ask' in n && n.kind === 'changes')
+  const approval = flow[at] as AskNode | undefined
+  if (approval?.gaps === undefined) return null
+  const from = flow.findIndex((n) => n.id === approval.gaps)
+  const gapsState = state.nodes[approval.gaps]
+  const isAtWork = flow.slice(from + 1, at).some((n) => state.nodes[n.id]?.status === 'running')
+  if (!isAtWork || gapsState?.decisions === undefined) return null
+  const path = buildQuestionPath(runHome, `${RUN_ITEM}/${approval.gaps}-${gapsState.runs}`)
+  if (!existsSync(path)) return null
+  const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number | string }[] }
+  const work = new Set((JSON.parse(gapsState.work ?? '[]') as { number: number | string }[]).map((w) => String(w.number)))
+  return { decisions: questions.map((q, i) => {
+    const decision = gapsState.decisions![i] ?? null
+    return { title: q.title, decision: Array.isArray(decision) ? decision.join(', ') : decision, needsWork: work.has(String(q.number ?? i + 1)) }
+  }) }
+}
+
 export function buildRunView(repo: string, { runHome, state }: StoredRun, needsYou: boolean): RunView {
   const flow = readFlowNodes(runHome)
   const events = readEvents(runHome)
@@ -266,5 +291,9 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
   const questions = readOpenQuestions(runHome, state)
-  return { type: 'run', repo, id: state.id, ...describeRun(state, flow, items, questions), needsYou, nodes, graph, questions }
+  const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
+  // While the changes are made, nothing needs you until they are ready to merge.
+  const described = changes === null ? describeRun(state, flow, items, questions)
+    : { sentence: 'Making your changes.', detail: 'Nothing needs you. You get a notification when they are ready to merge.' }
+  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, graph, questions, changes }
 }

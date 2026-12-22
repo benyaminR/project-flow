@@ -4,7 +4,9 @@
 # Per Unit: implement → gate → review → gate → simplify → merge under a lock → full gate.
 # After every Unit merged green: the names are fixed (and undone if the full gate is red), then the
 # spec review and the architecture review, then one session checks every finding and writes the
-# gaps as a list of questions, then the PR.
+# gaps as a list of questions, then the PR, as a draft. You decide on the gaps, one session makes
+# the changes, and once the full gate passed they are pushed, the PR leaves draft, and you approve
+# them before the merge.
 #
 # In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
 # then run
@@ -261,3 +263,36 @@ nodes:
       FINDINGS: "{{run.home}}/findings.md"                    # minor points and disproved findings
       DESCRIPTION: "{{describe.output}}"                      # Summary, Evidence and Merge Danger
       DESCRIPTION_STATUS: "{{describe.status}}"
+
+  # The gaps, one at a time in the app; each decision is written to the PR's checklist right away.
+  - id: decide
+    label: Gaps
+    kind: gaps
+    pr_checklist: true
+    ask: "{{check_findings.output}}"
+
+  # One session makes every decision that needs work, then one gate with three tries. None needs
+  # work: no session starts, and the merge approval comes next.
+  - id: changes
+    label: Changes
+    agent: prompts/changes.md
+    when: "{{decide.needs_work}}"
+    max_runs: 3
+    timeout: 90m
+  - id: changes_gate
+    gate: full
+    when: "{{decide.needs_work}}"
+    retry_from: changes
+  - id: push_changes                         # push, and the PR leaves draft
+    when: "{{inputs.pr}}"
+    shell: "node .project-flow/scripts/push-changes.mjs {{run.branch}}"
+
+  # The merge approval: "This isn't right", a gap decided now or a decision changed goes back to
+  # the same session, and the gate runs again.
+  - id: merge_approval
+    label: Merge approval
+    kind: changes
+    gaps: decide
+    ask:
+      question: Merge these changes?
+    retry_from: changes

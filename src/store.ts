@@ -39,6 +39,11 @@ export interface NodeState {
   round?: number
   /** Every round of questions a can_ask agent asked, with the user's answers; they stay with the agent. */
   rounds?: AgentRound[]
+  /** An ask of gaps: the gaps whose decision needs work, as JSON, and whether there is work for the changes. */
+  work?: string
+  needsWork?: boolean
+  /** An ask of gaps: the decision on each gap, as it stands now; null for one skipped. */
+  decisions?: (string | string[] | null)[]
   /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
   preSha?: string
   mergedSha?: string
@@ -180,8 +185,8 @@ export interface OpenQuestion {
   id: string, item: string, node: string, label: string
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
-  /** What kind of questions they are, so that the app picks the screen for them. */
-  kind?: 'gaps'
+  /** What kind of questions they are, so that the app picks the screen for them: gaps, or the merge approval of the changes. */
+  kind?: 'gaps' | 'changes'
   /** Its gaps are the PR checklist: each decision is written to the run branch's pull request right away. */
   prChecklist?: true
   questions: Record<string, unknown>[]

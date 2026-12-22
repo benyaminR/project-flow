@@ -9,6 +9,8 @@ struct RunView: Decodable, Equatable {
   let repo, id, sentence, detail: String; let needsYou: Bool; let nodes: [TopNode]; let graph: ItemGraph?
   /** The questions the run asks you that you haven't answered yet. */
   let questions: [OpenQuestion]
+  /** While the AI makes the changes for your gaps: your decisions. */
+  let changes: ChangesAtWork?
 }
 
 /** A top-level node: a node of the strip, and a box of the chain. A for-each counts its items. */
@@ -103,6 +105,10 @@ struct RunViewScreen: View {
       // Gaps fill the screen, one at a time; the strip and the graph come back once they are sent.
       if let gaps = r.questions.first(where: { $0.kind == "gaps" }) {
         GapsView(helper: helper, repo: repo, run: run, open: gaps).id(gaps.id)
+      } else if let approval = r.questions.first(where: { $0.kind == "changes" }) {
+        MergeApprovalView(helper: helper, repo: repo, run: run, open: approval).id(approval.id)
+      } else if let changes = r.changes {
+        ChangesAtWorkView(changes: changes)
       } else {
         if !r.questions.isEmpty {
           ScrollView {

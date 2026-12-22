@@ -411,7 +411,10 @@ const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !==
  * An answer from the app: saved in the run home, where a live run picks it up; a run that waits is
  * continued. A question that isn't open, or an answer that doesn't fit it, is refused and saves nothing.
  */
-async function saveAnswer(repo: string, id: string, questionId: string, { answers, comment, decided, attachments }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown }): Promise<void> {
+async function saveAnswer(
+  repo: string, id: string, questionId: string,
+  { answers, comment, decided, attachments, decisions }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown },
+): Promise<void> {
   const refuse = (error: string): void => send({ type: 'answer-refused', repo, run: id, question: questionId, errors: [error] })
   const run = findRun(repo, id)
   if (!run) return refuse(`There is no run ${id}.`)
@@ -422,7 +425,15 @@ async function saveAnswer(repo: string, id: string, questionId: string, { answer
   const unskippable = open.questions.find((q, i) => answers[i] === null && q.can_skip !== true)
   if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
-  if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
+  // At the merge approval, a gap decided there or a decision changed is a No of its own.
+  if (decisions !== undefined) {
+    if (open.kind !== 'changes' || answers[0] !== 'No') return refuse('Decisions can be changed only by sending the changes back at their merge approval.')
+    const gaps = ((open.questions[0].changes ?? {}) as { gaps?: Record<string, unknown>[] }).gaps ?? []
+    if (!Array.isArray(decisions) || decisions.length !== gaps.length || !decisions.every((d) => d === null || isAnswer(d))) return refuse(`Give a decision, or null, for each of the ${gaps.length} gaps.`)
+    const unskippable = gaps.find((g, i) => decisions[i] === null && g.can_skip !== true)
+    if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
+  }
+  if (open.isApproval && answers[0] === 'No' && decisions === undefined && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
   const decidedCount = open.decided?.length ?? 0
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)
   if (attachments !== undefined && open.isRound !== true) return refuse('Files can be attached only to an agent\'s round of questions.')
@@ -435,7 +446,7 @@ async function saveAnswer(repo: string, id: string, questionId: string, { answer
   const copies = files.map((file, i) => join(folder, files.findIndex((f) => basename(f) === basename(file)) === i ? basename(file) : `${i + 1}-${basename(file)}`))
   if (files.length) mkdirSync(folder, { recursive: true })
   files.forEach((file, i) => copyFileSync(file, copies[i]))
-  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies } }
+  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions } }
   writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
   continueAnswered(repo, run, true)
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NAMES } from '../src/names.ts'
@@ -32,6 +32,9 @@ test('the Stone example flow loads with its own prompts, and its dry run walks e
   assert.match(r.stdout, /STUBBED\s+run\s+architecture_review\s+agent prompt/)
   assert.match(r.stdout, /STUBBED\s+run\s+describe\s+agent prompt:\n\s+Describe the change on `claude\/project-stone-412`/)
   assert.match(r.stdout, /STUBBED\s+run\s+pr\s+\$ node \.project-flow\/scripts\/open-pr\.mjs 412 claude\/project-stone-412 master/)
+  assert.match(r.stdout, /STUBBED\s+run\s+changes\s+agent prompt:\n\s+Make the changes the user decided on/)
+  assert.match(r.stdout, /STUBBED\s+run\s+push_changes\s+\$ node \.project-flow\/scripts\/push-changes\.mjs claude\/project-stone-412/)
+  assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
   assert.doesNotMatch(r.stdout, /design/i)
   assert.deepEqual(repo.claudeSessions(), [])
   assert.equal(existsSync(join(repo.home, NAMES.homeFolder)), false)
@@ -98,6 +101,10 @@ if (/^Implement issue/.test(kind)) {
 } else if (/^Describe the change/.test(kind)) {
   writeFileSync(h + '/describe-prompt', prompt)
   console.log(DESCRIPTION)
+} else if (/^Make the changes/.test(kind)) {
+  writeFileSync(h + '/changes-prompt', prompt)
+  writeFileSync('charged-once.txt', 'one tap, one charge\\n')
+  console.log('## 1. Customers can be charged twice\\n\\nA test taps Order twice and sees one charge.')
 } else if (/^Check every finding/.test(kind)) {
   writeFileSync(h + '/check-prompt', prompt)
   const findings = prompt.match(/\`([^\`]*findings\\.md)\`/)[1]
@@ -128,15 +135,24 @@ if (args[0] === 'pr' && args[1] === 'list') {
   console.log(JSON.stringify(github.prs.filter((pr) => pr.state === 'open' && pr.head === flag('--head')).map((pr) => ({ number: pr.number, url: 'https://github.com/example/stone/pull/' + pr.number }))))
 }
 if (args[0] === 'pr' && args[1] === 'create') {
-  github.prs.push({ number: 7, head: flag('--head'), base: flag('--base'), state: 'open', title: flag('--title'), body: flag('--body') })
+  github.prs.push({ number: 7, head: flag('--head'), base: flag('--base'), state: 'open', isDraft: args.includes('--draft'), title: flag('--title'), body: flag('--body') })
   save()
   console.log('https://github.com/example/stone/pull/7')
 }
+// A pull request is named by its number or its branch.
+const named = () => github.prs.find((p) => String(p.number) === args[2] || p.head === args[2])
+if (args[0] === 'pr' && args[1] === 'view') {
+  const pr = named()
+  if (!pr) process.exit(1)
+  console.log(flag('--json') === 'url' ? 'https://github.com/example/stone/pull/' + pr.number : pr.body)
+}
 if (args[0] === 'pr' && args[1] === 'edit') {
-  const pr = github.prs.find((p) => String(p.number) === args[2])
-  pr.title = flag('--title'); pr.body = flag('--body')
+  const pr = named()
+  if (args.includes('--title')) pr.title = flag('--title')
+  pr.body = flag('--body-file') === '-' ? readFileSync(0, 'utf8') : flag('--body')
   save()
 }
+if (args[0] === 'pr' && args[1] === 'ready') { named().isDraft = false; save() }
 if (args[0] === 'api') {
   const method = args.includes('-X') ? flag('-X') : 'GET'
   const path = args.find((a) => a.startsWith('repos/'))
@@ -150,7 +166,7 @@ if (args[0] === 'api') {
 `
 
 /** What GitHub holds after a run, as the fake `gh` kept it. */
-interface GitHub { prs: { number: number, head: string, base: string, state: string, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number }
+interface GitHub { prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number }
 const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
 
 const STONE_DESCRIPTION = [
@@ -200,9 +216,10 @@ test('the Stone example fixes names before the other final reviews, and one chec
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const state = JSON.parse(repo.runFile(RUN_ID, 'state.json'))
-  assert.equal(state.status, 'finished')
+  assert.equal(state.status, 'waiting', 'it waits for the gaps to be decided')
+  assert.equal(state.reason, 'question')
   // The names were fixed first, and kept because the full gate stayed green.
   const finals = readFileSync(join(h, 'sessions'), 'utf8').split('\n').filter(Boolean).slice(-5).map((l) => l.split(' ').slice(0, 3).join(' '))
   assert.deepEqual(finals, ['Fix the names', 'Review the completed', 'Review the architecture', 'Check every finding', 'Describe the change'])
@@ -231,9 +248,9 @@ test('in the Stone example, a red full gate undoes the renames, and a review tha
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const state = JSON.parse(repo.runFile(RUN_ID, 'state.json'))
-  assert.equal(state.status, 'finished')
+  assert.equal(state.status, 'waiting')
   assert.equal(state.nodes.naming_gate.status, 'failed')
   assert.equal(repo.git('ls-tree', '--name-only', 'claude/project-stone-412').split('\n').includes('renamed.txt'), false, 'the renames are undone')
   assert.equal(repo.git('show', 'claude/project-stone-412:orders.txt'), 'orders', 'the Units\' work stays')
@@ -249,7 +266,7 @@ test('the Stone example\'s PR description has the parts of the approved format, 
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const [pr] = github(repo).prs
   const body = pr.body
   const parts = [
@@ -274,7 +291,7 @@ test('in the Stone example\'s PR, each gap is one unticked checkbox, and Evidenc
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const body = github(repo).prs[0].body
   const toDo = body.slice(body.indexOf('## To do'), body.indexOf('<details>'))
   assert.equal(toDo, '## To do\n\n**Fix before merging**\n\n- [ ] **1. Customers can be charged twice.** A second tap on Order sends the order again.\n\n')
@@ -290,7 +307,7 @@ test('the Stone example\'s first comment is folded and holds each gap\'s evidenc
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const { comments } = github(repo)
   assert.equal(comments.length, 1)
   const [first] = comments
@@ -320,7 +337,7 @@ test('the Stone example\'s first comment continues in a second one when it is to
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const { comments } = github(repo)
   assert.equal(comments.length, 2)
   for (const c of comments) assert.ok(c.body.length <= 65_536, `a comment holds at most 65,536 characters: ${c.body.length}`)
@@ -335,7 +352,7 @@ test('the Stone example cuts a report too long for one comment into parts, each 
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const { comments } = github(repo)
   assert.ok(comments.length >= 3, `the report needs two comments of its own: ${comments.length}`)
   for (const c of comments) assert.ok(c.body.length <= 65_536, `a comment holds at most 65,536 characters: ${c.body.length}`)
@@ -350,7 +367,7 @@ test('running the Stone example again updates the open PR and its first comment 
   const repo = stoneExampleRepo()
   const h = repo.home
   writeFileSync(join(h, 'long-architecture'), '')
-  assert.equal(repo.cli('start', 'stone', '--spec', '412').code, 0)
+  assert.equal(repo.cli('start', 'stone', '--spec', '412').code, 4)
   const before = github(repo)
   assert.equal(before.comments.length, 2)
   // Someone answers on the PR; then the run is removed as `start` says, and run again with shorter reports.
@@ -366,7 +383,7 @@ test('running the Stone example again updates the open PR and its first comment 
 
   const r = repo.cli('start', 'stone', '--spec', '412')
 
-  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
   const after = github(repo)
   assert.equal(after.prs.length, 1)
   assert.match(after.prs[0].body, /\*\*1\. Customers can be charged twice\.\*\*/)
@@ -377,4 +394,35 @@ test('running the Stone example again updates the open PR and its first comment 
   assert.equal(after.comments[1].body, 'Looks good to me.')
   const calls = readFileSync(join(h, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
   assert.ok(!calls.some((c) => c[1] === 'create' || c.includes('POST')), 'nothing new is added')
+})
+
+test('the Stone example opens its PR as a draft, asks for the gaps, makes the changes, and once the gate passed the PR leaves draft with the gap Fixed', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  const h = repo.home
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  assert.equal(github(repo).prs[0].isDraft, true)
+  const gaps = JSON.parse(repo.runFile(RUN_ID, 'questions/run/decide-1.json'))
+  assert.equal(gaps.kind, 'gaps')
+  assert.equal(gaps.prChecklist, true)
+
+  const answers = join(repo.runHome(RUN_ID), 'answers', 'run')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, 'decide-1.json'), JSON.stringify({ answers: ['Ignore the second tap'] }))
+  const resumed = repo.cli('resume', RUN_ID)
+
+  assert.equal(resumed.code, 4, resumed.stderr + resumed.stdout)
+  assert.match(readFileSync(join(h, 'changes-prompt'), 'utf8'), /Customers can be charged twice[\s\S]*Ignore the second tap/)
+  const state = JSON.parse(repo.runFile(RUN_ID, 'state.json'))
+  assert.equal(state.nodes.changes_gate.status, 'done')
+  const pushed = spawnSync('git', ['--git-dir', join(h, 'origin.git'), 'show', 'claude/project-stone-412:charged-once.txt'], { encoding: 'utf8' })
+  assert.equal(pushed.stdout, 'one tap, one charge\n', 'the changes are pushed')
+  const [pr] = github(repo).prs
+  assert.equal(pr.isDraft, false)
+  assert.match(pr.body, /- \[x\] \*\*1\. Customers can be charged twice\.\*\* A second tap on Order sends the order again\.\n {2}\*\*Fixed:\*\* Ignore the second tap/)
+  const [approval] = JSON.parse(repo.runFile(RUN_ID, 'questions/run/merge_approval-1.json')).questions
+  assert.deepEqual(approval.changes.made.map((m: { checked: string }) => m.checked), ['A test taps Order twice and sees one charge.'])
+  assert.equal(approval.changes.made[0].code, 'https://github.com/example/stone/pull/7/files')
 })

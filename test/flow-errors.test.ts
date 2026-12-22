@@ -792,7 +792,7 @@ nodes:
 `, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
 })
 
-test('an ask\'s kind names what its questions are, and only gaps is known', () => {
+test('an ask\'s kind names what its questions are, and only gaps and changes are known', () => {
   assertRefused(`
 run_branch: pf/bad
 nodes:
@@ -805,7 +805,7 @@ test('an ask of gaps shows a list an earlier agent wrote, never one fixed questi
 run_branch: pf/bad
 nodes:
   - { id: a, ask: { question: "Which one?" }, kind: gaps }
-`, /node "a": gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question/)
+`, /node "a": gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question/)
 })
 
 test('can_ask must be true or false, and an agent can\'t both ask while it works and write a list of questions', () => {
