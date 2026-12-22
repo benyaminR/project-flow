@@ -36,6 +36,18 @@ _Avoid_: Prompt, dialog, request
 A yes or no question about work the run has made; a No says what to change and sends the work back.
 _Avoid_: Sign-off, checkpoint, confirmation
 
+**Finding**:
+Something a review or the tester reports, before anyone has checked that it is real or worth a decision.
+_Avoid_: Issue, problem, comment
+
+**Gap**:
+A finding from the final reviews or the tester that was checked and needs the user's decision before the merge: a user would notice it, it could lose data, leak something or cost money, it is hard to change after release, or it makes the next change clearly harder.
+_Avoid_: Issue, defect, violation
+
+**Minor point**:
+A finding that is real but not worth a decision; it is written down with the pull request and never asked about.
+_Avoid_: Nitpick, small gap, warning
+
 **Flow error**:
 A rule of the flow file the loader refuses before anything runs; `start` prints every flow error and exits 2, and the run is refused.
 _Avoid_: Validation error, schema error, config error
