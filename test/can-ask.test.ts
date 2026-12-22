@@ -132,7 +132,7 @@ test('a correction that brings a readable round is asked like any other round', 
   assert.equal(repo.runFileExists('grill', 'questions/run/grill-1.1.json'), true)
 })
 
-test('a round can carry the small choices the agent made by itself: they are listed with the questions, and a changed one reaches the session', () => {
+test('a round can carry the small things the agent decided by itself: they are listed with the questions, and a changed one reaches the session', () => {
   const repo = new TestRepo()
   const round = `<questions>
 {"questions": [{ "title": "Name", "question": "What is it called?" }],

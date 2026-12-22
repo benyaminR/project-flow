@@ -1093,7 +1093,7 @@ nodes:
   await endHelper(helper)
 })
 
-test('an agent\'s round shows its questions and the small things it decided; an answer with changed choices and attached files is saved, the files copied into the run home, and the session goes on', { timeout: 60_000 }, async () => {
+test('an agent\'s round shows its questions and the small things it decided; an answer that changes what it decided and attaches files is saved, the files copied into the run home, and the session goes on', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [
     { text: '<questions>\n{"questions": [{"title": "Name", "question": "What is it called?"}], "decided": ["Sorted by name"]}\n</questions>' },
@@ -1118,7 +1118,7 @@ nodes:
   const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
 
   assert.deepEqual(view.questions, [{
-    id: 'run/grill-1.1', item: 'run', node: 'grill', label: 'Grill me', isApproval: false,
+    id: 'run/grill-1.1', item: 'run', node: 'grill', label: 'Grill me', isApproval: false, isRound: true,
     questions: [{ title: 'Name', question: 'What is it called?' }], decided: ['Sorted by name'],
   }])
 
@@ -1146,5 +1146,22 @@ test('an answer whose attached file does not exist is refused, and nothing is sa
 
   assert.deepEqual(refused.errors, [`There is no file ${join(repo.home, 'gone.png')} to attach.`])
   assert.equal(repo.runFileExists('grill', 'answers/run/grill-1.1.json'), false)
+  await endHelper(helper)
+})
+
+test('files attached to an ask node\'s question are refused, and nothing is saved: only an agent\'s round takes them', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('asks', ASKS)
+  assert.equal(repo.cli('start', 'asks').code, 4)
+  const sketch = join(repo.home, 'sketch.txt')
+  writeFileSync(sketch, 'a drawing')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'asks', question: 'run/database-1', answers: ['SQLite'], attachments: [sketch] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+
+  assert.deepEqual(refused.errors, ['Files can be attached only to an agent\'s round of questions.'])
+  assert.equal(repo.runFileExists('asks', 'answers/run/database-1.json'), false)
   await endHelper(helper)
 })

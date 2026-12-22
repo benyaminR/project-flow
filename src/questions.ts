@@ -60,7 +60,7 @@ To list the small things you decided yourself, so that the user can change them,
 
 <finished/>
 
-What you write before <finished/> is your final output, which later steps of the flow see. They never see your questions and answers, so put everything they need into it.
+What you write before <finished/> is your final output, which later nodes of the flow see. They never see your questions and answers, so put everything they need into it.
 
 Put the <questions> and </questions> tags, and <finished/>, each on a line of their own: the opening tag counts only at the start of a line. The block between the tags is JSON.
 

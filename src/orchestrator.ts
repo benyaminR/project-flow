@@ -11,7 +11,7 @@ import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
-import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
+import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
@@ -644,7 +644,7 @@ async function runNode(
         // A round of questions: the node asks, as an ask node does, until its answer is in.
         const round = (nodeState.rounds?.length ?? 0) + 1
         writeQuestion(run, `${item}/${node.id}-${n}.${round}`, {
-          item, node: node.id, label: node.label ?? node.id, isApproval: false, questions: turn.questions, ...turn.decided.length && { decided: turn.decided },
+          item, node: node.id, label: node.label ?? node.id, isApproval: false, isRound: true, questions: turn.questions, ...turn.decided.length && { decided: turn.decided },
         })
         nodeState.round = round
         nodeState.status = 'asking'
@@ -776,7 +776,7 @@ const APPROVAL_OPTIONS = [
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked. */
 type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string, decided?: string[], attachments?: string[] } | { ok: false, error: string } | null
 
-/** Reads the answer to the question `id`; with `decided`, the small choices the agent made, as the user kept or changed them. */
+/** Reads the answer to the question `id`; with `decided`, the small things the agent decided by itself, as the user kept or changed them. */
 function readAnswer(runHome: string, id: string, count: number, decidedCount = 0): AnswerRead {
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
@@ -790,7 +790,7 @@ function readAnswer(runHome: string, id: string, count: number, decidedCount = 0
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every(isAnswer)) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   if (comment !== undefined && typeof comment !== 'string') return { ok: false, error: `the answer ${path}: "comment" must be text` }
-  if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string'))) return { ok: false, error: `the answer ${path}: "decided" needs one text for each of the ${decidedCount} things decided` }
+  if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return { ok: false, error: `the answer ${path}: "decided" needs one text for each of the ${decidedCount} things decided` }
   if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return { ok: false, error: `the answer ${path}: "attachments" must be a list of files` }
   return {
     ok: true, answers: answers as (string | string[])[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
@@ -805,7 +805,7 @@ const ANSWER_POLL_MS = 200
  * Writes a question to the run home, whole, as the helper reads it at any moment; an answer left at
  * this id from an earlier pass through the node, as after a for-each starts over, answers another question.
  */
-function writeQuestion(run: RunContext, id: string, asked: { item: string, node: string, label: string, isApproval: boolean, questions: unknown[], decided?: string[] }): void {
+function writeQuestion(run: RunContext, id: string, asked: Omit<OpenQuestion, 'id' | 'questions'> & { questions: unknown[] }): void {
   const questionPath = buildQuestionPath(run.runHome, id)
   mkdirSync(dirname(questionPath), { recursive: true })
   const tmp = `${questionPath}.${process.pid}.tmp`
@@ -857,7 +857,7 @@ function formatRound({ questions, answers, decided = [], attachments = [] }: Age
 /** For a fresh session of a can_ask agent whose earlier one is gone: every round it asked, with the user's answers. */
 function buildEarlierRounds(rounds: AgentRound[]): string {
   return [
-    'You worked on this before, in a session that no longer exists, and asked the user questions there. Here is every round, with their answers.',
+    'You worked on this before, in an earlier session, and asked the user questions there. Here is every round, with their answers.',
     'Read `git log` and `git status` to see the work as it is, then go on from where you were.',
     ...rounds.flatMap((round, i) => ['', `## Round ${i + 1}`, '', ...formatRound(round)]),
     '',

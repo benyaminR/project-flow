@@ -427,6 +427,7 @@ async function saveAnswer(repo: string, id: string, questionId: string, { answer
   if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
   const decidedCount = open.decided?.length ?? 0
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)
+  if (attachments !== undefined && open.isRound !== true) return refuse('Files can be attached only to an agent\'s round of questions.')
   if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return refuse('Attach files by their paths.')
   const files = (attachments ?? []) as string[]
   const missing = files.find((file) => !isAbsolute(file) || !existsSync(file) || !statSync(file).isFile())

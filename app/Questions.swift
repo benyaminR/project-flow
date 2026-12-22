@@ -25,7 +25,7 @@ struct AskedQuestion: Decodable, Equatable {
 /** An open question of the run, as an ask node or an agent's round wrote it: answered by its `id`. A round
  * may carry the small things the agent decided by itself, which you can change. */
 struct OpenQuestion: Decodable, Equatable, Identifiable {
-  let id, item, node, label: String; let isApproval: Bool; let questions: [AskedQuestion]; let decided: [String]?
+  let id, item, node, label: String; let isApproval: Bool; let isRound: Bool?; let questions: [AskedQuestion]; let decided: [String]?
 }
 
 /** What you have picked or written for one question, until you send it. */
@@ -55,7 +55,7 @@ struct QuestionsView: View {
         HStack { ForEach(files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { files.removeAll { $0 == f } }.help("Remove") } }
       }
       HStack {
-        if !open.isApproval { Button("Attach a file", systemImage: "paperclip") { attach() } }
+        if open.isRound == true { Button("Attach a file", systemImage: "paperclip") { attach() } }
         Spacer()
         if open.questions.count > 1 && hasRecommendationLeft { Button("Take your recommendation for the rest") { takeRecommendations() } }
         Button(open.questions.count > 1 ? "Send all \(open.questions.count) answers" : "Send") { send() }
@@ -94,12 +94,11 @@ struct QuestionsView: View {
     zip(drafts, open.questions).contains { d, q in isEmpty(d) && !(q.recommended?.labels.isEmpty ?? true) }
   }
 
-  /** Takes the recommendation for every question you haven't answered, and sends once every question has an answer. */
+  /** Takes the recommendation for every question you haven't answered; you send them yourself. */
   private func takeRecommendations() {
     for (k, q) in open.questions.enumerated() where k < drafts.count && isEmpty(drafts[k]) {
       if let labels = q.recommended?.labels, !labels.isEmpty { drafts[k].picked = q.pick_several == true ? labels : [labels[0]] }
     }
-    if isComplete { send() }
   }
 
   private func isEmpty(_ d: Draft) -> Bool { d.picked.isEmpty && d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

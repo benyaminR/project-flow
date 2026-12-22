@@ -152,15 +152,15 @@ export function buildAnswerPath(runHome: string, id: string): string {
 }
 
 /** A can_ask agent's round in a question id: `<node>-<n>.<round>`. */
-const formatRound = (node: NodeState): string => node.round === undefined ? '' : `.${node.round}`
+const roundSuffix = (node: NodeState): string => node.round === undefined ? '' : `.${node.round}`
 
 /** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
 export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
   for (const [id, node] of Object.entries(state.nodes)) {
-    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}${formatRound(node)}`)
+    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}${roundSuffix(node)}`)
     for (const [itemId, item] of Object.entries(node.items ?? {})) {
-      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}${formatRound(inner)}`)
+      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}${roundSuffix(inner)}`)
     }
   }
   return open
@@ -172,6 +172,8 @@ export interface OpenQuestion {
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
   questions: Record<string, unknown>[]
+  /** A can_ask agent's round: its answer may change what the agent decided, and carry attached files. */
+  isRound?: boolean
   /** The small things a can_ask agent decided by itself in this round, which the user may change. */
   decided?: string[]
 }
@@ -182,8 +184,8 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, questions, decided } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
-      return [{ id, item, node, label, isApproval, questions, ...decided !== undefined && { decided } }]
+      const { item, node, label, isApproval, isRound, questions, decided } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      return [{ id, item, node, label, isApproval, ...isRound === true && { isRound }, questions, ...decided !== undefined && { decided } }]
     } catch {
       return []
     }

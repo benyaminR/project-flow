@@ -29,7 +29,7 @@ Something a run asks the user, either fixed in the flow by an `ask` node, writte
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-What the user says to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, and lists the files attached to it, which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:
