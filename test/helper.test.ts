@@ -266,7 +266,7 @@ nodes:
   - { id: open_pr, shell: echo opened }
 `
 
-test('a for-each is one strip entry that counts its items, and its items are a graph of named boxes, left to right', { timeout: 60_000 }, async () => {
+test('a for-each is one node of the strip that counts its items, and its items are a graph of named boxes, left to right', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', DIAMOND)
   assert.equal(repo.cli('start', 'hello').code, 0)
@@ -400,4 +400,25 @@ nodes:
     await live.done
     await endHelper(helper)
   }
+})
+
+test('items in a dependency cycle are still drawn, as items that gave up', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","depends_on":["b"]},{"id":"b","depends_on":["a"]}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true" }
+`)
+  repo.cli('start', 'hello')
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.status]), [['a', 'gaveUp'], ['b', 'gaveUp']])
+  await endHelper(helper)
 })

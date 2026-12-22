@@ -5,11 +5,11 @@ import AppKit
 import SwiftUI
 
 /** One run, ready to draw, as the helper sends it. */
-struct RunDetail: Decodable, Equatable {
+struct RunView: Decodable, Equatable {
   let repo, id, sentence, detail: String; let needsYou: Bool; let nodes: [TopNode]; let graph: ItemGraph?
 }
 
-/** A top-level node: an entry of the strip, or a box of the chain. A for-each counts its items. */
+/** A top-level node: a node of the strip, and a box of the chain. A for-each counts its items. */
 struct TopNode: Decodable, Equatable, Identifiable {
   let id, label, status: String; let items: Count?; let output: String?; let runs: Int; let time: String; let logs: [String]
 }
@@ -33,12 +33,12 @@ struct StatusMark: View {
       switch status {
       case "done": Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.medium)
       case "gaveUp": Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 17))
-      case "stopped": Image(systemName: "pause.circle").foregroundStyle(.secondary).font(.system(size: 15))
+      case "interrupted": Image(systemName: "pause.circle").foregroundStyle(.secondary).font(.system(size: 15))
       case "skipped": Image(systemName: "minus").foregroundStyle(.tertiary)
       case "running":
         Circle().trim(from: 0, to: 0.75).stroke(Color.accentColor, style: .init(lineWidth: 1.75, lineCap: .round)).padding(1.5)
           .rotationEffect(.degrees(spin ? 360 : 0))
-          .animation(still ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false), value: spin).onAppear { spin = true }
+          .animation(still ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false), value: spin).onAppear { spin = true }.onDisappear { spin = false }
       default: Circle().strokeBorder(.tertiary, style: .init(lineWidth: 1.5, dash: status == "held" ? [3, 2] : [])).padding(1)
       }
     }.frame(width: 18, height: 18).accessibilityLabel(status)
@@ -47,14 +47,14 @@ struct StatusMark: View {
 
 /** A named box of the graph or the chain; an item held back has a dashed outline. */
 struct Box: View {
-  let title, status, small: String; var width = 182.0, selected = false; @State private var hover = false
+  let name, status, small: String; var width = 182.0, selected = false; @State private var hover = false
   var body: some View {
-    let quiet = ["done", "pending", "held", "skipped", "stopped"].contains(status), loud = ["running", "gaveUp"].contains(status)
+    let quiet = ["done", "pending", "held", "skipped", "interrupted"].contains(status), loud = ["running", "gaveUp"].contains(status)
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     HStack(spacing: 9) {
       StatusMark(status: status)
       VStack(alignment: .leading, spacing: 1) {
-        Text(title).foregroundStyle(quiet ? .secondary : .primary)
+        Text(name).foregroundStyle(quiet ? .secondary : .primary)
         if !small.isEmpty { Text(small).font(.system(size: 12)).foregroundStyle(loud ? statusColor(status) : Color.secondary).monospacedDigit() }
       }.lineLimit(1)
       Spacer(minLength: 0)
@@ -73,21 +73,20 @@ struct Box: View {
 /** What the panel shows: an item of the graph, or a top-level node. */
 enum PanelPick: Hashable { case item(String), node(String) }
 
-struct RunScreen: View {
+struct RunViewScreen: View {
   let helper: Helper; let repo: String; let run: String
   @State private var picked: PanelPick?; @State private var zoom = 1.0; @State private var pinchFrom: Double?
-  @State private var place = ScrollPosition(); @State private var room = CGSize.zero; @State private var arrived = false
+  @State private var scroll = ScrollPosition(); @State private var room = CGSize.zero; @State private var arrived = false
 
   var body: some View {
     Group {
       if let r = helper.run, r.repo == repo, r.id == run { content(r) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
     .onAppear { helper.showRun(repo: repo, run: run) }
-    .onChange(of: run) { picked = nil; arrived = false; zoom = 1; helper.showRun(repo: repo, run: run) }
-    .onDisappear { helper.showRun(repo: nil, run: nil) }
+    .onDisappear { helper.hideRun(repo: repo, run: run) }
   }
 
-  @ViewBuilder func content(_ r: RunDetail) -> some View {
+  @ViewBuilder func content(_ r: RunView) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 8) {
@@ -96,12 +95,12 @@ struct RunScreen: View {
         }
         Text(r.detail).foregroundStyle(.secondary)
       }.padding(.horizontal, 28).padding(.top, 20)
-      if r.graph != nil { strip(r) }
+      strip(r)
       ScrollView([.horizontal, .vertical]) {
         Group { if let g = r.graph { graph(g) } else { chain(r.nodes) } }
           .padding(.horizontal, 28).padding(.vertical, 22).frame(minWidth: room.width, minHeight: room.height, alignment: .topLeading)
       }
-      .scrollPosition($place)
+      .scrollPosition($scroll)
       .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; arrive(r) }
       .onChange(of: r.graph?.focus) { arrive(r) }
       .gesture(MagnifyGesture().onChanged { g in let from = pinchFrom ?? zoom; pinchFrom = from; zoom = min(2, max(0.3, from * g.magnification)) }.onEnded { _ in pinchFrom = nil })
@@ -120,7 +119,7 @@ struct RunScreen: View {
   }
 
   /** The flow's top-level nodes; clicking one that ran shows what came out of it. */
-  func strip(_ r: RunDetail) -> some View {
+  func strip(_ r: RunView) -> some View {
     HStack(spacing: 18) {
       ForEach(r.nodes) { n in
         let now = ["running", "gaveUp"].contains(n.status)
@@ -140,7 +139,7 @@ struct RunScreen: View {
       ForEach(Array(nodes.enumerated()), id: \.element.id) { k, n in
         if k > 0 { Rectangle().fill(.tertiary).frame(width: 1.5, height: 20) }
         Button { pick(.node(n.id)) } label: {
-          Box(title: n.label, status: n.status, small: n.status == "running" ? n.time : "", width: 220, selected: picked == .node(n.id))
+          Box(name: n.label, status: n.status, small: n.status == "running" ? n.time : "", width: 220, selected: picked == .node(n.id))
         }.buttonStyle(.plain).disabled(n.runs == 0)
       }
     }
@@ -163,7 +162,7 @@ struct RunScreen: View {
         }
       }
       ForEach(g.items) { i in
-        Button { pick(.item(i.id)) } label: { Box(title: i.title, status: i.status, small: i.now, selected: selected == i.id) }
+        Button { pick(.item(i.id)) } label: { Box(name: i.title, status: i.status, small: i.now, selected: selected == i.id) }
           .buttonStyle(.plain).opacity(near.map { $0.contains(i.id) } ?? true ? 1 : 0.25).offset(x: i.x, y: i.y)
       }
     }
@@ -172,7 +171,7 @@ struct RunScreen: View {
     .frame(width: g.width * zoom, height: g.height * zoom, alignment: .topLeading)
   }
 
-  @ViewBuilder func panel(_ r: RunDetail) -> some View {
+  @ViewBuilder func panel(_ r: RunView) -> some View {
     switch picked {
     case .item(let id): if let i = r.graph?.items.first(where: { $0.id == id }) { ItemPanel(item: i) }
     case .node(let id): if let n = r.nodes.first(where: { $0.id == id }) { NodePanel(node: n) }
@@ -183,24 +182,25 @@ struct RunScreen: View {
   func pick(_ p: PanelPick) { withAnimation(.snappy(duration: 0.2)) { picked = picked == p ? nil : p } }
 
   /** A large graph opens centred on what is running or has given up. */
-  func arrive(_ r: RunDetail) {
+  func arrive(_ r: RunView) {
     guard !arrived, room.width > 0, let g = r.graph, !g.items.isEmpty else { return }
     arrived = true
     DispatchQueue.main.async { center(g) }
   }
 
   func center(_ g: ItemGraph) {
-    guard let f = g.focus else { place.scrollTo(point: .zero); return }
+    guard let f = g.focus else { scroll.scrollTo(point: .zero); return }
     let x = (f.x + f.width / 2) * zoom + 28, y = (f.y + f.height / 2) * zoom + 22
-    place.scrollTo(point: .init(x: max(0, min(x - room.width / 2, g.width * zoom + 56 - room.width)),
+    scroll.scrollTo(point: .init(x: max(0, min(x - room.width / 2, g.width * zoom + 56 - room.width)),
                                 y: max(0, min(y - room.height / 2, g.height * zoom + 44 - room.height))))
   }
 
   /** Fit shows all of the graph; pressed again, it goes back to full size, centred on what is running. */
-  func fit(_ r: RunDetail) {
+  func fit(_ r: RunView) {
     guard let g = r.graph, g.width > 0, g.height > 0 else { return }
-    if zoom != 1 { zoom = 1; DispatchQueue.main.async { center(g) } }
-    else { withAnimation(.snappy) { zoom = min(1, (room.width - 56) / g.width, (room.height - 44) / g.height) }; place.scrollTo(point: .zero) }
+    let all = min(1, max(0.3, min((room.width - 56) / g.width, (room.height - 44) / g.height)))
+    if abs(zoom - all) < 0.001 && zoom != 1 { zoom = 1; DispatchQueue.main.async { center(g) } }
+    else { withAnimation(.snappy) { zoom = all }; scroll.scrollTo(point: .zero) }
   }
 }
 
@@ -221,7 +221,7 @@ struct ItemPanel: View {
           ForEach(item.nodes) { n in
             HStack(spacing: 8) {
               StatusMark(status: n.status); Text(n.label).foregroundStyle(n.status == "pending" ? .tertiary : .primary)
-              if n.runs > 1 { Text("ran \(n.runs) times").foregroundStyle(.secondary) }
+              if n.runs > 0 { Text(n.runs == 1 ? "ran once" : "ran \(n.runs) times").foregroundStyle(.secondary) }
               Spacer(); Text(n.time).foregroundStyle(.secondary).monospacedDigit()
               if let last = n.logs.last { Button("Logs", systemImage: "folder") { openLogs(last) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Open this node's log files") }
             }
@@ -244,7 +244,7 @@ struct NodePanel: View {
       VStack(alignment: .leading, spacing: 14) {
         VStack(alignment: .leading, spacing: 2) {
           Text(node.label).font(.title3.weight(.semibold))
-          Text([node.runs > 1 ? "ran \(node.runs) times" : nil, node.time.isEmpty ? nil : node.time].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+          Text([node.runs > 0 ? (node.runs == 1 ? "ran once" : "ran \(node.runs) times") : nil, node.time.isEmpty ? nil : node.time].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
         }
         if let output = node.output, !output.isEmpty {
           Text(output).font(.system(size: 12, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)

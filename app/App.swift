@@ -42,7 +42,7 @@ struct MainView: View {
       if let failure = helper.failure { HelperFailureView(helper: helper, failure: failure) }
       else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }
       else if let picked, let repo = helper.repos.first(where: { $0.id == picked.repo }), let run = repo.runs.first(where: { $0.id == picked.run }) {
-        RunScreen(helper: helper, repo: repo.id, run: run.id).id(Picked(repo: repo.id, run: run.id)).navigationTitle(run.id).navigationSubtitle(repo.name)
+        RunViewScreen(helper: helper, repo: repo.id, run: run.id).id(Picked(repo: repo.id, run: run.id)).navigationTitle(run.id).navigationSubtitle(repo.name)
       } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }

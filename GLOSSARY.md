@@ -80,6 +80,14 @@ _Avoid_: Title, display name, stage name
 What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph with a panel for the item clicked; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
+**Strip**:
+The row of a run's top-level nodes under the run view's sentence, each with its status; a for-each is one node of it that counts its items.
+_Avoid_: Stepper, progress bar, timeline
+
+**Held back**:
+An item that never started because something it depends on gave up; the orchestrator quarantines it too, but the run view draws it with a dashed outline and never in orange, since what needs you is the item that gave up.
+_Avoid_: Blocked, skipped, waiting
+
 **Agent node**:
 A node whose work is done by one Claude Code session, using the developer's Claude subscription.
 _Avoid_: Prompt node, AI step

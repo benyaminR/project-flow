@@ -8,10 +8,10 @@ import { buildLogFolderPath, parseEvent, RUN_ITEM, type ItemState, type NodeStat
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
-export type ViewStatus = 'done' | 'running' | 'pending' | 'skipped' | 'stopped' | 'gaveUp' | 'held'
+export type ViewStatus = 'done' | 'running' | 'pending' | 'skipped' | 'interrupted' | 'gaveUp' | 'held'
 
 /**
- * One top-level node: an entry of the strip, or a box of the chain when the flow has no for-each.
+ * One top-level node: a node of the strip, and a box of the chain when the flow has no for-each.
  * A for-each counts its items; any other node keeps what came out of it.
  */
 export interface ViewNode {
@@ -72,9 +72,7 @@ function readFlowNodes(runHome: string): TopLevelNode[] {
 }
 
 function toViewStatus(node: NodeState): ViewStatus {
-  if (node.status === 'failed') return 'gaveUp'
-  if (node.status === 'interrupted') return 'stopped'
-  return node.status
+  return node.status === 'failed' ? 'gaveUp' : node.status
 }
 
 const titleOf = (id: string, items: Record<string, ItemState>): string => {
@@ -102,7 +100,7 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
     return { sentence: `Needs you: ${failed.join(', ') || 'the run is waiting'}${failed.length ? ' failed' : ''}.`, detail: 'Nothing else can run.' }
   }
   if (state.status === 'stopped') {
-    if (state.reason === 'crashed') return { sentence: 'Stopped unexpectedly.', detail: 'Continue it to go on from where it stopped.' }
+    if (state.reason === 'crashed') return { sentence: 'Needs you: the run stopped unexpectedly.', detail: 'Continue it to go on from where it stopped.' }
     if (state.reason === 'usage-limit') {
       const at = state.resetsAt === undefined ? null : new Date(state.resetsAt)
       const resets = at === null ? '' : ` It resets at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}.`
@@ -134,8 +132,9 @@ function toItemStatus(id: string, items: Record<string, ItemState>): ViewStatus 
  */
 function isHeldBack(id: string, items: Record<string, ItemState>): boolean {
   const item = items[id]
-  return item.startSha === undefined && (item.status === 'pending' || item.status === 'quarantined')
-    && item.dependsOn.some((d) => items[d]?.status === 'quarantined')
+  if (item.startSha !== undefined) return false
+  if (item.status === 'quarantined') return item.reason?.startsWith('depends on quarantined ') ?? false
+  return item.status === 'pending' && item.dependsOn.some((d) => items[d]?.status === 'quarantined')
 }
 
 /**
@@ -147,6 +146,8 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
   const depth = new Map<string, number>()
   const findDepth = (id: string): number => {
     if (!depth.has(id)) {
+      // Items in a dependency cycle are quarantined, not dropped; the cycle is cut where it closes.
+      depth.set(id, 0)
       const deps = items[id].dependsOn.filter((d) => items[d] !== undefined)
       depth.set(id, deps.length ? 1 + Math.max(...deps.map(findDepth)) : 0)
     }
