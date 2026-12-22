@@ -33,9 +33,10 @@ struct AskedQuestion: Decodable, Equatable {
   let diagram: [String]?; let explain_more: String?; let label: String?; let can_skip: Bool?
 }
 
-/** An open question of the run, as an ask node wrote it: answered by its `id`. */
+/** An open question of the run, as an ask node or an agent's round wrote it: answered by its `id`. A round
+ * may carry the small things the agent decided by itself, which you can change. */
 struct OpenQuestion: Decodable, Equatable, Identifiable {
-  let id, item, node, label: String; let isApproval: Bool; let questions: [AskedQuestion]
+  let id, item, node, label: String; let isApproval: Bool; let isRound: Bool?; let questions: [AskedQuestion]; let decided: [String]?
   /** `gaps` are decided one at a time, on a screen of their own. */
   let kind: String?
   /** Half-made decisions, as the app last saved them in the run home. */
@@ -49,6 +50,10 @@ struct QuestionsView: View {
   let helper: Helper; let repo: String; let run: String; let open: OpenQuestion
   @State private var drafts: [Draft] = []
   @State private var comment = ""
+  /** The small things the agent decided, as you keep or change them, and the one you are changing. */
+  @State private var decided: [String] = []
+  @State private var changing: Int?
+  @State private var files: [URL] = []
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -59,11 +64,64 @@ struct QuestionsView: View {
           TextField("Your comment", text: $comment, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
         }
       }
+      if !decided.isEmpty { decidedList }
       if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
-      HStack { Spacer(); Button("Send") { send() }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete) }
+      if !files.isEmpty {
+        HStack { ForEach(files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { files.removeAll { $0 == f } }.help("Remove") } }
+      }
+      HStack {
+        if open.isRound == true { Button("Attach a file", systemImage: "paperclip") { attach() } }
+        Spacer()
+        if open.questions.count > 1 && hasRecommendationLeft { Button("Take your recommendation for the rest") { takeRecommendations() } }
+        Button(open.questions.count > 1 ? "Send all \(open.questions.count) answers" : "Send") { send() }
+          .keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete)
+      }
     }
     .padding(16).background(.orange.opacity(0.08), in: .rect(cornerRadius: 12))
-    .onAppear { if drafts.count != open.questions.count { drafts = Array(repeating: Draft(), count: open.questions.count) } }
+    .onAppear {
+      if drafts.count != open.questions.count { drafts = Array(repeating: Draft(), count: open.questions.count) }
+      if decided.count != (open.decided?.count ?? 0) { decided = open.decided ?? [] }
+    }
+  }
+
+  /** The small things the agent decided by itself: listed, each with Change. */
+  private var decidedList: some View {
+    DisclosureGroup("\(decided.count) small \(decided.count == 1 ? "thing" : "things") decided for you") {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(decided.enumerated()), id: \.offset) { k, d in
+          if changing == k {
+            TextField("What should it be instead?", text: Binding(get: { decided[k] }, set: { decided[k] = $0 }), axis: .vertical)
+              .lineLimit(1...4).textFieldStyle(.roundedBorder).onSubmit { changing = nil }
+          } else {
+            HStack(alignment: .top) {
+              Text(d).fontWeight(d == open.decided?[k] ? .regular : .semibold)
+              Spacer()
+              Button("Change") { changing = k }.buttonStyle(.link)
+            }
+          }
+        }
+      }.padding(.top, 4)
+    }
+  }
+
+  /** Questions you haven't answered yet that have a recommendation. */
+  private var hasRecommendationLeft: Bool {
+    zip(drafts, open.questions).contains { d, q in isEmpty(d) && !(q.recommended?.labels.isEmpty ?? true) }
+  }
+
+  /** Takes the recommendation for every question you haven't answered; you send them yourself. */
+  private func takeRecommendations() {
+    for (k, q) in open.questions.enumerated() where k < drafts.count && isEmpty(drafts[k]) {
+      if let labels = q.recommended?.labels, !labels.isEmpty { drafts[k].picked = q.pick_several == true ? labels : [labels[0]] }
+    }
+  }
+
+  private func isEmpty(_ d: Draft) -> Bool { d.picked.isEmpty && d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  private func attach() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
+    if panel.runModal() == .OK { files += panel.urls.filter { !files.contains($0) } }
   }
 
   @ViewBuilder private func question(_ k: Int, _ q: AskedQuestion) -> some View {
@@ -107,7 +165,9 @@ struct QuestionsView: View {
       if !d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return d.words }
       return q.pick_several == true ? d.picked : d.picked.first ?? ""
     }
-    helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: open.isApproval && drafts.first?.picked == ["No"] ? comment : nil)
+    let kept = decided.enumerated().map { k, d in d.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? open.decided?[k] ?? d : d }
+    helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: open.isApproval && drafts.first?.picked == ["No"] ? comment : nil,
+                  decided: open.decided == nil ? nil : kept, attachments: files.map(\.path))
   }
 
   private func openAttachment(_ f: String) {

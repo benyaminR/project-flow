@@ -807,3 +807,16 @@ nodes:
   - { id: a, ask: { question: "Which one?" }, kind: gaps }
 `, /node "a": gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question/)
 })
+
+test('can_ask must be true or false, and an agent can\'t both ask while it works and write a list of questions', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: "yes" }
+`, /node "grill": can_ask must be true or false/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: true, writes_questions: true }
+`, /node "grill": can_ask and writes_questions can't both be true/)
+})

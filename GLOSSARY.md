@@ -25,11 +25,11 @@ The text file in a repo that says how to start its app on the developer's Mac an
 _Avoid_: Repo config, test environment, profile
 
 **Question**:
-Something a run asks the user, either fixed in the flow by an `ask` node or written by an earlier agent as a question list the `ask` node shows; work that doesn't need the answer continues. The ask node writes it to the run home as `questions/<item>/<node>-<n>.json`, removing any answer left there from an earlier pass; while it is open the node is `asking`, its item gives up its place, items that depend on it wait without being quarantined, and a lock it holds is kept. When nothing else can run, the run is `waiting` with the reason `question`. Time an item spends asking counts towards no for-each `timeout`.
+Something a run asks the user, either fixed in the flow by an `ask` node, written by an earlier agent as a question list the `ask` node shows, or asked by a `can_ask` agent in a round; work that doesn't need the answer continues. The ask node writes it to the run home as `questions/<item>/<node>-<n>.json`, and a round as `questions/<item>/<node>-<n>.<round>.json`, removing any answer left there from an earlier pass; while it is open the node is `asking`, its item gives up its place, items that depend on it wait without being quarantined, and a lock it holds is kept. When nothing else can run, the run is `waiting` with the reason `question`. Time an item spends asking counts towards no for-each `timeout`.
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:
@@ -101,15 +101,19 @@ One run of the developer's own `claude` CLI for an agent node; its technical res
 _Avoid_: Conversation, agent run, chat
 
 **Preamble**:
-The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask, or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format.
+The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask (`can_ask`), or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format. Every other agent is told never to ask.
 _Avoid_: System prompt, header
 
 **Question list**:
 The JSON array of questions an agent node with `writes_questions` ends its turn with, between a `<questions>` line and a `</questions>` line; once it reads, it is the node's output, and an empty list is valid.
 _Avoid_: Questions block, question batch
 
+**Round**:
+The questions a `can_ask` agent asks at once, by ending its turn with a `<questions>` block; it may carry the small things the agent decided by itself (`decided`), which the user can change. All of a round is shown and answered together, and the answers go to the same session as its next message; a session that is gone starts fresh with every earlier round. A turn that ends with `<finished/>` instead ends the node, and what comes before the marker is its output: the rounds stay with the agent, and later nodes never see them.
+_Avoid_: Batch, interview, conversation
+
 **Correction**:
-The message that sends an unreadable question list back to the same session with what was wrong; after two corrections the node fails.
+The message that sends an unreadable question list, or a `can_ask` turn that ends with neither a round nor `<finished/>`, back to the same session with what was wrong; after two corrections the node fails.
 _Avoid_: Retry, repair, reprompt
 
 **Gate**:

@@ -1,9 +1,9 @@
 // Helper: the process beside the app. It reads every run home and tells the app about them, one
 // JSON message per line on stdout, and takes the app's messages one per line on stdin.
 import { execFile, spawn } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { buildSessionEnv } from './agent.ts'
@@ -410,7 +410,7 @@ const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !==
  * An answer from the app: saved in the run home, where a live run picks it up; a run that waits is
  * continued. A question that isn't open, or an answer that doesn't fit it, is refused and saves nothing.
  */
-async function saveAnswer(repo: string, id: string, questionId: string, answers: unknown, comment: unknown): Promise<void> {
+async function saveAnswer(repo: string, id: string, questionId: string, { answers, comment, decided, attachments }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown }): Promise<void> {
   const refuse = (error: string): void => send({ type: 'answer-refused', repo, run: id, question: questionId, errors: [error] })
   const run = findRun(repo, id)
   if (!run) return refuse(`There is no run ${id}.`)
@@ -422,7 +422,20 @@ async function saveAnswer(repo: string, id: string, questionId: string, answers:
   if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
   if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
-  writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify({ answers, ...typeof comment === 'string' && { comment } }, null, 2) + '\n')
+  const decidedCount = open.decided?.length ?? 0
+  if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)
+  if (attachments !== undefined && open.isRound !== true) return refuse('Files can be attached only to an agent\'s round of questions.')
+  if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return refuse('Attach files by their paths.')
+  const files = (attachments ?? []) as string[]
+  const missing = files.find((file) => !isAbsolute(file) || !existsSync(file) || !statSync(file).isFile())
+  if (missing !== undefined) return refuse(`There is no file ${missing} to attach.`)
+  // Copied into the run home, where the session can read them however long the answer waits.
+  const folder = join(run.runHome, 'attachments', questionId)
+  const copies = files.map((file, i) => join(folder, files.findIndex((f) => basename(f) === basename(file)) === i ? basename(file) : `${i + 1}-${basename(file)}`))
+  if (files.length) mkdirSync(folder, { recursive: true })
+  files.forEach((file, i) => copyFileSync(file, copies[i]))
+  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies } }
+  writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
   continueAnswered(repo, run, true)
 }
 
@@ -535,7 +548,7 @@ function sendRuns(): void {
 function receive(line: string): void {
   let message: {
     type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown
-    question?: unknown, answers?: unknown, comment?: unknown, draft?: unknown
+    question?: unknown, answers?: unknown, comment?: unknown, draft?: unknown, decided?: unknown, attachments?: unknown
   } | null
   try {
     message = JSON.parse(line) as typeof message
@@ -563,7 +576,7 @@ function receive(line: string): void {
   }
   if (message?.type === 'check-tools') void readCheckedEnvironment()
   if (message?.type === 'answer' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
-    void saveAnswer(message.repo, message.run, message.question, message.answers, message.comment)
+    void saveAnswer(message.repo, message.run, message.question, message)
   }
   if (message?.type === 'draft' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
     saveDraft(message.repo, message.run, message.question, message.draft)

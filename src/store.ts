@@ -35,6 +35,10 @@ export interface NodeState {
   sentBack?: SentBack
   /** Every No an approval sent back to this agent node, for a fresh session when its own is gone. */
   earlierAnswers?: SentBack[]
+  /** A can_ask agent's open round of questions, numbered from 1 over all its runs. */
+  round?: number
+  /** Every round of questions a can_ask agent asked, with the user's answers; they stay with the agent. */
+  rounds?: AgentRound[]
   /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
   preSha?: string
   mergedSha?: string
@@ -43,6 +47,16 @@ export interface NodeState {
   /** A for-each with choose_next: how often it asked which item comes next, and whether the latest question is still open. */
   nextAsked?: number
   isAskingNext?: boolean
+}
+
+/** One round of questions a can_ask agent asked, and the user's answers, one per question: null for one skipped. */
+export interface AgentRound {
+  questions: (Record<string, unknown> & { title: string, question: string })[]
+  answers: (string | string[] | null)[]
+  /** The small things the agent decided by itself, each with what the user kept or changed it to. */
+  decided?: { decided: string, answer: string }[]
+  /** The files the user attached to the answers, copied into the run home. */
+  attachments?: string[]
 }
 
 export type ItemStatus = 'pending' | 'running' | 'done' | 'quarantined'
@@ -145,14 +159,17 @@ export function buildDraftPath(runHome: string, id: string): string {
   return join(runHome, 'drafts', `${id}.json`)
 }
 
+/** A can_ask agent's round in a question id: `<node>-<n>.<round>`. */
+const roundSuffix = (node: NodeState): string => node.round === undefined ? '' : `.${node.round}`
+
 /** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
 export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
   for (const [id, node] of Object.entries(state.nodes)) {
-    if (node.status === 'asking' && node.items === undefined) open.push(`${RUN_ITEM}/${id}-${node.runs}`)
+    if (node.status === 'asking' && node.items === undefined) open.push(`${RUN_ITEM}/${id}-${node.runs}${roundSuffix(node)}`)
     if (node.isAskingNext) open.push(`${RUN_ITEM}/${id}-${node.nextAsked}`)
     for (const [itemId, item] of Object.entries(node.items ?? {})) {
-      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
+      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}${roundSuffix(inner)}`)
     }
   }
   return open
@@ -168,6 +185,10 @@ export interface OpenQuestion {
   questions: Record<string, unknown>[]
   /** The app's half-made answers, as it last saved them; a new ask of the question removes them. */
   draft?: unknown
+  /** A can_ask agent's round: its answer may change what the agent decided, and carry attached files. */
+  isRound?: boolean
+  /** The small things a can_ask agent decided by itself in this round, which the user may change. */
+  decided?: string[]
 }
 
 /** The run's open questions, read from its run home; one that isn't written yet, or can't be read, is left out. */
@@ -176,9 +197,9 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, kind, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      const { item, node, label, isApproval, isRound, kind, questions, decided } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
       const draft = readDraft(runHome, id)
-      return [{ id, item, node, label, isApproval, ...kind && { kind }, questions, ...draft !== undefined && { draft } }]
+      return [{ id, item, node, label, isApproval, ...isRound === true && { isRound }, ...kind && { kind }, questions, ...decided !== undefined && { decided }, ...draft !== undefined && { draft } }]
     } catch {
       return []
     }
