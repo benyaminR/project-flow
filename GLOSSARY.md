@@ -97,7 +97,7 @@ What a dry run puts in place of a node it doesn't run for real: the node passes 
 _Avoid_: Placeholder, mock, fake
 
 **Trace**:
-What a dry run prints instead of writing a run home: each node and item with its rendered prompt or command, tagged STUBBED, RUN (a `dry_run: run` shell), SKIPPED or FAILED.
+What a dry run shows, in the terminal or in the app, instead of writing a run home: each node and item with its rendered prompt or command, tagged STUBBED, RUN (a `dry_run: run` shell), SKIPPED or FAILED.
 _Avoid_: Plan, preview
 
 **Orchestrator**:
@@ -107,6 +107,10 @@ _Avoid_: Runner, engine, harness
 **Helper**:
 The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on.
 _Avoid_: Server, daemon, backend
+
+**Debug command**:
+The `project-flow` terminal command, for automated tests, debugging and developers trying out their own flow; everyone else uses the app.
+_Avoid_: CLI, terminal app
 
 **Invariant**:
 A rule the orchestrator always enforces and no flow can configure away, such as "only the orchestrator commits".
