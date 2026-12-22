@@ -38,7 +38,7 @@ function buildFindings() {
 
 /** Each review that failed to run, so that a short list never looks like a clean result. */
 function buildFailedReviews() {
-  const failed = [['Naming fix', 'NAMING_FIX'], ['Spec review', 'SPEC_REVIEW'], ['Architecture review', 'ARCHITECTURE_REVIEW'], ['Gap check', 'GAPS']]
+  const failed = [['Naming fix', 'NAMING_FIX'], ['Spec review', 'SPEC_REVIEW'], ['Architecture review', 'ARCHITECTURE_REVIEW'], ['Finding check', 'GAPS']]
     .filter(([, name]) => (process.env[`${name}_STATUS`] ?? 'skipped') !== 'done')
     .map(([title, name]) => `- ${title}: ${process.env[`${name}_STATUS`] ?? 'skipped'}`)
   return failed.length ? `## Reviews that failed to run\n\n${failed.join('\n')}` : ''

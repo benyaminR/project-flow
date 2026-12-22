@@ -17,7 +17,7 @@ reviews the whole branch and opens the pull request.
 | ↳ Close its issue | `close_issue` | |
 | Fix the names that break the rules, undone if the full gate is red | `pre_naming`, `naming_fix` ([prompt](flows/prompts/naming-fix.md)), `renamed`, `naming_gate`, `keep_named` | run worktree |
 | Reports of the whole branch | `spec_review`, `architecture_review` | run worktree |
-| Check every finding: gaps, minor points, not real | `check` ([prompt](flows/prompts/check-findings.md)) | run worktree, `findings.md` in the run home |
+| Check every finding: gaps, minor points, not real | `check_findings` ([prompt](flows/prompts/check-findings.md)) | run worktree, `findings.md` in the run home |
 | Push and open or update the PR | `pr` → [`scripts/open-pr.mjs`](scripts/open-pr.mjs) | run worktree |
 
 A red gate after `implement` sends the Unit back to `implement`, which has 3 runs. A red gate after
@@ -31,17 +31,17 @@ without asking, and leaves the names that are hard to change after release (wire
 user. If the session fails or the full gate after it is red, `keep_named` undoes every rename. The
 spec and architecture reviews then report on the fixed names, and change no code.
 
-`check` is one session that tries to disprove every finding: the reports, what each Unit's review
+`check_findings` is one session that tries to disprove every finding: the reports, what each Unit's review
 chose not to fix (kept in the run home by `keep_review`) and the names left by `naming_fix`. It merges
 duplicates and sorts the rest. A **gap** is what a user would notice, what could lose data, leak
 something or cost money, what is hard to change after release, or what makes the next change
-clearly harder; only `Strong` architecture suggestions can be gaps, three at most, and a problem
+clearly harder; only `Strong` architecture suggestions can be gaps, three at most, and a finding
 the change didn't cause is a minor point. Its output is the gaps as a list of questions, each with
 today's diagram, options with their own diagrams (the last is "Leave it as it is"), a
 recommendation, an everyday comparison, what was agreed, "fix before merging" or "can wait", and its
-evidence. The minor points, the findings that weren't real with the reason, and the reviews that
-failed to run go to `findings.md` in the run home. A failed report or a failed check does not stop
-the PR: the PR names each review that failed to run.
+evidence. The minor points and the findings that weren't real, with the reason, go to `findings.md`
+in the run home. A failed report or a failed `check_findings` does not stop the PR: the PR names
+each review that failed to run.
 
 ## Use it in project-stone
 
@@ -63,7 +63,7 @@ The scripts need `gh`, signed in to the repo.
 - **A red gate after the review goes back to the review**, not to a new attempt from implement.
 - **Names are fixed, not reported.** The naming audit became `naming_fix`, which renames before the
   other final reviews run.
-- **Findings are checked before the PR.** The reports no longer go to the PR as they are; `check`
+- **Findings are checked before the PR.** The reports no longer go to the PR as they are; `check_findings`
   sorts them into gaps and minor points.
 - **The reports run one after the other**, not at the same time: v1 has no top-level `parallel:`.
 - **The architecture review writes no HTML report.** Any file an agent leaves in the run worktree

@@ -148,7 +148,7 @@ test('the Stone example fixes names before the other final reviews, and one chec
   assert.ok(prompt.includes(repo.runHome(RUN_ID)), 'the prompt names where the item reviews are kept')
   assert.match(repo.runFile(RUN_ID, 'reviews/101.md'), /Not fixed: the order total is computed twice/)
   // Its output is the gap list; the minor points and the findings that weren't real reach the PR.
-  assert.deepEqual(JSON.parse(state.nodes.check.output), [STONE_GAP])
+  assert.deepEqual(JSON.parse(state.nodes.check_findings.output), [STONE_GAP])
   const calls = readFileSync(join(h, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
   const create = calls.find((c) => c[0] === 'pr' && c[1] === 'create')!
   const body = create[create.indexOf('--body') + 1]

@@ -235,7 +235,7 @@ nodes:
   # One session tries to disprove every finding, merges duplicates and sorts the rest: its output is
   # the gaps as a list of questions; the minor points and the disproved findings go to findings.md
   # in the run home, for the PR's first comment.
-  - id: check
+  - id: check_findings
     agent: prompts/check-findings.md
     writes_questions: true
     continue_on_error: true
@@ -251,6 +251,6 @@ nodes:
       NAMING_FIX_STATUS: "{{naming_fix.status}}"
       ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
       ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
-      GAPS: "{{check.output}}"                                # the list of questions, or empty
-      GAPS_STATUS: "{{check.status}}"
+      GAPS: "{{check_findings.output}}"                       # the list of questions, or empty
+      GAPS_STATUS: "{{check_findings.status}}"
       FINDINGS: "{{run.home}}/findings.md"                    # minor points and disproved findings

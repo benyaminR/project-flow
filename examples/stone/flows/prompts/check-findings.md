@@ -38,15 +38,15 @@ were undone, the names it renamed are findings again.
 ```
 
 A review whose status is not `done` **failed to run**: it found nothing because it looked at
-nothing. Never read its empty text as "nothing found". Name it under `## Reviews that failed to run`
-in `findings.md`.
+nothing. Never read its empty text as "nothing found": what it would have checked is unchecked. The pull
+request names each review that failed to run, so do not list them yourself.
 
 ## How to check
 
 1. **Disprove.** For each finding, read the code it names and the spec. It is not real if the code
    already does what it asks, the spec says otherwise, or it rests on a misreading. Keep each one
    that is not real, with the reason.
-2. **Merge duplicates.** The same problem reported by several reviews, or in several places, is
+2. **Merge duplicates.** The same finding reported by several reviews, or in several places, is
    one finding.
 3. **Sort what is left.** A finding is a **gap** if it meets at least one of these:
    - a user would notice it;
@@ -55,7 +55,7 @@ in `findings.md`.
    - it makes the next change clearly harder.
 
    Everything else that is real is a **minor point**. Also a minor point, whatever its weight:
-   - a problem this change did not cause — it was there before the branch;
+   - a finding this change did not cause — it was there before the branch;
    - an architecture suggestion not rated `Strong`. Of the `Strong` ones, at most **three** become
      gaps, the strongest first; the rest are minor points.
 4. **Names that are hard to change after release** — every one the naming session left, and any
@@ -90,6 +90,5 @@ Write `{{run.home}}/findings.md`, in Markdown, for the pull request's first comm
 
 - `## Minor points` — numbered, each in one or two sentences with its files and lines.
 - `## Not real` — numbered, each finding you disproved, which review reported it, and the reason.
-- `## Reviews that failed to run` — each review whose status was not `done`, or `None.`
 
 Write `None found.` under a heading with nothing in it.
