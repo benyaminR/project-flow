@@ -137,7 +137,7 @@ A repo the user chose by one of its folders in the app; the helper keeps the lis
 _Avoid_: Project, saved repo
 
 **Needs you**:
-What the helper says of a run only the user can move on: a waiting run, whatever it waits for, or one that stopped unexpectedly. The sidebar marks it in orange.
+What the helper says of a run only the user can move on: a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
 _Avoid_: Attention, alert, blocked
 
 **Debug command**:
