@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { buildSessionEnv } from './agent.ts'
-import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeChecklist } from './checklist.ts'
+import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeChecklist, buildPrTarget, type ChecklistGap } from './checklist.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
@@ -445,19 +445,24 @@ function saveDraft(repo: string, id: string, questionId: string, draft: unknown)
   sendRuns()
   if (open.prChecklist) {
     const decisions = (draft as ({ answer?: string | string[], skipped?: true } | null)[]).map((e) => e?.answer ?? null)
-    void keepChecklistOf(run, questionId, buildChecklistGaps(open.questions, decisions))
+    void keepChecklistOf(run, questionId, buildChecklistGaps(open.questions, decisions)).catch(() => { /* written later, when the next refresh finds it unwritten */ })
   }
 }
 
 /** The shell's environment for the calls to GitHub, read once; read again while the shell doesn't answer. */
 let ghEnvironment: Promise<Record<string, string> | null> | null = null
 
-/** Writes a question's decisions to the run branch's PR checklist; one GitHub doesn't take yet is written later. */
-async function keepChecklistOf({ runHome, state }: StoredRun, questionId: string, gaps: ReturnType<typeof buildChecklistGaps>): Promise<void> {
+/** The environment `gh` runs in: the shell's, so that it finds the developer's login. */
+async function readGhEnvironment(): Promise<NodeJS.ProcessEnv> {
   ghEnvironment ??= readShellEnvironment()
   const env = await ghEnvironment
   if (env === null) ghEnvironment = null
-  await keepChecklist(runHome, questionId, { repo: state.repo ?? state.worktree, branch: state.branch }, gaps, env ?? process.env)
+  return env ?? process.env
+}
+
+/** Writes a question's decisions to the run branch's PR checklist; one GitHub doesn't take yet is written later. */
+async function keepChecklistOf({ runHome, state }: StoredRun, questionId: string, gaps: ChecklistGap[]): Promise<void> {
+  keepChecklist(runHome, questionId, buildPrTarget(state), gaps, await readGhEnvironment())
 }
 
 /** How often a checklist GitHub didn't take is tried again. */
@@ -473,12 +478,7 @@ function writeUnwrittenChecklists(runs: StoredRun[]): void {
       const key = JSON.stringify([runHome, id])
       if (Date.now() - (checklistTried.get(key) ?? 0) < CHECKLIST_RETRY_MS) continue
       checklistTried.set(key, Date.now())
-      void (async () => {
-        ghEnvironment ??= readShellEnvironment()
-        const env = await ghEnvironment
-        if (env === null) ghEnvironment = null
-        await writeChecklist(runHome, id, env ?? process.env)
-      })()
+      void readGhEnvironment().then((env) => writeChecklist(runHome, id, env)).catch(() => { /* tried again on a later refresh */ })
     }
   }
 }

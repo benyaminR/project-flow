@@ -10,7 +10,7 @@ import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, con
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
-import { buildChecklistGaps, keepChecklist } from './checklist.ts'
+import { buildChecklistGaps, buildPrTarget, keepChecklist } from './checklist.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, type QuestionsRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
@@ -823,8 +823,9 @@ async function runAsk(
     target.earlierAnswers = [...target.earlierAnswers ?? [], sentBack]
     return fail(`not approved · ${comment}`, comment)
   }
-  // Plain code writes the decisions to the PR checklist; a PR GitHub won't take them for yet gets them later.
-  if (node.pr_checklist === true) await keepChecklist(runHome, id, { repo: state.repo ?? state.worktree, branch: state.branch }, buildChecklistGaps(questions, answer.answers), process.env)
+  // Plain code writes the decisions to the PR checklist while the run goes on; a PR GitHub won't take
+  // them for yet gets them later.
+  if (node.pr_checklist === true) keepChecklist(runHome, id, buildPrTarget(state), buildChecklistGaps(questions, answer.answers), process.env)
   nodeState.output = typeof node.ask === 'string'
     ? JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: answer.answers[i] })))
     : typeof first === 'string' ? first : JSON.stringify(first)

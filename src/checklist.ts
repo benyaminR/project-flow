@@ -4,12 +4,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import type { RunState } from './store.ts'
 
 /** One gap of the checklist: its number, as the PR shows it, and its decision; null while it has none. */
-export interface ChecklistGap { number: number, decision: string | null }
-
-/** What the checklist of one question should say, kept in the run home until GitHub has it. */
-interface ChecklistFile { repo: string, branch: string, gaps: ChecklistGap[], isWritten: boolean }
+export interface ChecklistGap { number: number | string, decision: string | null }
 
 /** Where the checklist of the question `id` waits to be written: `checklists/<id>.json`. */
 function buildChecklistPath(runHome: string, id: string): string {
@@ -22,7 +20,8 @@ export function buildChecklistGaps(questions: Record<string, unknown>[], decisio
   return questions.map((q, i) => {
     const decision = decisions[i] ?? null
     const text = decision === null ? null : (Array.isArray(decision) ? decision.join(', ') : decision).replace(/\s*\n\s*/g, ' ').trim()
-    return { number: typeof q.number === 'number' ? q.number : i + 1, decision: text || null }
+    // Numbered as the PR script numbers them: the gap's own number, or its place.
+    return { number: (q.number ?? i + 1) as number | string, decision: text || null }
   })
 }
 
@@ -30,7 +29,7 @@ export function buildChecklistGaps(questions: Record<string, unknown>[], decisio
 export function applyChecklist(body: string, gaps: ChecklistGap[]): string {
   const lines = body.split('\n')
   for (const { number, decision } of gaps) {
-    const box = new RegExp(`^(\\s*[-*] )\\[[ xX]\\]( \\*\\*${number}\\. )`)
+    const box = new RegExp(`^(\\s*[-*] )\\[[ xX]\\]( \\*\\*${String(number).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\. )`)
     const at = lines.findIndex((line) => box.test(line))
     if (at === -1) continue
     const indent = `${lines[at].match(/^\s*/)![0]}  `
@@ -59,16 +58,27 @@ function runGh(args: string[], cwd: string, env: NodeJS.ProcessEnv, input = ''):
 /** How long one call to GitHub may take before it counts as GitHub not answering. */
 const GH_TIMEOUT_MS = 30_000
 
+/** The run branch's pull request, in the repo whose `gh` reaches it. */
+export interface PrTarget { repo: string, branch: string }
+
+/** What the checklist of one question should say, kept in the run home until GitHub has it. */
+interface ChecklistFile extends PrTarget { gaps: ChecklistGap[], isWritten: boolean }
+
+/** The run's pull request: its run branch, reached from the repo the run was started in. */
+export function buildPrTarget(state: RunState): PrTarget {
+  return { repo: state.repo ?? state.worktree, branch: state.branch }
+}
+
 /**
- * Saves what the question's checklist should say, then writes it to the run branch's pull request.
- * Nothing waits on GitHub for long: if it can't be reached, the checklist stays unwritten in the run
+ * Saves what the question's checklist should say, then starts writing it to the run branch's pull
+ * request. Nothing waits on GitHub: if it can't be reached, the checklist stays unwritten in the run
  * home, and `writeChecklist` writes it later.
  */
-export async function keepChecklist(runHome: string, id: string, target: { repo: string, branch: string }, gaps: ChecklistGap[], env: NodeJS.ProcessEnv): Promise<void> {
+export function keepChecklist(runHome: string, id: string, target: PrTarget, gaps: ChecklistGap[], env: NodeJS.ProcessEnv): void {
   const path = buildChecklistPath(runHome, id)
   mkdirSync(dirname(path), { recursive: true })
   writeWhole(path, { ...target, gaps, isWritten: false })
-  await writeChecklist(runHome, id, env)
+  void writeChecklist(runHome, id, env)
 }
 
 /** The questions whose checklist the run home holds but GitHub doesn't have yet, by id. */
@@ -88,7 +98,10 @@ export function listUnwrittenChecklists(runHome: string): string[] {
 /** The checklists being written now, by path: true when another write asked for meanwhile has to follow. */
 const writing = new Map<string, boolean>()
 
-/** Writes the question's checklist to the PR, unless GitHub already has it; one write at a time per question. */
+/**
+ * Writes the question's checklist to the PR, unless GitHub already has it; one write at a time per
+ * question in this process. Never fails: a checklist it couldn't write stays unwritten in the run home.
+ */
 export async function writeChecklist(runHome: string, id: string, env: NodeJS.ProcessEnv): Promise<void> {
   const path = buildChecklistPath(runHome, id)
   if (writing.has(path)) {
@@ -96,31 +109,40 @@ export async function writeChecklist(runHome: string, id: string, env: NodeJS.Pr
     return
   }
   try {
+    let isStale = false
     do {
       writing.set(path, false)
-      await writeOnce(path, env)
-    } while (writing.get(path))
+      isStale = await writeOnce(path, env)
+    } while (writing.get(path) || isStale)
+  } catch {
+    // An unreadable checklist file is left as it is.
   } finally {
     writing.delete(path)
   }
 }
 
-async function writeOnce(path: string, env: NodeJS.ProcessEnv): Promise<void> {
-  let text: string
-  try {
-    text = readFileSync(path, 'utf8')
-  } catch {
-    return
-  }
+/**
+ * Writes the checklist once; true when a newer decision was saved meanwhile, by this process or
+ * another, so that the PR may now show older decisions than the run home and is written again.
+ */
+async function writeOnce(path: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (!existsSync(path)) return false
+  const text = readFileSync(path, 'utf8')
   const file = JSON.parse(text) as ChecklistFile
-  if (file.isWritten) return
+  if (file.isWritten) return false
   const viewed = await runGh(['pr', 'view', file.branch, '--json', 'body', '--jq', '.body'], file.repo, env)
-  if (viewed === null) return
+  if (viewed === null) return false
   const body = viewed.replace(/\n$/, '')
-  const written = applyChecklist(body, file.gaps)
-  if (written !== body && await runGh(['pr', 'edit', file.branch, '--body-file', '-'], file.repo, env, written) === null) return
-  // A newer decision saved meanwhile is still to be written.
-  if (readFileSync(path, 'utf8') === text) writeWhole(path, { ...file, isWritten: true })
+  const edited = applyChecklist(body, file.gaps)
+  if (edited !== body && await runGh(['pr', 'edit', file.branch, '--body-file', '-'], file.repo, env, edited) === null) return false
+  const now = readFileSync(path, 'utf8')
+  if (now === text) {
+    writeWhole(path, { ...file, isWritten: true })
+    return false
+  }
+  // Another process may have written the newer decisions before this edit landed over them.
+  writeWhole(path, { ...JSON.parse(now) as ChecklistFile, isWritten: false })
+  return true
 }
 
 /** Writes a file whole, as it is read at any moment. */
