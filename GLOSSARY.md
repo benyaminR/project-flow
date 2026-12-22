@@ -16,6 +16,14 @@ _Avoid_: Default flow, main flow, wizard
 A part of the guided flow the user can recognise, such as Planning or Testing, made up of one or more nodes.
 _Avoid_: Step, phase
 
+**Tester**:
+The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.
+_Avoid_: Test agent, QA, design reviewer
+
+**Test path**:
+A way through the app that the user approves during planning: plain steps, each with what should be seen. The tester walks it once per run and it is not kept as a test suite.
+_Avoid_: Path, test case, scenario, journey, end-to-end test
+
 **Approval**:
 A point where a run waits for the user to accept something or say what to change; a planning question, which asks for information, is not an approval.
 _Avoid_: Sign-off, checkpoint, confirmation
