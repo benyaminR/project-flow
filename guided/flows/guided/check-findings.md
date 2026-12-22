@@ -50,6 +50,8 @@ seen and a screenshot:
 - **Every mismatch is a gap.** The tester saw it in the app, so never disprove one by reading the
   code. The same problem seen on several test paths is **one gap**. Its `evidence` is the screenshot,
   the test path and the step: `{ "file": "<screenshot>", "line": <step>, "quote": "<test path>: expected …, seen …" }`.
+  It also names every mismatch it is, so that the app shows the app next to the design, or the video
+  at that moment: `"mismatches": [{ "path": "<the test path's id>", "step": <the step's number> }]`.
 - **"Not tested" is never a gap**, nor a minor point: the pull request names every test path and step
   that was not tested under Evidence by itself.
 - `skipped` means there was nothing to test; any other status but `done` means the tester failed to
@@ -101,6 +103,7 @@ Write each gap for someone who will not read the code. Plain words, no file name
 - `"number"`: the gap's number, 1, 2, 3 … in the order of the list.
 - `"evidence"`: a list of `{ "file", "line", "quote" }`: the lines that show the gap, with the code
   or the spec text quoted exactly.
+- `"mismatches"`: only for a gap the tester saw, the mismatches it is, as above.
 
 List the gaps that should be fixed before merging first. If no finding is a gap, the list is `[]`.
 

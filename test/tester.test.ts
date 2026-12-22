@@ -351,3 +351,26 @@ test('a simulator an earlier attempt left behind, when its orchestrator was kill
   assert.ok(deleted >= 0 && deleted < calls.findIndex((c) => c.startsWith('simctl create')), calls.join('\n'))
   assert.equal(calls.includes('simctl delete OTHER-UDID'), false)
 })
+
+test('while the tester works, the report in the run home already has every finished path, and names the paths still to come', () => {
+  const repo = newTesterRepo()
+  const search = { id: 'search', title: 'Search orders', needs: 'Two orders.', steps: [{ do: 'Type 42', see: 'Order 42' }] }
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH, search] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    passesEveryStep(2),
+    // The second path's session keeps what the run home said while it walked.
+    { run: `cp "$PROJECT_FLOW_TEST_DIR/../report.json" '${join(repo.claudeDir, 'while-walking.json')}' && ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const whileWalking = JSON.parse(readFileSync(join(repo.claudeDir, 'while-walking.json'), 'utf8')) as TestReport & { to_come: { id: string, title: string }[] }
+  assert.deepEqual(whileWalking.paths.map((p) => [p.id, p.result]), [['export-orders', 'passed']])
+  assert.deepEqual(whileWalking.to_come, [{ id: 'search', title: 'Search orders' }])
+  // Once it is done, the report has every path and nothing still to come.
+  const done = JSON.parse(repo.runFile('tests', 'tests/test-1/report.json')) as TestReport & { to_come?: unknown }
+  assert.deepEqual(done.paths.map((p) => p.result), ['passed', 'passed'])
+  assert.equal(done.to_come, undefined)
+})

@@ -16,6 +16,8 @@ struct RunView: Decodable, Equatable {
 /** A top-level node: a node of the strip, and a box of the chain. A for-each counts its items. */
 struct TopNode: Decodable, Equatable, Identifiable {
   let id, label, status: String; let items: Count?; let output: String?; let runs: Int; let time: String; let logs: [String]
+  /** For a node whose result is a test report: what the tester did, ready to draw. */
+  let testReport: TestReportView?
 }
 struct Count: Decodable, Equatable { let done, total: Int }
 
@@ -91,6 +93,12 @@ struct RunViewScreen: View {
   let helper: Helper; let repo: String; let run: String; let status: String
   @State private var picked: PanelPick?; @State private var zoom = 1.0; @State private var pinchFrom: Double?
   @State private var scroll = ScrollPosition(); @State private var room = CGSize.zero; @State private var arrived = false
+  /** The node whose test report fills the screen, as picked on the strip; "" for none, nil for the one the tester works on. */
+  @State private var report: String?
+  /** Opened from a gap: what the tester did, at that gap's mismatch. */
+  @State private var testerAt: (node: String, place: ReportPlace)?
+  /** The gap to open when the gaps come back from what the tester did. */
+  @State private var gapJump: Int?
 
   var body: some View {
     Group {
@@ -113,7 +121,12 @@ struct RunViewScreen: View {
       }.padding(.horizontal, 28).padding(.top, 20)
       // Gaps fill the screen, one at a time; the strip and the graph come back once they are sent.
       if let gaps = r.questions.first(where: { $0.kind == "gaps" }) {
-        GapsView(helper: helper, repo: repo, run: run, open: gaps).id(gaps.id)
+        if let at = testerAt, let shown = r.nodes.first(where: { $0.id == at.node })?.testReport {
+          Button("Back to the gaps", systemImage: "chevron.left") { testerAt = nil }.buttonStyle(.link).padding(.horizontal, 28).padding(.top, 12)
+          TestReportScreen(report: shown, opensAt: at.place) { gap in gapJump = gap.index; testerAt = nil }.id("\(at.node) \(at.place.path) \(at.place.at)")
+        } else {
+          GapsView(helper: helper, repo: repo, run: run, open: gaps, jump: $gapJump) { m in testerAt = place(of: m, in: r) }.id(gaps.id)
+        }
       } else if let approval = r.questions.first(where: { $0.kind == "changes" }) {
         MergeApprovalView(helper: helper, repo: repo, run: run, open: approval).id(approval.id)
       } else if let plan = r.questions.first(where: { $0.kind == "plan" }) {
@@ -140,8 +153,11 @@ struct RunViewScreen: View {
           }.frame(maxHeight: 420)
         }
         strip(r)
-        if let g = r.graph { progress(g) }
-        canvas(r)
+        if let shown = reportNode(r), let tested = shown.testReport { TestReportScreen(report: tested).id(shown.id) }
+        else {
+          if let g = r.graph { progress(g) }
+          canvas(r)
+        }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -196,14 +212,28 @@ struct RunViewScreen: View {
     HStack(spacing: 18) {
       ForEach(r.nodes) { n in
         let now = ["running", "gaveUp"].contains(n.status)
-        Button { pick(.node(n.id)) } label: {
+        Button { if n.testReport != nil { report = reportNode(r)?.id == n.id ? "" : n.id } else { pick(.node(n.id)) } } label: {
           HStack(spacing: 6) {
             StatusMark(status: n.status)
             Text(n.items.map { "\(n.label) \($0.done)/\($0.total)" } ?? n.label).fontWeight(now ? .semibold : .regular).foregroundStyle(now ? .primary : .secondary)
           }.fixedSize()
-        }.buttonStyle(.plain).disabled(n.items != nil || n.runs == 0)
+        }.buttonStyle(.plain).disabled(n.testReport == nil && (n.items != nil || n.runs == 0))
       }
     }.font(.system(size: 13)).padding(.horizontal, 28).padding(.top, 16)
+  }
+
+  /** The node whose test report fills the screen: the one picked on the strip, else the one the tester works on now. */
+  func reportNode(_ r: RunView) -> TopNode? {
+    if let report { return r.nodes.first { $0.id == report && $0.testReport != nil } }
+    return r.nodes.first { $0.status == "running" && $0.testReport != nil }
+  }
+
+  /** Where a gap's mismatch is in a test report: its node, its path and the second of its video. */
+  func place(of m: GapMismatch, in r: RunView) -> (node: String, place: ReportPlace)? {
+    for n in r.nodes {
+      if let k = n.testReport?.paths.firstIndex(where: { $0.id == m.pathId }) { return (n.id, ReportPlace(path: k, at: m.at ?? 0)) }
+    }
+    return nil
   }
 
   /** A flow without a for-each: its top-level nodes as a vertical chain. */

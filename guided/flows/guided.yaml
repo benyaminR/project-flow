@@ -248,8 +248,10 @@ nodes:
 
   # The tester walks every approved test path in the real app on an iPhone simulator, on video, and
   # fixes nothing. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
+  # Its result is a test report: the app shows each path's video with its steps beside it.
   - id: test
     label: Test
+    result: test-report
     test: guided/test.md
     start_app: guided/start-app.md
     test_paths: "{{run.home}}/test-paths.json"

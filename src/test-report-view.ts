@@ -1,0 +1,119 @@
+// The test report, ready to draw: one sentence on how many test paths work, every path with its
+// video and steps, the mismatches as dots on its timeline, and where the screen opens.
+import type { Box, Mismatch, PathReport, StepReport, TestReport } from './tester.ts'
+
+export interface ViewMismatch {
+  kind: Mismatch['kind'], expected: string, seen: string, screenshot: string | null, design: string | null
+  where: { app?: Box, design?: Box } | null
+  /** The second of the video at which its step starts; null when the video doesn't say. */
+  at: number | null
+  /** The gap it became, once the gaps are asked; null before. */
+  gap: GapLink | null
+}
+
+/** A gap of an ask of gaps: the question, its place among the gaps, its number and its title. */
+export interface GapLink { question: string, index: number, number: number, title: string }
+
+/** A gap's mismatch as its screen shows it: the path and step, the pictures, and the second of the video. */
+export interface GapMismatch {
+  pathId: string, path: string, step: string, kind: Mismatch['kind'], expected: string, seen: string, screenshot: string | null, design: string | null
+  where: { app?: Box, design?: Box } | null, video: string | null, at: number | null
+}
+
+/** Which mismatch a gap is, as the gap names it: the test path's id and the step's number. */
+export interface MismatchRef { path: string, step: number }
+
+/** Finds the gap a mismatch became, by its test path's id and its step's number. */
+export type FindGap = (path: string, step: number) => GapLink | null
+
+/** The mismatch a gap names, ready for its screen; null when no report has it. */
+export function findGapMismatch(reports: TestReport[], ref: MismatchRef): GapMismatch | null {
+  for (const report of reports) {
+    const path = report.paths.find((p) => p.id === ref.path)
+    const mismatch = path?.mismatches.find((m) => m.step === ref.step)
+    if (path === undefined || mismatch === undefined) continue
+    const step = path.steps.find((s) => s.step === ref.step)
+    return {
+      pathId: path.id, path: path.title, step: step?.do ?? '', kind: mismatch.kind, expected: mismatch.expected, seen: mismatch.seen,
+      screenshot: mismatch.screenshot ?? null, design: mismatch.design ?? null, where: mismatch.where ?? null, video: path.video ?? null, at: step?.video_at ?? null,
+    }
+  }
+  return null
+}
+
+export interface ViewStep {
+  step: number, do: string, see: string, result: StepReport['result'], retried: boolean, notTestedBecause: string | null
+  /** The second of the video at which it starts; null for a step that was never reached. */
+  at: number | null
+  mismatches: ViewMismatch[]
+}
+
+export interface ViewPath {
+  /** `testing` and `next` while the tester works: the path it walks now, and those after it. */
+  id: string, title: string, result: PathReport['result'] | 'testing' | 'next', notTestedBecause: string | null, video: string | null
+  steps: ViewStep[]
+  /** The seconds of the video at which a mismatch is, as dots on its timeline. */
+  dots: number[]
+}
+
+export interface ViewTestReport {
+  sentence: string
+  paths: ViewPath[]
+  /** Where the screen opens: at the first mismatch, or at the start of the first path. */
+  open: { path: number, at: number }
+}
+
+const count = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
+
+/** How many test paths work, have a mismatch or weren't tested, in one sentence. */
+function describeReport(paths: PathReport[]): string {
+  const of = (result: PathReport['result']): number => paths.filter((p) => p.result === result).length
+  if (of('passed') === paths.length) return `All ${paths.length} test paths work.`
+  const parts = [`${of('passed')} of ${paths.length} test paths work`]
+  if (of('mismatch')) parts.push(`${count(of('mismatch'), 'has', 'have')} a mismatch`)
+  if (of('not-tested')) parts.push(`${of('not-tested')} wasn't tested`)
+  return `${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`
+}
+
+function toViewPath(path: PathReport, findGap: FindGap): ViewPath {
+  const steps = path.steps.map((step): ViewStep => {
+    const at = step.video_at ?? null
+    return {
+      step: step.step, do: step.do, see: step.see, result: step.result, retried: step.retried, notTestedBecause: step.not_tested_because ?? null, at,
+      mismatches: path.mismatches.filter((m) => m.step === step.step).map((m) => ({
+        kind: m.kind, expected: m.expected, seen: m.seen, screenshot: m.screenshot ?? null, design: m.design ?? null, where: m.where ?? null, at, gap: findGap(path.id, m.step),
+      })),
+    }
+  })
+  return {
+    id: path.id, title: path.title, result: path.result, notTestedBecause: path.not_tested_because ?? null, video: path.video ?? null, steps,
+    dots: steps.flatMap((s) => s.mismatches.map((m) => m.at)).filter((at) => at !== null),
+  }
+}
+
+/** How far the tester is, and how many of the paths it walked so far work, have a mismatch or weren't tested. */
+function describeProgress(walked: PathReport[], total: number): string {
+  const of = (result: PathReport['result']): number => walked.filter((p) => p.result === result).length
+  const parts = [
+    of('passed') && count(of('passed'), 'works', 'work'),
+    of('mismatch') && `${count(of('mismatch'), 'has', 'have')} a mismatch`,
+    of('not-tested') && `${of('not-tested')} wasn't tested`,
+  ].filter((part) => typeof part === 'string')
+  const soFar = parts.length === 0 ? '' : `; so far ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}`
+  return `Testing path ${walked.length + 1} of ${total}${soFar}.`
+}
+
+/**
+ * The report ready to draw. While the tester works, `toCome` names the paths it hasn't finished: the
+ * first is the one it walks now when `isWorking`.
+ */
+export function buildTestReportView(report: TestReport, findGap: FindGap, toCome: { id: string, title: string }[] = [], isWorking = false): ViewTestReport {
+  const coming = toCome.map(({ id, title }, k): ViewPath => ({
+    id, title, result: k === 0 && isWorking ? 'testing' : 'next', notTestedBecause: null, video: null, steps: [], dots: [],
+  }))
+  const paths = [...report.paths.map((p) => toViewPath(p, findGap)), ...coming]
+  const first = paths.findIndex((p) => p.steps.some((s) => s.mismatches.length))
+  const open = first === -1 ? { path: 0, at: 0 } : { path: first, at: paths[first].steps.find((s) => s.mismatches.length)!.at ?? 0 }
+  const sentence = isWorking && toCome.length ? describeProgress(report.paths, paths.length) : describeReport(report.paths)
+  return { sentence, paths, open }
+}

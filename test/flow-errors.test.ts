@@ -894,3 +894,16 @@ nodes:
   - { id: a, shell: "touch ran" }
 `, /node "test": a handler can't be a test node/)
 })
+
+test('a node says what kind of result it has only as a test report, and an ask never does', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: test, shell: "echo {}", result: report }
+`, /node "test": result must be test-report/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: ok, ask: { question: Go? }, result: test-report }
+`, /node "ok": unknown key "result"/)
+})

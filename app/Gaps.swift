@@ -18,6 +18,10 @@ struct GapDraft: Decodable, Equatable {
 
 struct GapsView: View {
   let helper: Helper; let repo: String; let run: String; let open: OpenQuestion
+  /** The gap to open, as a mismatch in what the tester did asked; cleared once it is open. */
+  @Binding var jump: Int?
+  /** Shows what the tester did, at a gap's mismatch. */
+  let showTester: (GapMismatch) -> Void
   /** One entry per gap: nil until you reach a decision or skip it. */
   @State private var decisions: [GapDraft?] = []
   @State private var at = 0
@@ -37,7 +41,7 @@ struct GapsView: View {
         if isOnSummary { summary } else if at < gaps.count { gap(gaps[at]) }
       }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: .infinity)
     }
-    .onAppear(perform: restore)
+    .onAppear { restore(); if let k = jump, gaps.indices.contains(k) { go(to: k) }; jump = nil }
   }
 
   /** The numbers on top: what is decided, and a way back to any gap. */
@@ -60,6 +64,7 @@ struct GapsView: View {
       .background((tag.lowercased().contains("before") ? Color.orange : Color.secondary).opacity(0.15), in: .capsule) }
     Text(g.title).font(.system(size: 23, weight: .semibold))
     Text(markdown(g.question))
+    if let m = g.mismatch { GapMismatchView(mismatch: m) { showTester(m) }.id("\(at)") }
     diagram(g)
     if let more = g.explain_more {
       if isExplained { Text(markdown(more)).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.secondary.opacity(0.08), in: .rect(cornerRadius: 10)) }

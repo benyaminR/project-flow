@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
 import { buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import { buildTestReportView, findGapMismatch, type FindGap, type GapLink, type MismatchRef, type ViewTestReport } from './test-report-view.ts'
+import type { TestReport } from './tester.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
@@ -17,6 +19,8 @@ export type ViewStatus = 'done' | 'running' | 'asking' | 'pending' | 'skipped' |
 export interface ViewNode {
   id: string, label: string, status: ViewStatus, items: { done: number, total: number } | null
   output: string | null, runs: number, time: string, logs: string[]
+  /** For a node whose result is a test report (`result: test-report`): the report, ready to draw; null otherwise. */
+  testReport: ViewTestReport | null
 }
 
 /** One node of an item, in its panel: how often and how long it ran, and the log folder of each run. */
@@ -243,6 +247,60 @@ function addPlanGraph(question: OpenQuestion): OpenQuestion {
   }) }
 }
 
+/**
+ * A node's test report: its output once it is done, or, while the tester works, what it kept in the run
+ * home so far, with the paths still to come. Null while there is none, or when it is no test report.
+ */
+function readTestReport(runHome: string, id: string, nodeState: NodeState, findGap: FindGap): ViewTestReport | null {
+  const kept = join(runHome, 'tests', `${id}-${nodeState.runs}`, 'report.json')
+  const text = nodeState.output ?? (existsSync(kept) ? readFileSync(kept, 'utf8') : undefined)
+  if (text === undefined) return null
+  try {
+    const report = JSON.parse(text) as TestReport & { to_come?: { id: string, title: string }[] }
+    if (!Array.isArray(report?.paths)) return null
+    return nodeState.output === undefined ? buildTestReportView(report, findGap, report.to_come ?? [], nodeState.status === 'running') : buildTestReportView(report, findGap)
+  } catch {
+    return null
+  }
+}
+
+/** The finished test reports of the run's nodes whose result is a test report. */
+function readFinishedTestReports(flow: TopLevelNode[], state: RunState): TestReport[] {
+  return flow.flatMap((node) => {
+    const output = !('for_each' in node) && node.result === 'test-report' ? state.nodes[node.id]?.output : undefined
+    if (output === undefined) return []
+    try {
+      const report = JSON.parse(output) as TestReport
+      return Array.isArray(report?.paths) ? [report] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/** Every gap of the run's asks of gaps, as last asked, with the mismatches it names (`mismatches`). */
+function readGaps(flow: TopLevelNode[], state: RunState, runHome: string): (GapLink & { mismatches: MismatchRef[] })[] {
+  return flow.flatMap((node) => {
+    const runs = state.nodes[node.id]?.runs ?? 0
+    if (!('ask' in node) || node.kind !== 'gaps' || runs === 0) return []
+    const question = `${RUN_ITEM}/${node.id}-${runs}`
+    const path = buildQuestionPath(runHome, question)
+    if (!existsSync(path)) return []
+    const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number, mismatches?: MismatchRef[] }[] }
+    return questions.map((q, index) => ({ question, index, number: Number(q.number ?? index + 1), title: q.title, mismatches: Array.isArray(q.mismatches) ? q.mismatches : [] }))
+  })
+}
+
+/** Each gap of an open ask of gaps with the first mismatch it names, ready for its screen. */
+function addGapMismatches(question: OpenQuestion, reports: TestReport[]): OpenQuestion {
+  if (question.kind !== 'gaps') return question
+  return { ...question, questions: question.questions.map((q) => {
+    const [first] = Array.isArray(q.mismatches) ? q.mismatches as MismatchRef[] : []
+    const mismatch = first === undefined ? null : findGapMismatch(reports, first)
+    return mismatch === null ? q : { ...q, mismatch }
+  }) }
+}
+
 /** The run's events, for how long each node ran. */
 function readEvents(runHome: string): ParsedRunEvent[] {
   const path = join(runHome, 'events.log')
@@ -311,6 +369,11 @@ function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: strin
 export function buildRunView(repo: string, { runHome, state }: StoredRun, needsYou: boolean): RunView {
   const flow = readFlowNodes(runHome)
   const events = readEvents(runHome)
+  const gaps = readGaps(flow, state, runHome)
+  const findGap: FindGap = (path, step) => {
+    const gap = gaps.find((g) => g.mismatches.some((m) => m.path === path && Number(m.step) === step))
+    return gap === undefined ? null : { question: gap.question, index: gap.index, number: gap.number, title: gap.title }
+  }
   const nodes = flow.map((node): ViewNode => {
     const nodeState = state.nodes[node.id] ?? { status: 'pending', runs: 0 }
     const items = Object.values(nodeState.items ?? {})
@@ -324,12 +387,14 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
       runs: nodeState.runs,
       time: nodeState.runs ? formatDuration(sumRunTime(events, RUN_ITEM, node.id, nodeState)) : '',
       logs: isForEach ? [] : listLogFolders(runHome, RUN_ITEM, node.id, nodeState.runs),
+      testReport: !isForEach && node.result === 'test-report' ? readTestReport(runHome, node.id, nodeState, findGap) : null,
     }
   })
   const block = pickForEach(flow, state)
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
-  const questions = readOpenQuestions(runHome, state).map(addPlanGraph)
+  const reports = readFinishedTestReports(flow, state)
+  const questions = readOpenQuestions(runHome, state).map(addPlanGraph).map((q) => addGapMismatches(q, reports))
   const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
   // While the changes are made, nothing needs you until they are ready to merge.
   const described = changes === null ? describeRun(state, flow, items, questions)

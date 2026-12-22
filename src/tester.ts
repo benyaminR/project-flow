@@ -295,6 +295,8 @@ export async function runTester(
     const designs = readDesigns(node, scope)
     for (const [i, path] of paths.entries()) {
       if (run.stopSignal.aborted) return interrupt()
+      // The paths walked so far can be watched while the rest are walked.
+      writeReport({ paths: reports, to_come: paths.slice(i).map(({ id, title }) => ({ id, title })) })
       if (path.missing?.length) {
         reports.push(notTested(path, `it needs ${path.missing.join(', ')}, which the test setup doesn't have`))
         event('fail', `test path ${i + 1} · ${path.title} · not tested`)
@@ -346,11 +348,16 @@ export async function runTester(
   }
   }
 
+  /** Writes the report to the run home; while the tester works, with the paths still to come. */
+  function writeReport(report: TestReport & { to_come?: { id: string, title: string }[] }): void {
+    writeFileSync(`${join(dir, 'report.json')}.tmp`, JSON.stringify(report, null, 2) + '\n')
+    renameSync(`${join(dir, 'report.json')}.tmp`, join(dir, 'report.json'))
+  }
+
   /** Writes the report to the run home and makes it the node's output. */
   function finish(report: PathReport[]): 'done' | 'failed' {
     const full: TestReport = { paths: report }
-    writeFileSync(`${join(dir, 'report.json')}.tmp`, JSON.stringify(full, null, 2) + '\n')
-    renameSync(`${join(dir, 'report.json')}.tmp`, join(dir, 'report.json'))
+    writeReport(full)
     caller.nodes[node.id].output = JSON.stringify(full)
     const passed = report.filter((p) => p.result === 'passed').length
     return pass(`${passed} of ${report.length} test paths passed`)

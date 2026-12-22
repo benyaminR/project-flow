@@ -37,6 +37,8 @@ struct AskedQuestion: Decodable, Equatable {
   let merge: MergeStatus?
   /** A plan approval's question carries the plan it shows, and the planning that led to it. */
   let plan: PlanShown?; let planning: Planning?
+  /** A gap the tester saw: the mismatch, with its pictures and the second of its video. */
+  let mismatch: GapMismatch?
 }
 
 /** An answer as it was given: your own words or one option, or several picked. */
