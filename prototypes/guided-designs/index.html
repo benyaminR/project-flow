@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: "How does the guided flow make designs, and how do you pick one?" (issue 55). Double-click to open.
+Three ways to compare versions when several screens change, on the "Compare" scene, switchable via ?variant=A|B|C (or the arrow keys):
+A one at a time, B side by side, C a board where you may pick per screen. The scenes around it are the same for all three.
+Made-up app and idea (a potluck). Claude is faked; nothing is saved or sent.
+Verdict: none of the three. The AI shares a link to the versions, you open it in the browser, and the app only asks for your pick.
+The other scenes stand as the defaults, with a link wherever they draw screens. -->
+<html lang="en"><meta charset="utf-8"><title>PROTOTYPE · designs in the guided flow</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--card:#fff;--ink:#1c1c1e;--mut:#6d6d72;--faint:#a9a9ae;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#4b8a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--faint:#74747a;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1,h2,h3,p,ul{margin:0}h1{font-size:22px;font-weight:650;line-height:1.25;letter-spacing:-.01em}h2{font-size:20px;line-height:1.3;margin:4px 0 6px;text-wrap:balance}
+.mut{color:var(--mut)}.sm{font-size:13px}.link{color:var(--run)}.link:hover{text-decoration:underline}
+.go{background:var(--ink);color:var(--bg);font-weight:600;padding:9px 18px;border-radius:9px}.alt{padding:8px 16px;border-radius:9px;border:1px solid var(--edge)}button:disabled{opacity:.35;cursor:default}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:10px 12px;resize:vertical;min-height:64px;display:block}
+.note,.warn{border-radius:10px;padding:10px 14px;margin:12px 0;background:var(--runbg)}.warn{background:var(--youbg)}.warn b{color:var(--you)}
+.rec{color:var(--ok);font-size:13px;font-weight:600;white-space:nowrap}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:100vh}.main{padding:28px 32px 110px;min-width:0;overflow-x:auto}aside{background:var(--card);border-left:1px solid var(--line);padding:28px 26px 110px}
+.op{display:block;width:100%;padding:11px 0;border-top:1px solid var(--line)}.op .r{display:flex;gap:10px;align-items:baseline}.op i{width:13px;height:13px;border:1.5px solid var(--faint);border-radius:50%;flex:none;transform:translateY(2px)}.op.on i{border:4px solid var(--run)}.op b{font-weight:600;flex:1}.op .d{display:block;padding-left:23px;font-size:14px;color:var(--mut)}
+.sec{border-top:1px solid var(--line);padding:12px 0}.sec summary{cursor:pointer;font-weight:600}.sec .in{padding-top:8px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.tabs button{padding:6px 14px;border-radius:8px;border:1px solid var(--line)}.tabs .on{border-color:var(--run);background:var(--runbg);font-weight:600}
+.shots{display:flex;gap:26px;margin-top:24px;align-items:flex-start}.shot{flex:none;text-align:center}.shot .cap{margin-bottom:10px;font-weight:600}.shot .cap small{display:block;font-weight:400;color:var(--mut);font-size:13px}
+.frame{display:block;border-radius:30px;outline:3px solid transparent;outline-offset:5px}.frame.on{outline-color:var(--run)}button.frame:hover:not(.on){outline-color:var(--edge)}button.frame .ph{pointer-events:none}
+.board{display:grid;grid-template-columns:118px repeat(3,max-content);gap:26px 28px;margin-top:22px;align-items:center}.board .h{font-weight:600;font-size:14px;text-align:center;align-self:end}
+.steps{padding-left:20px;margin:8px 0}.steps li{margin:5px 0}
+/* the made-up phone app */
+.ph{width:300px;height:570px;border:8px solid #1c1c1e;border-radius:40px;background:#fff;color:#222;overflow:hidden;padding:26px 17px;font-size:14px;line-height:1.45;text-align:left;box-shadow:0 8px 28px #0002;--ac:#c2512f;--gr:#5e8c61;position:relative}
+.ph h3{font-size:22px;line-height:1.2}.ph .g{color:#6b6b6b}.ph .k{color:var(--ac);font-weight:600;margin:14px 0 4px}.ph .it{display:flex;justify-content:space-between;align-items:center;padding:11px 0;border-bottom:1px solid #ececec}.ph .it em{font-style:normal;color:var(--gr)}
+.ph .b{color:#fff;background:var(--ac);border-radius:14px;padding:3px 12px;font-size:13px;font-weight:600}.ph .big{display:block;width:100%;text-align:center;padding:11px;border-radius:12px;margin-top:18px;font-size:15px}.ph .fld{border:1px solid #d5d5d5;border-radius:10px;padding:10px 12px;margin:6px 0 12px}.ph .ban{background:#fbeee6;border-radius:12px;padding:11px 13px;margin:14px 0 6px}
+.ph .ring{position:relative;height:250px;margin:16px 0}.ph .ring:before{content:"";position:absolute;inset:55px 60px;border-radius:50%;background:#f4e7d8}.ph .ring>*{position:absolute;width:76px;text-align:center;font-size:12px;line-height:1.2;transform:translate(-50%,-50%)}.ph .ring b{display:grid;place-items:center;width:38px;height:38px;margin:0 auto 3px;border-radius:50%;background:var(--gr);color:#fff}.ph .ring .e b{background:#fff;color:var(--ac);border:2px dashed var(--ac)}
+.ph .sheet{position:absolute;inset:auto 0 0;background:#fff;border-radius:22px 22px 0 0;padding:20px 17px 26px;box-shadow:0 -6px 30px #0003}.ph .chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.ph .chips span{border:1px solid #d5d5d5;border-radius:16px;padding:5px 12px}.ph .chips .s{background:var(--ac);color:#fff;border-color:var(--ac)}
+.r2 .ph{--ac:#2d6a8a;--gr:#8a6d2d}
+.sk .ph{filter:grayscale(1) contrast(.8);font-family:"Chalkboard SE","Comic Sans MS",cursive;--ac:#777;--gr:#777;box-shadow:none}
+@media(max-width:900px){.app{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--line)}}
+#bar{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);background:#111;color:#fff;border:1px solid #444;border-radius:12px;padding:5px 10px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:max-content;max-width:96vw;text-align:center}#bar button{padding:2px 8px;border-radius:7px;color:#fff}#bar .on{background:#fff;color:#111}#bar div{padding:2px 0}#bar span{color:#999}
+</style>
+<div id="app"></div><div id="bar"></div>
+<script>
+const V=[['By dish','See at once what is missing.'],['By person','See who comes, then what they bring.'],['The table','Everyone sits around it. Empty seats are missing dishes.']]
+const SCR=[['Event page','Changes'],['Bring something','New'],['After someone cancels','New']]
+const WAYS={A:'One at a time',B:'Side by side',C:'Board, pick per screen'}
+const SCENES=['The question','Compare','Picked','My own design, incomplete','A spec issue without a design']
+const e=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';')
+const url=new URLSearchParams(location.search)
+let S,W=WAYS[url.get('variant')]?url.get('variant'):'A',sketch=false,timer
+const fresh=n=>({scene:n,ask:null,v:0,s:0,per:[0,0,0],round:1,rounds:[''],draft:'',mine:false,busy:'',gap:0,back:null,today:false,ok:false})
+// ---------- the made-up app ----------
+const head='<h3>Summer potluck</h3><p class="g">Saturday, 6 pm, at Ben’s</p>'
+const today=()=>`<div class="ph">${head}<p style="margin:18px 0 4px;font-weight:600">4 people are coming</p>${['Anna','Ben','Mia','You'].map(n=>`<div class="it"><span>${n}</span></div>`).join('')}</div>`
+function ph(v,s,live){
+ const gone=s===2,mine=S.mine&&s===0,D=[['Lasagna',gone?'':'Anna'],['Green salad','Ben'],['Bread',''],['Dessert',mine?'You':''],['Drinks','Mia']],b=t=>live?`<button class="b" data-a="tap">${t}</button>`:`<span class="b">${t}</span>`
+ const ban=gone?'<div class="ban"><b>Anna can’t come.</b><br>The lasagna is missing again.</div>':''
+ const miss=D.filter(d=>!d[1]).length
+ const page=v===0?`${head}${ban}<p class="k">${miss} ${miss===1?"thing is":"things are"} still missing</p>${[...D].sort((a,b)=>!!a[1]-!!b[1]).map(d=>`<div class="it"><span>${d[0]}</span>${d[1]?`<em>${d[1]}</em>`:b('I bring it')}</div>`).join('')}`
+ :v===1?`${head}${ban}<p style="margin:14px 0 4px;font-weight:600">${gone?3:4} people are coming</p>${[['Anna','Lasagna'],['Ben','Green salad'],['Mia','Drinks'],['You',mine?'Dessert':'']].filter(d=>!gone||d[0]!=='Anna').map(d=>`<div class="it"><b>${d[0]}</b>${d[1]?`<em>${d[1]}</em>`:b('Choose a dish')}</div>`).join('')}<p class="g" style="margin-top:14px">Still missing: ${D.filter(d=>!d[1]).map(d=>d[0].toLowerCase()).join(', ')}</p>`
+ :`${head}${ban}<div class="ring">${D.map((d,i)=>{const a=i/5*6.283-1.57,p=`left:${50+37*Math.cos(a)}%;top:${50+40*Math.sin(a)}%`;return d[1]?`<span style="${p}"><b>${d[1][0]}</b>${d[0]}</span>`:live?`<button class="e" data-a="tap" style="${p}"><b>+</b>${d[0]}</button>`:`<span class="e" style="${p}"><b>+</b>${d[0]}</span>`}).join('')}</div><p class="g" style="text-align:center">Tap an empty seat to bring something</p>`
+ if(s!==1)return`<div class="ph">${page}</div>`
+ const done=t=>live?`<button class="b big" data-a="did">${t}</button>`:`<span class="b big">${t}</span>`
+ return`<div class="ph">${v===0?`<p class="g">‹ Summer potluck</p><h3 style="margin:10px 0 16px">You bring dessert</h3><p>What is it?</p><div class="fld g">Tiramisu</div><p>Enough for</p><div class="fld">6 people</div>${done('I bring it')}`
+ :v===1?`<p class="g">‹ Summer potluck</p><h3 style="margin:10px 0 4px">What do you bring?</h3><div class="it"><span>Bread</span><em>Missing</em></div><div class="it"><b>Dessert ✓</b><em>Missing</em></div><div class="it"><span class="g">Something else…</span></div>${done('Choose dessert')}`
+ :`${page.replace(/data-a="tap"/g,'')}<div class="sheet"><h3 style="font-size:19px">Take this seat</h3><div class="chips"><span>Bread</span><span class="s">Dessert</span><span>Something else</span></div>${done('Sit down with dessert')}</div>`}</div>`}
+const Z=(z,h)=>`<div style="zoom:${z}">${h}</div>`
+const cap=s=>`<div class="cap">${SCR[s][0]}<small>${SCR[s][1]}</small></div>`
+// ---------- compare, three ways ----------
+const rounds=()=>S.rounds.length>1?`<span class="sp"></span>${S.rounds.map((r,i)=>`<button class="${S.round===i+1?'on':''}" data-a="round:${i+1}">Round ${i+1}</button>`).join('')}`:''
+const screens=()=>`<div class="tabs">${SCR.map((x,i)=>`<button class="${S.s===i&&!S.today?'on':''}" data-a="scr:${i}">${x[0]}</button>`).join('')}<button class="${S.today?'on':''}" data-a="today">Today</button>${rounds()}</div>`
+const CMP={
+ A:()=>`<h1 style="margin-bottom:14px">${S.today?'The event page today':V[S.v][0]}</h1>${screens()}<div class="shots" style="justify-content:center">${S.today?today():ph(S.v,S.s,true)}</div>`,
+ B:()=>`<h1 style="margin-bottom:14px">${S.today?'The event page today':SCR[S.s][0]}</h1>${screens()}<div class="shots">${S.today?Z(.84,today()):V.map((v,i)=>`<div class="shot"><div class="cap">${v[0]}</div><button class="frame ${S.v===i?'on':''}" data-a="ver:${i}" aria-label="Choose ${v[0]}">${Z(.84,ph(i,S.s))}</button></div>`).join('')}</div>`,
+ C:()=>`<div class="tabs" style="margin-bottom:4px"><h1>All versions, all screens</h1>${rounds()}</div><p class="mut">Click a screen to pick it. Click a name to take the whole version.</p><div class="board"><span></span>${SCR.map(x=>`<div class="h">${x[0]}</div>`).join('')}${V.map((v,i)=>`<div><button class="link" data-a="ver:${i}"><b>${v[0]}</b></button></div>${SCR.map((x,j)=>`<button class="frame ${S.per[j]===i?'on':''}" data-a="per:${j}:${i}" aria-label="${v[0]}, ${x[0]}">${Z(.5,ph(i,j))}</button>`).join('')}`).join('')}</div>`}
+const mixed=()=>W==='C'&&new Set(S.per).size>1
+const chosen=()=>mixed()?'your mix':`“${V[W==='C'?S.per[0]:S.v][0]}”`
+function comparePanel(){
+ const list=W==='C'?SCR.map((x,j)=>`<div class="op" style="cursor:default"><span class="mut sm">${x[0]}</span><br><b>${V[S.per[j]][0]}</b></div>`).join('')+(mixed()?'<div class="warn sm"><b>You mixed versions.</b> The AI first makes the screens fit together and shows you the result.</div>':'')
+ :V.map((t,i)=>`<button class="op ${S.v===i?'on':''}" data-a="ver:${i}"><span class="r"><i></i><b>${t[0]}</b></span><span class="d">${t[1]}</span></button>`).join('')
+ return`<p class="sm mut">Design · 3 screens</p><h2>Which one feels right?</h2><p class="mut">${W==='A'?'You can tap through each version.':W==='B'?'The same screen in every version. Go through the screens above.':'One pick per screen.'}</p>${S.round>1?`<div class="note sm">Round ${S.round}, after you said: “${e(S.rounds[S.round-1])}”</div>`:''}<div style="margin:14px 0 10px">${list}</div><textarea data-d placeholder="What would you change?" aria-label="What would you change?">${e(S.draft)}</textarea><div class="row" style="margin-top:12px"><button class="go" data-a="use">${mixed()?'Make it fit together':'Use '+chosen()}</button><button class="alt" data-a="again" data-txt>Make new versions</button></div>`}
+// ---------- scenes ----------
+const pickSet=()=>`<div class="shots">${SCR.map((x,j)=>`<div class="shot">${cap(j)}${Z(.72,ph(W==='C'?S.per[j]:S.v,j))}</div>`).join('')}</div>`
+const VIEW=[
+ ()=>[`<h1>3 screens change</h1><p class="mut">Found while planning. This is what they look like today.</p><div class="shots"><div class="shot">${cap(0)}${Z(.72,today())}</div>${[1,2].map(j=>`<div class="shot">${cap(j)}<div style="width:216px;height:410px;border:2px dashed var(--edge);border-radius:29px;display:grid;place-items:center" class="mut sm">Not there yet</div></div>`).join('')}</div>`,
+ `<p class="sm mut">Design</p><h2>What should they look like?</h2><div style="margin:14px 0">${[['Make three versions for me','Based on how your app looks today and on your answers. You pick one.','make'],['I have a design','Attach pictures, a PDF or a web page.','own'],['Not needed','Go on without a design.','none']].map(([t,d,k],i)=>`<button class="op ${S.ask===k?'on':''}" data-a="ask:${k}"><span class="r"><i></i><b>${t}</b>${i?'':'<span class="rec">Recommended</span>'}</span><span class="d">${d}</span></button>`).join('')}</div>${S.ask==='none'?'<div class="warn"><b>Then the agents decide how it looks.</b><br>You first see these 3 screens when they are built. The tester can only check that they work, not that they look right.</div>':''}<div class="row"><button class="go" data-a="answer" ${S.ask?'':'disabled'}>${S.ask==='none'?'Go on without a design':S.ask==='own'?'Choose files':'Make them'}</button>${S.ask==='none'?'<button class="link" data-a="ask:make">Make three versions instead</button>':''}</div>`],
+ ()=>[CMP[W](),(S.back?'<p style="margin-bottom:14px"><button class="link" data-a="plan">‹ Back to the plan</button></p>':'')+comparePanel()],
+ ()=>[`<h1>${mixed()?'Your mix':V[W==='C'?S.per[0]:S.v][0]}</h1><p class="mut">This is the design now.</p>${pickSet()}`,
+ `<p class="sm mut">Design · decided</p><h2>You picked ${chosen()}</h2><ul class="steps"><li>Every issue that touches one of these screens gets the picture and the page behind it.</li><li>The tester compares the layout and the words with them.</li><li>They are kept with the run, not in your repo, so they never show up in the PR’s changed files.</li></ul><div class="row" style="margin-top:18px"><button class="go" data-a="noop">Next: write the plan</button><button class="link" data-a="scene:1">Change my pick</button></div>`],
+ ()=>[`<h1>Your design covers 2 of 3 screens</h1><p class="mut">Matched to the screens that change.</p><div class="shots">${[0,1].map(j=>`<div class="shot"><div class="cap">${SCR[j][0]}<small>${['event-final.png','bring.png'][j]}</small></div>${Z(.72,ph(0,j))}</div>`).join('')}<div class="shot"><div class="cap">${SCR[2][0]}<small>${S.ok?'Drawn to match':'No picture'}</small></div>${S.ok?Z(.72,ph(0,2)):'<div style="width:216px;height:410px;border:2px dashed var(--you);border-radius:29px;display:grid;place-items:center;color:var(--you)" class="sm">Missing</div>'}</div></div>`,
+ S.ok?`<p class="sm mut">Design</p><h2>Does this one fit yours?</h2><p class="mut">Drawn in the style of your two pictures.</p><textarea data-d style="margin:14px 0" placeholder="What would you change?" aria-label="What would you change?">${e(S.draft)}</textarea><div class="row"><button class="go" data-a="scene:2">Use it</button><button class="alt" data-a="regap" data-txt>Draw it again</button></div>`
+ :`<p class="sm mut">Design</p><h2>What about “After someone cancels”?</h2><div style="margin:14px 0">${[['Draw it to match my design','You see it before it counts.'],['I attach one',''],['Let the agents decide','The tester can’t check how this screen looks.']].map((o,i)=>`<button class="op ${S.gap===i?'on':''}" data-a="gap:${i}"><span class="r"><i></i><b>${o[0]}</b>${i?'':'<span class="rec">Recommended</span>'}</span><span class="d">${o[1]}</span></button>`).join('')}</div><button class="go" data-a="fill">Continue</button>`],
+ ()=>[`<h1>Ready to build: “Let friends plan a potluck”</h1><p class="mut">The issue had no design, so I made three versions. This is the one I would take.</p>${pickSet()}`,
+ `<p class="sm mut">From a spec issue</p><h2>Approve the plan</h2><p class="mut">The spec stays as you wrote it. I filled in what was missing.</p><div class="row" style="margin:16px 0"><button class="go" data-a="noop">Approve and start the build</button><button class="alt" data-a="noop">Start later</button></div><details class="sec" open><summary>Design: ${chosen()} <span class="rec">Suggested</span></summary><div class="in"><p class="mut sm">Approving the plan approves this design too.</p><button class="link" data-a="others">See all three versions</button></div></details><details class="sec"><summary>6 issues</summary><div class="in mut sm">As in the planning prototype.</div></details><details class="sec"><summary>3 paths the tester will walk</summary><div class="in mut sm">As in the planning prototype.</div></details>`]]
+function busy(t,f){S.busy=t;draw();clearTimeout(timer);timer=setTimeout(()=>{S.busy='';f();draw()},1400)}
+const act={noop(){},
+ scene(n){const p=S;clearTimeout(timer);S=fresh(+n);if(p&&+n===2){S.v=p.v;S.per=p.per;S.round=p.round;S.rounds=p.rounds}},
+ ask(k){S.ask=k},answer(){if(S.ask==='make')busy('Making three versions',()=>act.scene(1));else if(S.ask==='own')act.scene(3)},
+ ver(i){S.v=+i;S.per=[+i,+i,+i];S.today=false;if(W==='A')S.mine=false},per(j,i){S.per=S.per.with(+j,+i)},scr(i){S.s=+i;S.today=false},today(){S.today=!S.today},
+ tap(){S.s=1},did(){S.mine=true;S.s=0},round(i){S.round=+i},
+ again(){const t=S.draft.trim();if(!t)return;S.draft='';busy('Making new versions',()=>{S.rounds.push(t);S.round=S.rounds.length})},
+ use(){const go=()=>S.back?act.plan():act.scene(2);mixed()?busy('Making the screens fit together',go):go()},
+ gap(i){S.gap=+i},fill(){if(S.gap===0)busy('Drawing the missing screen',()=>S.ok=true)},regap(){S.draft='';busy('Drawing it again',()=>{})},
+ others(){S.scene=1;S.back=true},plan(){S.scene=4;S.back=null},
+ way(w){W=w;url.set('variant',w);try{history.replaceState(null,'','?'+url)}catch{}if(S.scene!==1)act.scene(1)},look(){sketch=!sketch}}
+function draw(){
+ const[m,p]=VIEW[S.scene](),b=(on,a,t)=>`<button class="${on?'on':''}" data-a="${a}">${t}</button>`
+ document.getElementById('app').innerHTML=`<div class="app ${sketch?'sk':''} ${S.round>1?'r2':''}"><div class="main">${m}</div><aside>${S.busy?`<h2>${S.busy}…</h2><p class="mut">You can close the app and come back.</p>`:p}</aside></div>`
+ document.getElementById('bar').innerHTML=`<div>${SCENES.map((s,i)=>b(S.scene===i,'scene:'+i,s)).join('')}</div><div><span>Compare:</span> ${b(0,'prev','←')}${Object.entries(WAYS).map(([k,t])=>b(W===k,'way:'+k,k+' '+t)).join('')}${b(0,'next','→')} <span>Drawn as:</span> ${b(!sketch,'look',"Like your app")}${b(sketch,'look','Rough sketch')}</div>`;need()}
+const turn=d=>{const k=Object.keys(WAYS);act.way(k[(k.indexOf(W)+d+3)%3])}
+act.prev=()=>turn(-1);act.next=()=>turn(1)
+function need(){const t=document.querySelector('[data-txt]');if(t)t.disabled=!S.draft.trim()}
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b||b.disabled)return;const[f,...a]=b.dataset.a.split(':');act[f](...a);draw()})
+document.addEventListener('input',ev=>{if('d'in ev.target.dataset){S.draft=ev.target.value;need()}})
+document.addEventListener('keydown',ev=>{if(/TEXTAREA|INPUT/.test(ev.target.tagName))return;const d={ArrowLeft:-1,ArrowRight:1}[ev.key];if(d){turn(d);draw()}})
+act.scene(1);draw()
+</script></html>
