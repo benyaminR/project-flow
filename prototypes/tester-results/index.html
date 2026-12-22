@@ -1,0 +1,152 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: "How do you see what the tester did?" (issue 68). Double-click to open.
+Three versions of the test results inside the app's "Review and test" stage, switchable via ?variant=A|B|C (or the arrow keys):
+A the video with its steps beside it, B every step as a picture, C a short report that shows only what is wrong.
+Also: a mismatch on the gap screen (three ways to put the app next to the design), and the PR.
+The app under test, its screens and its "videos" are made up. Nothing is saved or sent.
+Verdict: A, with the app and the design side by side on the gap screen, and the PR as shown. -->
+<html lang="en"><meta charset="utf-8"><title>PROTOTYPE · what the tester did</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--side:#f1f1ef;--card:#fff;--ink:#1c1c1e;--mut:#66666b;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#33774a;--okbg:#e9f4ec;--bad:#b3261e;--badbg:#fcebea}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--side:#232325;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91;--okbg:#1f3325;--bad:#ff8a80;--badbg:#3d2220}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1,h2,h3,p{margin:0}h1{font-size:23px;font-weight:650;line-height:1.25;letter-spacing:-.01em;text-wrap:balance}h2{font-size:17px;font-weight:650}
+.mut{color:var(--mut)}.sm{font-size:13px}.link{color:var(--run)}.link:hover{text-decoration:underline}
+.go{background:var(--ink);color:var(--bg);font-weight:600;padding:9px 18px;border-radius:9px}.alt{padding:8px 16px;border-radius:9px;border:1px solid var(--edge)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+.tag{font-size:12.5px;font-weight:600;white-space:nowrap}.passed{color:var(--ok)}.mismatch{color:var(--bad)}.not{color:var(--mut)}
+.ic{width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-size:11px;font-weight:700;flex:none;line-height:1}.ic.passed{background:var(--okbg)}.ic.mismatch{background:var(--badbg)}.ic.not{border:1.5px dashed var(--mut)}.ic.next{border:1.5px solid var(--edge)}
+.win{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:100vh}
+.side{background:var(--side);border-right:1px solid var(--line);padding:18px 12px}.side .h{font-size:12px;color:var(--mut);margin:16px 8px 4px}.side .r{padding:7px 9px;border-radius:8px;font-size:14px;line-height:1.35}.side .r small{display:block;color:var(--mut);font-size:12.5px}.side .r.on{background:var(--card);box-shadow:0 0 0 1px var(--line)}.side .need small{color:var(--you)}
+.strip{display:flex;gap:4px;padding:12px 28px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mut);overflow-x:auto;white-space:nowrap}.strip>*{padding:3px 9px;border-radius:7px}.strip .on{background:var(--ink);color:var(--bg);font-weight:600}.strip .done:before{content:"✓ ";color:var(--ok)}
+.page{padding:26px 28px 140px}.mid{max-width:760px;margin:0 auto}
+/* the made-up phone: everything in em, so one font-size scales it */
+.ph{font-size:12px;width:20em;height:41em;border-radius:2.6em;border:.35em solid #222;background:#fffaf3;color:#2a211b;position:relative;overflow:hidden;flex:none;line-height:1.35;display:block;text-align:left}
+.ph>.in{padding:3em 1.3em 1em}.ph .tm{position:absolute;top:.9em;left:1.8em;font-weight:600;font-size:.85em}.ph h4{font-size:1.65em;margin:.2em 0 .1em;line-height:1.15}.ph .g{color:#8a7a6d}.ph .c{background:#fff;border:1px solid #eadfd2;border-radius:1em;padding:.7em .9em;margin:.55em 0;display:flex;justify-content:space-between;gap:.5em}
+.ph .b{background:#c4472b;color:#fff;border-radius:2em;padding:.75em;text-align:center;font-weight:600;margin:.7em 0}.ph .b.s{background:#f3e6d8;color:#7a2a18}.ph .b.t{background:none;color:#c4472b}
+.ph .sh{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:1.6em 1.6em 0 0;padding:1.4em 1.3em 1.8em;box-shadow:0 0 0 50em #0005}.ph .f{border:1.5px solid #d9cbbb;border-radius:.8em;padding:.65em .8em;margin:.6em 0;min-height:2.8em}
+.ph .bn{background:#2a211b;color:#fff;border-radius:.8em;padding:.6em .9em;margin:.5em 0}
+.ph .tap{position:absolute;width:3em;height:3em;margin:-1.5em;border-radius:50%;background:#0a66d855;border:2px solid #0a66d8;animation:tp 1s infinite}@keyframes tp{50%{transform:scale(.75)}}
+.ring{outline:.25em solid #0a66d8;outline-offset:.25em;border-radius:1em}
+/* the player */
+.pl{display:inline-block}.ctl{display:flex;gap:9px;align-items:center;margin-top:9px;font-size:13px}.ctl .pp{width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-size:11px;flex:none}
+.tl{flex:1;height:18px;position:relative;cursor:pointer}.tl:before{content:"";position:absolute;inset:7px 0;background:var(--edge);border-radius:3px}.tl i{position:absolute;left:0;top:7px;height:4px;background:var(--run);border-radius:3px}.tl b{position:absolute;top:3px;width:12px;height:12px;margin-left:-3px;border-radius:50%;background:var(--bad);border:2px solid var(--bg)}
+/* A */
+.a{display:grid;grid-template-columns:230px auto minmax(240px,1fr);gap:30px;align-items:start}.pi{display:flex;gap:10px;width:100%;padding:9px 10px;border-radius:9px}.pi .ic{margin-top:2px}.pi:hover{background:var(--side)}.pi.on{background:var(--runbg)}.pi small{display:block;font-size:13px}
+.s{display:flex;gap:10px;width:100%;padding:9px 10px;border-radius:9px}.s .ic{margin-top:2px}.s:hover{background:var(--side)}.s.on{background:var(--runbg)}.s small{display:block;color:var(--mut);font-size:13.5px}.s .e{display:block;color:var(--bad);font-size:13.5px}
+/* B */
+.film{display:flex;align-items:flex-start;gap:16px;overflow-x:auto;padding:12px 4px 14px}.fr{width:146px;flex:none}.fr .ph{font-size:6.9px}.fr .cap{display:block;font-size:12.5px;line-height:1.35;margin-top:8px}.fr{color:inherit!important}.fr.mismatch .ph{outline:3px solid var(--bad);outline-offset:3px}.fr .em{width:138px;height:283px;border:2px dashed var(--edge);border-radius:18px;display:grid;place-items:center;font-size:12.5px;color:var(--mut)}
+.path{border-top:1px solid var(--line);padding:18px 0 8px}
+#big{position:fixed;inset:0;background:#000a;z-index:7;display:grid;place-items:center;padding-bottom:70px}#big .bx{background:var(--bg);border-radius:14px;padding:20px 24px;display:flex;gap:26px;max-width:min(800px,94vw);max-height:86vh;overflow:auto}
+/* C */
+.item{border-top:1px solid var(--line);padding:16px 0}.line{display:flex;gap:10px;align-items:baseline;border-top:1px solid var(--line);padding:11px 0}.line .ic{align-self:center}.vid{padding:4px 0 18px 28px;display:flex;gap:24px;flex-wrap:wrap}
+/* the app next to the design */
+.cmp{display:flex;gap:26px;margin:16px 0;flex-wrap:wrap}.cmp figure{margin:0}.cmp figcaption{font-size:13px;font-weight:600;margin-bottom:7px}
+.sl{position:relative;width:max-content}.sl .top{position:absolute;inset:0;overflow:hidden}.crop{width:300px;height:230px;overflow:hidden;border:1px solid var(--edge);border-radius:12px;position:relative}.crop .ph{border:0;border-radius:0;position:absolute;bottom:0;left:0;font-size:15px}
+.ops{margin:14px 0;border-bottom:1px solid var(--line)}.op{display:block;width:100%;padding:11px 0;border-top:1px solid var(--line)}.op b{font-weight:600}.op span:not(.tag){display:block;font-size:14px;color:var(--mut)}
+.dots{display:flex;gap:6px;margin-bottom:18px}.dots span{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--edge);display:grid;place-items:center;font-size:13px}.dots .on{background:var(--ink);color:var(--bg)}
+/* GitHub */
+.gh{max-width:830px;margin:0 auto;background:#fff;color:#1f2328;border:1px solid #d1d9e0;border-radius:8px;font-size:14px}.gh>.hd{background:#f6f8fa;border-bottom:1px solid #d1d9e0;padding:9px 16px;border-radius:8px 8px 0 0;font-size:13px;color:#59636e}.gh>.bd{padding:16px}.gh h3{font-size:18px;border-bottom:1px solid #d1d9e0;padding-bottom:5px;margin:20px 0 10px}.gh p{margin:8px 0}.gh details{margin:6px 0 6px 4px}.gh summary{cursor:pointer}.gh table{border-collapse:collapse;margin:8px 0}.gh td,.gh th{border:1px solid #d1d9e0;padding:8px 12px;font-size:13px;vertical-align:top;text-align:left}.gh .m{color:#59636e}
+@media(max-width:1050px){.a{grid-template-columns:auto minmax(220px,1fr)}.a>:first-child{grid-column:1/-1}}@media(max-width:860px){.win{grid-template-columns:1fr}.side{display:none}}@media(max-width:600px){.a{grid-template-columns:1fr}}
+#bar{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);background:#111;color:#fff;border:1px solid #444;border-radius:12px;padding:5px 10px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:max-content;max-width:96vw;text-align:center}#bar button{padding:2px 8px;border-radius:7px;color:#fff}#bar .on{background:#fff;color:#111}#bar div{padding:2px 0}#bar span{color:#aaa}
+</style>
+<div id="app"></div><div id="ov"></div><div id="bar"></div>
+<script>
+// ---------- the made-up app: a potluck ----------
+const dish=(n,w)=>`<div class="c"><b>${n}</b><span class="g">${w}</span></div>`,btn=(t,k='',x='')=>`<div class="b ${k} ${x}">${t}</div>`
+const ev=(d,extra='')=>`<h4>Friday potluck</h4><div class="g">Dec 26, 7 pm · 8 people</div>${extra}<div style="margin-top:1em"><b>What people bring</b></div>${d}`
+const base=dish('Lasagna','Ana')+dish('Green salad','Tom'),mine=base+dish('Lemon tart','You ›')
+const sheet=(t,v,b)=>`<div class="sh"><h4 style="font-size:1.35em">${t}</h4><div class="f">${v||'<span class="g">What are you bringing?</span>'}</div>${b}</div>`
+const SCR={
+ home:()=>`<h4>Your suppers</h4>${dish('Friday potluck','Dec 26')}${dish('New Year brunch','Jan 1')}`,
+ event:()=>ev(base,btn('Bring something')),
+ add:()=>ev(base,btn('Bring something'))+sheet('Bring a dish','',btn('Add')),
+ typed:()=>ev(base,btn('Bring something'))+sheet('Bring a dish','Lemon tart',btn('Add')),
+ mine:()=>ev(mine,btn('Bring something')),
+ edit:m=>ev(mine)+sheet('Your dish','Lemon tart',btn('Save','',m?'ring':'')),
+ editDesign:m=>ev(mine)+sheet('Your dish','Lemon tart',btn('Save changes','',m?'ring':'')+btn('Take it back','t',m?'ring':'')),
+ cake:()=>ev(base+dish('Apple cake','You ›'),btn('Bring something')),
+ missing:()=>`<h4>Still missing</h4>${dish('Drinks','')}${dish('Bread','')}${btn('Ask everyone')}`,
+ asked:()=>`<h4>Still missing</h4><div class="bn">Everyone was asked</div>${dish('Drinks','')}${dish('Bread','')}${btn('Asked','s')}`,
+ tomNew:()=>ev(base+dish('Bread','Tom'),btn('Bring something'))}
+const phone=(s,o={})=>`<span class="ph" ${o.fs?`style="font-size:${o.fs}px"`:''}><span class="tm">9:41</span><span class="in" style="display:block">${SCR[s](o.mark)}</span>${o.tap?`<span class="tap" style="left:${o.tap[0]}%;top:${o.tap[1]}%"></span>`:''}</span>`
+// ---------- what the tester reported. r: result, scr: what the app showed, len: seconds in the video ----------
+const P=[
+{t:'Bring a dish',r:'passed',s:[
+ {d:'Open “Friday potluck”',e:'You see who brings what.',scr:'event',len:9,tap:[50,21]},
+ {d:'Tap “Bring something”',e:'A sheet asks what you are bringing.',scr:'add',len:11,tap:[50,79]},
+ {d:'Type “Lemon tart”',e:'It appears in the field.',scr:'typed',len:14},
+ {d:'Tap “Add”',e:'Your dish is on the list.',scr:'mine',len:12,again:'The first tap only closed the keyboard.'}]},
+{t:'Change your dish',r:'mismatch',s:[
+ {d:'Tap your lemon tart',e:'The sheet from the design opens.',scr:'edit',des:'editDesign',len:12,r:'mismatch',gap:0,x:'“Take it back” is missing, and the button says “Save” instead of “Save changes”.'},
+ {d:'Type “Apple cake” and save',e:'The list shows apple cake.',scr:'cake',len:15}]},
+{t:'Ask for what is missing',r:'mismatch',s:[
+ {d:'Open “Still missing”',e:'Drinks and bread are listed.',scr:'missing',len:10},
+ {d:'Tap “Ask everyone”',e:'It says that everyone was asked.',scr:'missing',len:16,tap:[50,41],r:'mismatch',gap:1,x:'Nothing happens. The tester tapped twice.'},
+ {d:'Go back and open it again',e:'The button says “Asked”.',r:'not',x:'Needs the step before it.'}]},
+{t:'See a dish someone else adds',r:'passed',s:[
+ {d:'Keep “Friday potluck” open',e:'You see two dishes.',scr:'event',len:8},
+ {d:'Tom adds bread',e:'Bread appears by itself.',scr:'tomNew',len:14}]},
+{t:'Bring a dish without internet',r:'not',why:'The tester could not switch off the simulator’s internet.',s:[
+ {d:'Open “Friday potluck”',e:'You see who brings what.',scr:'event',len:9},
+ {d:'Switch off the internet',e:'The app says you are offline.',scr:'event',len:20,r:'not',x:'The tester could not switch it off.'},
+ {d:'Add “Lemon tart”',e:'It is kept until you are back online.',r:'not',x:'Needs the step before it.'}]}]
+P.forEach(p=>{let t=0;p.s.forEach(s=>{s.r??='passed';if(s.len){s.at=t;t+=s.len}});p.len=t})
+const GAPS=[{t:'You can’t take your dish back',p:1,s:0,why:'The design has “Take it back” under your dish. The app doesn’t, so a dish you can’t bring stays on the list. The save button is also worded differently.',agreed:'The design you picked: version 2.',o:[['Make it like the design','Adds “Take it back” and the words “Save changes”.'],['Leave it as it is','It stays on the PR with your decision.']]},
+{t:'“Ask everyone” does nothing',p:2,s:1,why:'You tap the button and nothing changes. Nobody is asked, and nothing says so.',agreed:'The test path: it says that everyone was asked.',o:[['Make it work','Everyone is asked, and the button then says “Asked”.'],['Remove the button for now','You ask people yourself.'],['Leave it as it is','It stays on the PR with your decision.']]}]
+const NAME={passed:'Works',mismatch:'Mismatch',not:'Not tested',next:'Next'},IC={passed:'✓',mismatch:'!',not:'–',next:''}
+const ic=r=>`<span class="ic ${r}" title="${NAME[r]}">${IC[r]}</span>`,mm=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
+// ---------- state ----------
+const WAYS={A:'Video and steps',B:'Every step as a picture',C:'Short report'},CMPS={side:'Side by side',slide:'Slide',close:'Close-up'},KINDS={mixed:'Some mismatches',good:'All work',running:'Running',skip:'Nothing to test'}
+const url=new URLSearchParams(location.search)
+let W=WAYS[url.get('variant')]?url.get('variant'):'A',S={scene:'test',kind:'mixed',p:1,t:0,play:false,big:false,open:null,g:0,cmp:'side',clip:false}
+const paths=()=>S.kind==='good'?P.map(p=>({...p,r:'passed',s:p.s.map(s=>({...s,r:'passed',x:null,scr:s.des||(p===P[2]&&s!==p.s[0]?'asked':p===P[4]&&s===p.s[2]?'mine':s.scr),des:null,len:s.len||10}))})).map(p=>{let t=0;p.s.forEach(s=>{s.at=t;t+=s.len});p.len=t;return p})
+ :S.kind==='running'?P.map((p,i)=>i<2?p:{...p,r:'next'}):P
+const cur=()=>paths()[S.p],stepAt=(p,t)=>{let k=0;p.s.forEach((s,i)=>{if(s.at!=null&&t>=s.at)k=i});return k}
+// ---------- the player (fakes a video by showing one screen per step) ----------
+const frame=(p,fs)=>{const s=p.s[stepAt(p,S.t)];return phone(s.scr,{fs,tap:S.play&&s.tap})}
+const player=(p,fs=12)=>`<div class="pl" data-pl="${fs}" style="width:${20*fs}px"><div class="fm">${frame(p,fs)}</div><div class="ctl"><button class="pp" data-a="play" aria-label="Play or pause">${S.play?'❚❚':'▶'}</button><div class="tl" data-tl><i style="width:${S.t/p.len*100}%"></i>${p.s.filter(s=>s.r==='mismatch').map(s=>`<b title="Mismatch" style="left:${s.at/p.len*100}%"></b>`).join('')}</div><span class="mut tt">${mm(S.t)} / ${mm(p.len)}</span></div></div>`
+const steps=(p,full=1)=>p.s.map((s,i)=>`<button class="s ${stepAt(p,S.t)===i?'on':''}" data-step="${i}" ${s.at==null?'disabled':`data-a="seek:${i}"`}>${ic(s.r)}<span>${s.d}${s.x?`<span class="e" ${s.r==='not'?'style="color:var(--mut)"':''}>${s.x}</span>`:full?`<small>${s.e}</small>`:''}${s.again?`<small>Worked on the second try. ${s.again}</small>`:''}${s.gap!=null&&s.r==='mismatch'?`<span class="sm link" data-a="gap:${s.gap}">See the gap</span>`:''}</span></button>`).join('')
+const headline=()=>{const l=paths(),n=r=>l.filter(p=>p.r===r).length,q=(k,a,b)=>k===1?a:k+b
+ if(S.kind==='running')return['Testing your change','The tester is on path 3 of 5. Nothing needs you.']
+ if(S.kind==='good')return['All 5 test paths work','The tester walked them in the app, on an iPhone 17 Pro simulator.']
+ return[`${n('passed')} of 5 test paths work`,'2 have a mismatch you decide on as a gap. 1 could not be tested.']}
+const cmp=(way,fs=12)=>{const s=P[1].s[0];return way==='side'?`<div class="cmp"><figure><figcaption>The app</figcaption>${phone(s.scr,{mark:1,fs})}</figure><figure><figcaption>The design</figcaption>${phone(s.des,{mark:1,fs})}</figure></div>`
+ :way==='slide'?`<div class="cmp"><div><div class="sl">${phone(s.des,{fs})}<div class="top" style="clip-path:inset(0 50% 0 0)">${phone(s.scr,{fs})}</div></div><input type="range" data-sl min="0" max="100" value="50" aria-label="Slide between the app and the design" style="width:${20*fs}px;margin-top:10px"><div class="row sm mut" style="width:${20*fs}px"><span>◀ The design</span><span class="sp"></span><span>The app ▶</span></div></div></div>`
+ :`<div class="cmp"><figure><figcaption>The app</figcaption><div class="crop">${phone(s.scr,{mark:1,fs:15})}</div></figure><figure><figcaption>The design</figcaption><div class="crop">${phone(s.des,{mark:1,fs:15})}</div></figure></div>`}
+const expect=g=>{const s=P[g.p].s[g.s];return`<div class="cmp"><div>${player(P[g.p],11)}</div><div style="flex:1;min-width:220px;max-width:340px"><p class="sm mut">What the tester did</p><p><b>${s.d}</b></p><p class="sm mut" style="margin-top:14px">What should happen</p><p>${s.e}</p><p class="sm mut" style="margin-top:14px">What happened</p><p class="mismatch">${s.x}</p></div></div>`}
+// ---------- the three versions ----------
+const VAR={
+A(){const l=paths(),p=cur(),h=headline();return`<h1>${h[0]}</h1><p class="mut" style="margin:6px 0 22px">${h[1]}</p><div class="a"><div>${l.map((x,i)=>`<button class="pi ${i===S.p?'on':''}" data-a="path:${i}" ${x.r==='next'?'disabled style="opacity:.55"':''}>${ic(x.r)}<span>${x.t}<small class="${x.r}">${x.r==='next'?(i===2?'Testing now…':'Next'):NAME[x.r]}</small></span></button>`).join('')}</div>${player(p,12.5)}<div><h2 style="margin:0 10px 8px">${p.t}</h2>${steps(p)}</div></div>`},
+B(){const l=paths(),h=headline();return`<h1>${h[0]}</h1><p class="mut" style="margin:6px 0 22px">${h[1]} Click a picture to play the video from there.</p>${l.map((p,i)=>`<div class="path"><div class="row">${ic(p.r)}<h2>${p.t}</h2><span class="tag ${p.r}">${p.r==='next'?(i===2?'Testing now…':'Next'):NAME[p.r]}</span></div>${p.r==='next'?'':`<div class="film">${p.s.map((s,k)=>`<button class="fr ${s.r}" ${s.at==null?'disabled':`data-a="big:${i}:${k}"`}>${s.at==null?'<span class="em">Not reached</span>':phone(s.scr)}<span class="cap"><b>${k+1}</b> ${s.d}${s.x?`<span class="${s.r}" style="display:block">${s.x}</span>`:''}${s.again?'<span class="mut" style="display:block">Worked on the second try.</span>':''}</span></button>`).join('')}</div>`}</div>`).join('')}`},
+C(){const l=paths(),h=headline(),bad=l.map((p,i)=>[p,i]).filter(([p])=>p.r==='mismatch'),line=([p,i])=>`<div class="line">${ic(p.r)}<span style="flex:1">${p.t}${p.why&&p.r==='not'?`<br><span class="mut sm">${p.why}</span>`:''}</span>${p.r==='next'?`<span class="mut sm">${i===2?'Testing now…':'Next'}</span>`:`<button class="link sm" data-a="openc:${i}">${S.open===i?'Close':'▶ Watch'}</button>`}</div>${S.open===i?`<div class="vid">${player(p,11)}<div style="flex:1;min-width:230px">${steps(p,0)}</div></div>`:''}`,grp=(t,r)=>{const x=l.map((p,i)=>[p,i]).filter(([p])=>p.r===r);return x.length?`<h2 style="margin:26px 0 8px">${t}</h2>${x.map(line).join('')}`:''}
+ return`<div class="mid"><h1>${h[0]}</h1><p class="mut" style="margin:6px 0 20px">${h[1]}</p>${bad.map(([p,i])=>{const s=p.s.find(s=>s.r==='mismatch'),g=GAPS[s.gap];return`<div class="item"><div class="row"><h2>${g.t}</h2><span class="sp"></span><button class="link sm" data-a="gap:${s.gap}">See the gap</button></div><p style="margin-top:3px">${s.x}</p>${s.des?cmp('side',8):''}<button class="link sm" data-a="openc:${i}">${S.open===i?'Close the video':`▶ Watch “${p.t}”`}</button>${S.open===i?`<div class="vid" style="padding-left:0;padding-top:14px">${player(p,11)}<div style="flex:1;min-width:230px">${steps(p,0)}</div></div>`:''}</div>`}).join('')}${grp('Not tested','not')}${grp('Works','passed')}${grp('Still to come','next')}</div>`}}
+// ---------- the gap screen, as decided in issue 51, with the picture instead of the diagram ----------
+function gap(){const g=GAPS[S.g],s=P[g.p].s[g.s];return`<div class="mid"><div class="dots">${[0,1].map(i=>`<span class="${i===S.g?'on':''}">${i+1}</span>`).join('')}</div><p class="tag" style="color:var(--you);margin-bottom:4px">Fix before merging</p><h1>${g.t}</h1><p style="margin-top:8px">${g.why}</p>${s.des?cmp(S.cmp)+(S.clip?`<div style="margin:14px 0">${player(P[g.p],11)}</div>`:`<button class="link" data-a="clip">▶ Watch it happen</button>`):expect(g)}<div class="ops">${g.o.map((o,i)=>`<div class="op"><b>${o[0]}</b>${i?'':' <span class="tag passed" style="display:inline">Recommended</span>'}<span>${o[1]}</span></div>`).join('')}<div class="op"><b>Something else</b><span>Say it in your own words.</span></div></div><div class="row"><button class="go" data-a="gap:${1-S.g}">Next</button><button class="alt" data-a="scene:test">What the tester did</button></div></div>`}
+// ---------- the PR ----------
+function pr(){const v=i=>`<details ${S.open===i?'open':''}><summary data-a="openc:${i}">${IC[P[i].r]==='✓'?'✅':P[i].r==='not'?'➖':'❌'} <b>${P[i].t}</b>${P[i].r==='not'?': not tested. '+P[i].why:P[i].r==='mismatch'?`: see point ${P[i].s.find(s=>s.gap!=null).gap+1}`:''}</summary>${S.open===i?`<div style="padding:10px 0 8px 18px">${player(P[i],10)}<p class="m">Steps: ${P[i].s.map(s=>`${mm(s.at??P[i].len)} ${s.d}`).join(' · ')}</p></div>`:''}</details>`
+ return`<div class="gh"><div class="hd"><b style="color:#1f2328">project-flow</b> opened this pull request</div><div class="bd"><p style="margin-top:0"><b>Not ready to merge: 2 points need your decision.</b></p><h3>Evidence</h3><p><b>Tested in the app: 2 of 5 test paths work, 1 was not tested.</b> Open one to watch it.</p>${P.map((_,i)=>v(i)).join('')}<h3>To do</h3><p>☐ <b>1. You can’t take your dish back.</b> “Take it back” is missing, and the save button is worded differently.</p><table><tr><th>The app</th><th>The design</th></tr><tr><td>${phone('edit',{mark:1,fs:9})}</td><td>${phone('editDesign',{mark:1,fs:9})}</td></tr></table><p>☐ <b>2. “Ask everyone” does nothing.</b> You tap it and nothing happens.</p><p class="m">▸ The prompt, Merge Danger and the rest stay as they were decided.</p></div></div>`}
+// ---------- drawing ----------
+const act={path(i){S.p=+i;S.play=false;S.t=firstBad(cur())},seek(i){const s=cur().s[i];S.t=s.at;S.play=true},play(){if(S.t>=cur().len-.1)S.t=0;S.play=!S.play},big(i,k){S.p=+i;S.t=cur().s[k].at;S.big=S.play=true},shut(){S.big=S.play=false},
+ openc(i){i=+i;S.play=false;if(S.open===i)S.open=null;else{S.open=i;S.p=i;S.t=firstBad(cur());S.play=true}},gap(i){act.scene('gap');S.g=+i;S.p=GAPS[i].p;S.t=P[S.p].s[GAPS[i].s].at;S.kind='mixed';scrollTo(0,0)},clip(){S.clip=S.play=true},
+ scene(k){S.scene=k;S.play=S.big=S.clip=false;S.open=null;if(k!=='test')S.kind='mixed'},kind(k){act.scene('test');S.kind=k;S.p=k==='good'?0:1;S.t=0},cmp(k){act.gap(0);S.cmp=k},way(k){W=k;url.set('variant',k);try{history.replaceState(null,'','?'+url)}catch{}act.scene('test')}}
+const firstBad=p=>p.s.find(s=>s.r==='mismatch')?.at??0
+function draw(){const g=S.scene==='gap',skip=S.kind==='skip'
+ const nd=S.kind==='mixed'
+ document.getElementById('app').innerHTML=`<div class="win"><nav class="side"><div class="h">supper-club</div><div class="r on ${nd?'need':''}">Potluck<small>${nd?'2 gaps to decide':S.kind==='running'?'Testing, 3 of 5':'Ready for you'}</small></div><div class="h">project-flow</div><div class="r">Steps from a file<small>Build, 9 of 17</small></div></nav><div><div class="strip">${['Start','Planning','Design','Spec','Build','Review and test','Gaps','Changes','Merge'].map((s,i)=>i===5?`<button class="${S.scene==='test'?'on':'done'}" data-a="scene:test">${s}</button>`:`<span class="${i===6&&S.scene!=='test'?'on':i<5?'done':''}">${s}</span>`).join('')}</div><div class="page">${S.scene==='pr'?pr():g?gap():skip?'<div class="mid"><h1>Nothing was tested in the app</h1><p style="margin-top:8px">This change has nothing to see on a screen, so there were no test paths. The PR says so too.</p></div>':VAR[W]()}</div></div></div>`
+ document.getElementById('ov').innerHTML=S.big?`<div id="big"><div class="bx">${player(cur(),12)}<div style="min-width:250px"><div class="row"><h2>${cur().t}</h2><span class="sp"></span><button class="link sm" data-a="shut">Close</button></div><div style="margin-top:8px">${steps(cur(),0)}</div></div></div></div>`:''
+ const b=(on,a,t)=>`<button class="${on?'on':''}" data-a="${a}">${t}</button>`,T=S.scene==='test'
+ document.getElementById('bar').innerHTML=`<div><span>Test results (← →):</span> ${Object.entries(WAYS).map(([k,t])=>b(T&&W===k,'way:'+k,k+' '+t)).join('')}</div><div><span>State:</span> ${Object.entries(KINDS).map(([k,t])=>b(T&&S.kind===k,'kind:'+k,t)).join('')}</div><div><span>Gap, looks wrong:</span> ${Object.entries(CMPS).map(([k,t])=>b(g&&S.g===0&&S.cmp===k,'cmp:'+k,t)).join('')} <span>Gap, doesn’t work:</span> ${b(g&&S.g===1,'gap:1','Video')} <span>On GitHub:</span> ${b(S.scene==='pr','scene:pr','The PR')}</div>`}
+// only the player changes while a video runs, so nothing else flickers
+let shown='';function tickUI(){const p=cur(),k=stepAt(p,S.t),key=S.p+'.'+k;document.querySelectorAll('[data-pl]').forEach(e=>{if(shown!==key)e.querySelector('.fm').innerHTML=frame(p,+e.dataset.pl);e.querySelector('.tl i').style.width=S.t/p.len*100+'%';e.querySelector('.tt').textContent=mm(S.t)+' / '+mm(p.len)});if(shown!==key)document.querySelectorAll('[data-step]').forEach(e=>e.classList.toggle('on',+e.dataset.step===k));shown=key}
+setInterval(()=>{if(!S.play)return;S.t+=.5;if(S.t>=cur().len){S.t=cur().len-.01;S.play=false;draw();return}tickUI()},100)
+document.addEventListener('click',ev=>{const tl=ev.target.closest('[data-tl]');if(tl){const r=tl.getBoundingClientRect();S.t=Math.min(.999,Math.max(0,(ev.clientX-r.left)/r.width))*cur().len;draw();return}
+ if(ev.target.id==='big'){act.shut();draw();return}
+ const b=ev.target.closest('[data-a]');if(!b||b.disabled)return;if(b.tagName==='SUMMARY')ev.preventDefault();const[f,...a]=b.dataset.a.split(':');act[f](...a);shown='';draw()})
+document.addEventListener('input',ev=>{if('sl'in ev.target.dataset)ev.target.closest('.cmp').querySelector('.top').style.clipPath=`inset(0 ${100-ev.target.value}% 0 0)`})
+document.addEventListener('keydown',ev=>{if(ev.target.tagName==='INPUT')return;if(ev.key==='Escape'&&S.big){act.shut();draw()}const d={ArrowLeft:-1,ArrowRight:1}[ev.key];if(d){const k=Object.keys(WAYS);act.way(k[(k.indexOf(W)+d+3)%3]);draw()}})
+draw()
+</script></html>
