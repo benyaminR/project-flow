@@ -1,7 +1,8 @@
 // The app's side of the helper: finds Node through the developer's own shell, starts the helper
 // from the clone, and exchanges one JSON message per line with it over stdin and stdout.
 // The app reads no run home itself; everything it shows comes from the helper.
-import Foundation
+import AppKit
+import UserNotifications
 
 /** One run in the sidebar, as the helper sends it. */
 struct RunRow: Decodable, Hashable {
@@ -39,8 +40,9 @@ struct FlowField: Decodable, Hashable {
 /** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
 struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inputs: [FlowField]; let errors: [String]; var id: String { name } }
 
-/** A run a Start opened; each opening is new, also of the same run again. */
-struct Opened: Equatable { let picked: Picked; let token = UUID() }
+/** A run to show, by its repo's path (null for an older run) and its id: one a Start opened, new or
+ * already there, or one a notification was clicked for. Each opening is new, also of the same run again. */
+struct Opened: Equatable { let repo: String?; let run: String; let token = UUID() }
 
 /** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
 struct ToolProblem: Decodable, Equatable { let sentence: String; let command: String? }
@@ -48,6 +50,7 @@ struct ToolProblem: Decodable, Equatable { let sentence: String; let command: St
 private struct Message: Decodable {
   let type: String; let repos: [RepoGroup]?; let text: String?
   let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
+  let id: String?; let line: String?
 }
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
@@ -158,7 +161,7 @@ private final class Lines: @unchecked Sendable {
   var toolProblem: ToolProblem?
   var isCheckingTools = false
   var isStartingRun = false
-  /** The run a Start opened, new or already there; the window selects it. */
+  /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
   var opened: Opened?
   @ObservationIgnored private var process: Process?
   @ObservationIgnored private var input: FileHandle?
@@ -195,12 +198,29 @@ private final class Lines: @unchecked Sendable {
   }
 
   private func receive(_ m: Message) {
-    if m.type == "runs", let repos = m.repos { self.repos = repos }
+    if m.type == "runs", let repos = m.repos {
+      self.repos = repos
+      let count = repos.reduce(0) { $0 + $1.runs.filter(\.needsYou).count }
+      NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+    }
+    if m.type == "needs-you", let id = m.id { notify(repo: m.repo, run: id, line: m.line ?? "") }
     if m.type == "error" { error = m.text }
     if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
     if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; isStartingRun = false }
-    if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(picked: Picked(repo: repo, run: run)); isStartingRun = false }
+    if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
+  }
+
+  /** The one notification for a run that started to need you; clicking it opens the app on that run. */
+  private func notify(repo: String?, run: String, line: String) {
+    let content = UNMutableNotificationContent()
+    content.title = run
+    if let repo { content.subtitle = URL(filePath: repo).lastPathComponent }
+    content.body = line
+    content.sound = .default
+    content.userInfo = ["repo": repo ?? NSNull(), "run": run]
+    let key = "\(repo ?? "")\n\(run)"
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
   }
 
   func send(_ message: [String: Any]) {

@@ -466,3 +466,48 @@ nodes:
   assert.equal(helper.messages().some((m) => m.type === 'start-refused' || m.type === 'tools'), false)
   await endHelper(helper)
 })
+
+test('a run that starts to need you while the helper is open sends one needs-you message that names it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: broken
+    shell: 'touch "$HOME/ready"; while [ ! -f "$HOME/go" ]; do sleep 0.05; done; exit 1'
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the running run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'running')
+
+  repo.write('../home/go', '')
+  await live.done
+  await helper.waitForMessage('the waiting run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'waiting')
+  // A later run list shows that the helper went on reading after the run started to need you.
+  repo.writeFlow('later', FLOW.replace('pf/hello', 'pf/later'))
+  assert.equal(repo.cli('start', 'later').code, 0)
+  await helper.waitForMessage('the later run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs.length === 2)
+
+  assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you'), [{ type: 'needs-you', repo: repo.dir, id: 'hello', line: 'Needs you: broken failed' }])
+  await endHelper(helper)
+})
+
+test('a run that already needed you when the helper opens is flagged, but sends no needs-you message', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: broken
+    shell: exit 1
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  helper.send({ type: 'add-repo', path: '/nowhere' })
+  await helper.waitForMessage('the refusal', (m) => m.type === 'error')
+
+  assert.equal(findGroup(runs, repo.dir)!.runs[0]!.needsYou, true)
+  assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you'), [])
+  await endHelper(helper)
+})

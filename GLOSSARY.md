@@ -145,7 +145,7 @@ One of `node`, `git`, `gh` or `claude` missing or logged out in the developer's 
 _Avoid_: Missing dependency, setup error
 
 **Needs you**:
-What the helper says of a run only the user can move on: a waiting run, whatever it waits for, or one that stopped unexpectedly. The sidebar marks it in orange.
+What the helper says of a run only the user can move on: a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
 _Avoid_: Attention, alert, blocked
 
 **Debug command**:

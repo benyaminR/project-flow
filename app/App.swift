@@ -1,17 +1,41 @@
 // The project-flow app: the runs by repo in a sidebar, the selected run on the right. It draws what
 // the helper sends and holds no rules; closing the window leaves it in the Dock.
 import SwiftUI
+import UserNotifications
 
 @main struct ProjectFlowApp: App {
   @NSApplicationDelegateAdaptor private var delegate: Delegate
-  @State private var helper = Helper()
   var body: some Scene {
-    Window("project-flow", id: "main") { MainView(helper: helper).frame(minWidth: 720, minHeight: 440) }
+    Window("project-flow", id: "main") { MainView(helper: delegate.helper).frame(minWidth: 720, minHeight: 440) }
   }
 }
 
-final class Delegate: NSObject, NSApplicationDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  let helper = Helper()
+  // The notification delegate is set before launching ends, so a click that launched the app reaches it.
+  func applicationWillFinishLaunching(_ n: Notification) { UNUserNotificationCenter.current().delegate = self }
+  func applicationDidFinishLaunching(_ n: Notification) {
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+  }
   func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+
+  /** A notification also shows while the app is in front. */
+  nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
+
+  /** Clicking a notification opens the app on its run, and the window again if it was closed. */
+  nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
+    let info = r.notification.request.content.userInfo
+    guard let run = info["run"] as? String else { return }
+    let repo = info["repo"] as? String
+    await MainActor.run {
+      helper.opened = Opened(repo: repo, run: run)
+      NSApp.activate()
+      // Opening the running app again makes SwiftUI reopen its window, as a click on the Dock icon does.
+      if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
+      }
+    }
+  }
 }
 
 /** A run picked in the sidebar: runs are kept apart by their repo. */
@@ -46,7 +70,19 @@ struct MainView: View {
       } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }
-    .onChange(of: helper.opened) { if let opened = helper.opened { picked = opened.picked } }
+    .onChange(of: helper.opened, initial: true) { showOpened() }
+    // A click that launched the app comes before the first run list; the run is shown once the list is here.
+    .onChange(of: helper.repos.map(\.id)) { showOpened() }
+  }
+
+  /** Selects the run a clicked notification or a Start asks for, once the helper has sent the runs. A run
+   * just started may not be listed yet: it is selected all the same and shows once it is. */
+  private func showOpened() {
+    guard let opened = helper.opened, !helper.repos.isEmpty else { return }
+    helper.opened = nil
+    if let repo = helper.repos.first(where: { $0.path == opened.repo }) {
+      picked = Picked(repo: repo.id, run: opened.run)
+    }
   }
 }
 

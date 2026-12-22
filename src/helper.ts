@@ -23,9 +23,10 @@ function buildRunRow({ state }: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(state), line: describeRun(state) }
 }
 
-/** A waiting run, whatever it waits for, or a run that stopped unexpectedly: only the user can move it on. */
+/** A run that waits because something broke, or that stopped unexpectedly: only the user can move it on.
+ * This is the one place that decides it. */
 function isNeedingYou(state: RunState): boolean {
-  return state.status === 'waiting' || (state.status === 'stopped' && state.reason === 'crashed')
+  return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
 /** One line on what the run is doing, or why it isn't. */
@@ -302,9 +303,28 @@ const POLL_MS = 300
 
 let lastSent = ''
 
+/** The runs that needed you when the run homes were last read, by repo and id; null before the first read. */
+let neededYou: Set<string> | null = null
+
+/** Sends one `needs-you` message for each run that started to need you since the last read. Runs that
+ * already needed you when the helper opened send none: the app counts them, but they are not news. */
+function sendNeedsYou(groups: RepoGroup[]): void {
+  const now = new Set<string>()
+  for (const group of groups) {
+    for (const run of group.runs.filter((r) => r.needsYou)) {
+      const key = JSON.stringify([group.path ?? group.name, run.id])
+      now.add(key)
+      if (neededYou && !neededYou.has(key)) send({ type: 'needs-you', repo: group.path, id: run.id, line: run.line })
+    }
+  }
+  neededYou = now
+}
+
 /** Sends the run list when it changed since it was last sent. */
 function sendRuns(): void {
-  const message = JSON.stringify({ type: 'runs', repos: buildRepoGroups() })
+  const groups = buildRepoGroups()
+  sendNeedsYou(groups)
+  const message = JSON.stringify({ type: 'runs', repos: groups })
   if (message === lastSent) return
   lastSent = message
   process.stdout.write(message + '\n')
