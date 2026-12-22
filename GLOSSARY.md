@@ -104,6 +104,10 @@ _Avoid_: Plan, preview
 The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts.
 _Avoid_: Runner, engine, harness
 
+**Helper**:
+The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on.
+_Avoid_: Server, daemon, backend
+
 **Invariant**:
 A rule the orchestrator always enforces and no flow can configure away, such as "only the orchestrator commits".
 _Avoid_: Built-in, hard-coded behaviour
@@ -227,6 +231,10 @@ _Avoid_: Failed, blocked, dead
 **Waiting**:
 A run that can't go further until a human acts, such as answering a question or fixing quarantined work.
 _Avoid_: Paused, blocked, stopped
+
+**Paused**:
+A live run that waits for something other than the user, such as a usage limit's reset or GitHub's checks, and continues by itself.
+_Avoid_: Waiting, stopped, sleeping
 
 **Stopped**:
 A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
