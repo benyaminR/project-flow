@@ -87,8 +87,10 @@ test('a run started in the terminal while the helper is open appears by itself',
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
-  assert.equal(repo.cli('start', 'hello').code, 0)
-  const runs = await helper.waitForMessage('the new run', (m) => m.type === 'runs' && findGroup(m, repo.dir) !== undefined)
+  assert.equal((await repo.spawnCli('start', 'hello').done).code, 0)
+  // A poll while the run was still going may already have listed it as running: only a later list counts.
+  const before = new Set(helper.messages())
+  const runs = await helper.waitForMessage('the new run', (m) => !before.has(m) && m.type === 'runs' && findGroup(m, repo.dir) !== undefined)
 
   assert.deepEqual(findGroup(runs, repo.dir)!.runs.map((r) => [r.id, r.status]), [['hello', 'finished']])
   await endHelper(helper)
