@@ -74,7 +74,7 @@ struct Box: View {
 enum PanelPick: Hashable { case item(String), node(String) }
 
 struct RunViewScreen: View {
-  let helper: Helper; let repo: String; let run: String
+  let helper: Helper; let repo: String; let run: String; let status: String
   @State private var picked: PanelPick?; @State private var zoom = 1.0; @State private var pinchFrom: Double?
   @State private var scroll = ScrollPosition(); @State private var room = CGSize.zero; @State private var arrived = false
 
@@ -94,6 +94,8 @@ struct RunViewScreen: View {
           Text(r.sentence).font(.system(size: 22, weight: .semibold))
         }
         Text(r.detail).foregroundStyle(.secondary)
+        // A Continue that found a tool problem says so here; the run stays as it is.
+        if status != "running", helper.continued == Picked(repo: repo, run: run), let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
       }.padding(.horizontal, 28).padding(.top, 20)
       strip(r)
       ScrollView([.horizontal, .vertical]) {
@@ -111,11 +113,22 @@ struct RunViewScreen: View {
     }
     .toolbar {
       ToolbarItem {
+        if status == "running" { Button("Stop", systemImage: "stop.fill") { helper.stopRun(repo: repo, run: run) }.help("Stop the run; Continue goes on from here") }
+        else if status != "finished" { Button("Continue", systemImage: "play.fill") { helper.continueRun(repo: repo, run: run) }.help("Continue the run from where it stopped") }
+      }
+      ToolbarItem {
         Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") { fit(r) }.keyboardShortcut("0")
           .help("Show the whole graph, or go back to full size (⌘0)").disabled(r.graph?.items.isEmpty ?? true)
       }
     }
     .onExitCommand { picked = nil }
+    .alert("The flow changed since this run started", isPresented: Binding(get: { helper.flowChanged == Picked(repo: repo, run: run) }, set: { if !$0 { helper.flowChanged = nil } })) {
+      Button("Continue with the changed flow") { helper.continueRun(repo: repo, run: run, acceptFlowChanges: true) }
+      Button("Cancel", role: .cancel) {}
+    } message: { Text("The run goes on with the flow file as it is now.") }
+    .alert("The run couldn't continue", isPresented: Binding(get: { helper.continueErrors?.run == Picked(repo: repo, run: run) }, set: { if !$0 { helper.continueErrors = nil } })) {
+      Button("OK", role: .cancel) {}
+    } message: { Text(helper.continueErrors?.errors.joined(separator: "\n") ?? "") }
   }
 
   /** The flow's top-level nodes; clicking one that ran shows what came out of it. */

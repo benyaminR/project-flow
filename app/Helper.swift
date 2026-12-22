@@ -44,13 +44,16 @@ struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inp
  * already there, or one a notification was clicked for. Each opening is new, also of the same run again. */
 struct Opened: Equatable { let repo: String?; let run: String; let token = UUID() }
 
+/** The usage limit, said once under the runs, and whether its runs continue by themselves after the reset. */
+struct UsageLimit: Decodable, Equatable { let line: String; let isContinuedAfterReset: Bool }
+
 /** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
 struct ToolProblem: Decodable, Equatable { let sentence: String; let command: String? }
 
 private struct Message: Decodable {
   let type: String; let repos: [RepoGroup]?; let text: String?
   let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
-  let id: String?; let line: String?
+  let id: String?; let line: String?; let usageLimit: UsageLimit?
 }
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
@@ -165,6 +168,14 @@ private final class Lines: @unchecked Sendable {
   var toolProblem: ToolProblem?
   var isCheckingTools = false
   var isStartingRun = false
+  /** The usage limit stopping runs, if one does. */
+  var usageLimit: UsageLimit?
+  /** A run whose flow file changed since it started, after a Continue: it goes on only once the user says so. */
+  var flowChanged: Picked?
+  /** The run the user last continued, so that a tool problem its Continue found is said in its view only. */
+  var continued: Picked?
+  /** Why the last Continue was refused, by the run it was for. */
+  var continueErrors: (run: Picked, errors: [String])?
   /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
   var opened: Opened?
   @ObservationIgnored private var process: Process?
@@ -206,6 +217,7 @@ private final class Lines: @unchecked Sendable {
   private func receive(_ m: Message) {
     if m.type == "runs", let repos = m.repos {
       self.repos = repos
+      usageLimit = m.usageLimit
       let count = repos.reduce(0) { $0 + $1.runs.filter(\.needsYou).count }
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
     }
@@ -215,6 +227,8 @@ private final class Lines: @unchecked Sendable {
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
     // A start that passed the tool check goes on starting; one that failed it stops here.
     if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
+    if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
+    if m.type == "continue-refused", let repo = m.repo, let run = m.run { continueErrors = (Picked(repo: repo, run: run), m.errors ?? []) }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
   }
 
@@ -249,6 +263,13 @@ private final class Lines: @unchecked Sendable {
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }
   func listFlows(_ repo: String) { send(["type": "list-flows", "repo": repo]) }
   func checkTools() { isCheckingTools = true; send(["type": "check-tools"]) }
+  func stopRun(repo: String, run: String) { send(["type": "stop", "repo": repo, "run": run]) }
+  /** Continues a run as `resume` does; the helper reads the shell again and checks the tools first. */
+  func continueRun(repo: String, run: String, acceptFlowChanges: Bool = false) {
+    continueErrors = nil; flowChanged = nil; continued = Picked(repo: repo, run: run)
+    send(["type": "continue", "repo": repo, "run": run, "acceptFlowChanges": acceptFlowChanges])
+  }
+  func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
   func startRun(repo: String, flow: String, inputs: [String: Any]) {
     startErrors = []; isStartingRun = true

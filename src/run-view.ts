@@ -101,11 +101,8 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
   }
   if (state.status === 'stopped') {
     if (state.reason === 'crashed') return { sentence: 'Needs you: the run stopped unexpectedly.', detail: 'Continue it to go on from where it stopped.' }
-    if (state.reason === 'usage-limit') {
-      const at = state.resetsAt === undefined ? null : new Date(state.resetsAt)
-      const resets = at === null ? '' : ` It resets at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}.`
-      return { sentence: 'Stopped at the usage limit.', detail: `${resets} Nothing needs you.`.trim() }
-    }
+    // The reset time is said once, under the runs, not again here.
+    if (state.reason === 'usage-limit') return { sentence: 'Stopped at the usage limit.', detail: 'Nothing needs you.' }
     return { sentence: 'Stopped by you.', detail: 'Nothing needs you.' }
   }
   const running = flow.find((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')

@@ -92,7 +92,7 @@ export function buildRunsTable(runs: { state: RunState, elapsedMs: number }[]): 
 
 const two = (n: number): string => String(n).padStart(2, '0')
 
-function formatLocalDateTime(at: Date): string {
+export function formatLocalDateTime(at: Date): string {
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
 }
 

@@ -1,7 +1,7 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { isAlive, TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
@@ -170,10 +170,10 @@ nodes:
   await endHelper(helper)
 })
 
-test('a run stopped by a usage limit says when the limit resets, in local time, and does not need you', { timeout: 60_000 }, async () => {
+test('a usage limit is said once, under the runs, with its reset time in local time, and its runs do not need you', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  // 2027-01-15 08:00 UTC
-  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: 1_800_000_000 } }] })
+  // 2100-01-01 00:00 UTC, long after any test runs, so that nothing continues it
+  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: 4_102_444_800 } }] })
   repo.writeFlow('hello', `
 run_branch: pf/hello
 nodes:
@@ -185,7 +185,20 @@ nodes:
   const helper = startHelper(repo, { TZ: 'Europe/Berlin' })
   const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
-  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'stopped', reason: 'usage-limit', needsYou: false, line: 'Usage limit, resets at 09:00' }])
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'stopped', reason: 'usage-limit', needsYou: false, line: 'Usage limit' }])
+  assert.deepEqual(runs.usageLimit, { line: 'Usage limit, resets 2100-01-01 01:00', resetsAt: '2100-01-01T00:00:00.000Z', isContinuedAfterReset: true })
+  await endHelper(helper)
+})
+
+test('without a usage limit, the run list says none', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  assert.equal(runs.usageLimit, null)
   await endHelper(helper)
 })
 
@@ -734,5 +747,238 @@ nodes:
   const view = await showRun(helper, repo, 'hello', 'the run view')
 
   assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.status]), [['a', 'gaveUp'], ['b', 'gaveUp']])
+  await endHelper(helper)
+})
+
+test('Stop in the app stops a live run, as stop does', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGING)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the running run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'running')
+
+  try {
+    helper.send({ type: 'stop', repo: repo.dir, run: 'hello' })
+    const runs = await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+    assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'stopped', reason: 'user', needsYou: false, line: 'Stopped by you' }])
+    assert.equal((await live.done).code, 130)
+  } finally {
+    live.child.kill('SIGINT')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+/** Hangs until `$HOME/go` exists, so that a test can stop the run and let it finish on Continue. */
+const HANGS_UNTIL_GO = `
+run_branch: pf/hello
+nodes:
+  - id: wait
+    shell: 'test -f "$HOME/go" || { touch "$HOME/ready"; sleep 300; }'
+`
+
+/** Starts the flow in the terminal and stops it while its node works, as Ctrl-C would. */
+async function startAndStop(repo: TestRepo): Promise<void> {
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  live.child.kill('SIGINT')
+  await live.done
+}
+
+test('Continue in the app continues a stopped run, as resume does', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGS_UNTIL_GO)
+  await startAndStop(repo)
+  writeFileSync(join(repo.home, 'go'), '')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  const runs = await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'finished', reason: null, needsYou: false, line: 'Finished' }])
+  await endHelper(helper)
+})
+
+test('a Continue that resume refuses says why, and the run stays stopped', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGS_UNTIL_GO)
+  await startAndStop(repo)
+  const { worktree } = JSON.parse(repo.runFile('hello', 'state.json')) as { worktree: string }
+  rmSync(worktree, { recursive: true, force: true })
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'continue-refused')
+
+  assert.match((refused.errors as string[]).join('\n'), /worktree .* is gone/)
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'stopped')
+  await endHelper(helper)
+})
+
+test('Continue on a flow that changed since the start says so, and goes on with the changed flow when told to', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGS_UNTIL_GO)
+  await startAndStop(repo)
+  repo.writeFlow('hello', HANGS_UNTIL_GO.replace('test -f', 'echo changed > "$HOME/changed"; test -f'))
+  writeFileSync(join(repo.home, 'go'), '')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  const changed = await helper.waitForMessage('the flow change', (m) => m.type === 'flow-changed')
+  assert.deepEqual(changed, { type: 'flow-changed', repo: repo.dir, run: 'hello' })
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'stopped')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello', acceptFlowChanges: true })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+  assert.equal(readFileSync(join(repo.home, 'changed'), 'utf8'), 'changed\n')
+  await endHelper(helper)
+})
+
+test('Continue reads the shell\'s environment again, and a tool problem keeps the run from continuing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: wait
+    shell: 'test -f "$HOME/go" || { touch "$HOME/ready"; sleep 300; }; echo "$GREETING" > "$HOME/greeted"'
+`)
+  await startAndStop(repo)
+  writeFileSync(join(repo.home, 'go'), '')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  repo.logOutOfGh()
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  const tools = await helper.waitForMessage('the tool problem', (m) => m.type === 'tools' && m.problem !== null)
+  assert.deepEqual(tools.problem, { sentence: 'The GitHub CLI, gh, isn\'t logged in.', command: 'gh auth login' })
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'stopped')
+
+  rmSync(join(repo.claudeDir, 'gh-logged-out'))
+  repo.writeShellRc('export GREETING=hello')
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  await helper.waitForMessage('no tool problem', (m) => m.type === 'tools' && m.problem === null)
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+  assert.equal(readFileSync(join(repo.home, 'greeted'), 'utf8'), 'hello\n')
+  await endHelper(helper)
+})
+
+test('two quick clicks on Continue start one orchestrator, and say nothing about the second', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: hang
+    shell: 'echo ran >> "$HOME/ran"; sleep 300'
+`)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to run', () => existsSync(join(repo.home, 'ran')))
+  live.child.kill('SIGINT')
+  await live.done
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  try {
+    helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+    helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+    await helper.waitForMessage('the running run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'running')
+    await waitFor('the node to run again', () => readFileSync(join(repo.home, 'ran'), 'utf8') === 'ran\nran\n')
+    // A third, on the live run; Check again after it shows that the helper has read it.
+    helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+    helper.send({ type: 'check-tools' })
+    await waitFor('the answer to Check again', () => helper.messages().filter((m) => m.type === 'tools').length >= 2)
+
+    assert.equal(readFileSync(join(repo.home, 'ran'), 'utf8'), 'ran\nran\n')
+    assert.deepEqual(helper.messages().filter((m) => m.type === 'continue-refused' || m.type === 'error'), [])
+  } finally {
+    repo.cli('stop', 'hello')
+    await endHelper(helper)
+  }
+})
+
+const BUILD = `
+run_branch: pf/hello
+nodes:
+  - id: build
+    agent: Build it.
+`
+
+test('a run stopped by a usage limit continues by itself after the reset, while the helper is open', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', BUILD)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: Math.ceil(Date.now() / 1000) + 3 } }, { result: 'success' }] })
+
+  assert.equal(repo.cli('start', 'hello').code, 75)
+  await helper.waitForMessage('the usage limit', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.reason === 'usage-limit')
+  const runs = await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.equal(runs.usageLimit, null)
+  assert.equal(repo.claudeSessions().length, 2)
+  await endHelper(helper)
+})
+
+test('a run whose usage limit reset while the app was closed continues when the helper opens', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', BUILD)
+  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: 1_000_000_000 } }, { result: 'success' }] })
+  assert.equal(repo.cli('start', 'hello').code, 75)
+
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.equal(repo.claudeSessions().length, 2)
+  await endHelper(helper)
+})
+
+test('with continuing after the reset turned off, a run stopped by a usage limit stays stopped, also for the next helper', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const first = startHelper(repo)
+  await first.waitForMessage('the run list', (m) => m.type === 'runs')
+  first.send({ type: 'set-continue-after-reset', isOn: false })
+  await endHelper(first)
+  repo.writeFlow('hello', BUILD)
+  repo.scriptClaude({ sessions: [{ usageLimit: { resetsAt: 1_000_000_000 } }, { result: 'success' }] })
+  assert.equal(repo.cli('start', 'hello').code, 75)
+
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the usage limit', (m) => m.type === 'runs' && m.usageLimit !== null)
+  assert.equal((runs.usageLimit as { isContinuedAfterReset: boolean }).isContinuedAfterReset, false)
+  // A continue after the reset would have started at the helper's first read, before Check again.
+  helper.send({ type: 'check-tools' })
+  await helper.waitForMessage('the answer to Check again', (m) => m.type === 'tools')
+
+  assert.equal(helper.messages().filter((m) => m.type === 'tools').length, 1)
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'stopped')
+  assert.equal(repo.claudeSessions().length, 1)
+
+  helper.send({ type: 'set-continue-after-reset', isOn: true })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+  await endHelper(helper)
+})
+
+test('a run whose orchestrator died does not continue by itself, and Continue continues it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGS_UNTIL_GO)
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  live.child.kill('SIGKILL')
+  await live.done
+  writeFileSync(join(repo.home, 'go'), '')
+
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the crashed run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.reason === 'crashed')
+  helper.send({ type: 'check-tools' })
+  await helper.waitForMessage('the answer to Check again', (m) => m.type === 'tools')
+  assert.equal(helper.messages().filter((m) => m.type === 'tools').length, 1)
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { reason: string }).reason, 'crashed')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
   await endHelper(helper)
 })
