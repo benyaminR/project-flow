@@ -1,5 +1,7 @@
 # PROTOTYPE: native or web?
 
+**Verdict: native.**
+
 Throwaway. Answers "Native or web: which one feels right?" (issue 47): the run view picked in issue 46, once in SwiftUI and once as a web page. All content is made up.
 
 Run `./build.sh` (needs Xcode and Node 22+), then double-click in `apps/`:
