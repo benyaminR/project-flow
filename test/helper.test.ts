@@ -1,8 +1,9 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { NAMES } from '../src/names.ts'
 import { isAlive, TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
 
 const FLOW = `
@@ -222,7 +223,7 @@ test('a message that is not JSON is refused in one sentence, and the helper goes
 interface FlowField { name: string, type: string, description: string | null, default: string | number | boolean | null }
 interface FlowChoice { name: string, inputs: FlowField[], errors: string[] }
 
-test('the start screen gets the flows of the chosen repo, each with its inputs as fields, and a flow with errors with its errors', { timeout: 60_000 }, async () => {
+test('the start screen gets the flows of the chosen repo, each with its inputs as fields, and a flow with errors with its errors, but no file start can\'t find', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('build', `
 inputs:
@@ -245,6 +246,7 @@ nodes:
   - id: first
     shel: echo one
 `)
+  writeFileSync(join(repo.dir, NAMES.flowsFolder, 'other.yml'), FLOW)
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
@@ -318,7 +320,7 @@ nodes:
   }
 })
 
-test('wrong inputs and flow errors are shown before anything starts', { timeout: 60_000 }, async () => {
+test('wrong inputs, flow errors and a flow outside the flows folder are shown before anything starts', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 inputs:
@@ -345,10 +347,13 @@ nodes:
   const wrongId = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== wrongInputs)
   helper.send({ type: 'start', repo: repo.dir, flow: 'broken', inputs: {} })
   const flowErrors = await helper.waitForMessage('the third refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== wrongId)
+  helper.send({ type: 'start', repo: repo.dir, flow: '../flows/hello', inputs: { name: 'x' } })
+  const outside = await helper.waitForMessage('the fourth refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== wrongId && m !== flowErrors)
 
   assert.deepEqual(wrongInputs.errors, ['"name" is required.', '"count" must be a number, not "many".', '"colour" is not an input of this flow.'])
   assert.deepEqual(wrongId.errors, ['run id "hello-a b" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)'])
   assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge'])
+  assert.deepEqual(outside.errors, [`There is no flow "../flows/hello" in ${repo.dir}.`])
   assert.equal(existsSync(join(repo.home, 'started')), false)
   assert.equal(existsSync(join(repo.home, '.project-flow')), false)
   await endHelper(helper)

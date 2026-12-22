@@ -31,7 +31,10 @@ enum InputValue: Decodable, Hashable {
 }
 
 /** One input of a flow, as a field on the start screen. */
-struct FlowField: Decodable, Hashable { let name, type: String; let description: String?; let `default`: InputValue? }
+struct FlowField: Decodable, Hashable {
+  let name, type: String; let description: String?; let `default`: InputValue?
+  var isFlag: Bool { type == "boolean" }
+}
 
 /** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
 struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inputs: [FlowField]; let errors: [String]; var id: String { name } }
@@ -151,8 +154,9 @@ private final class Lines: @unchecked Sendable {
   var flows: [String: [FlowChoice]] = [:]
   /** Why the last Start was refused: flow errors or wrong inputs. */
   var startErrors: [String] = []
-  /** A tool that is missing or logged out; only new work is blocked by it. */
+  /** A tool that is missing or logged out; it keeps new runs from starting, never the runs already there. */
   var toolProblem: ToolProblem?
+  var isCheckingTools = false
   var isStartingRun = false
   /** The run a Start opened, new or already there; the window selects it. */
   var opened: Opened?
@@ -195,7 +199,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "error" { error = m.text }
     if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
-    if m.type == "tools" { toolProblem = m.problem; isStartingRun = false }
+    if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; isStartingRun = false }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(picked: Picked(repo: repo, run: run)); isStartingRun = false }
   }
 
@@ -206,7 +210,7 @@ private final class Lines: @unchecked Sendable {
 
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }
   func listFlows(_ repo: String) { send(["type": "list-flows", "repo": repo]) }
-  func checkTools() { send(["type": "check-tools"]) }
+  func checkTools() { isCheckingTools = true; send(["type": "check-tools"]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
   func startRun(repo: String, flow: String, inputs: [String: Any]) {
     startErrors = []; isStartingRun = true

@@ -65,13 +65,13 @@ export function buildPreamble(worktree: string, { writesQuestions = false }: { w
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
 /**
- * This process's environment without `ANTHROPIC_API_KEY`: a key in the developer's shell would bill
- * the API instead of their Claude subscription. Shells, gates and merges keep it.
+ * An environment for the `claude` CLI: `env` without `ANTHROPIC_API_KEY`, as a key in the developer's
+ * shell would bill the API instead of their Claude subscription. Shells, gates and merges keep it.
  */
-function buildSessionEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env }
-  delete env.ANTHROPIC_API_KEY
-  return env
+export function buildSessionEnv<Env extends NodeJS.ProcessEnv>(env: Env = process.env as Env): Env {
+  const sessionEnv = { ...env }
+  delete sessionEnv.ANTHROPIC_API_KEY
+  return sessionEnv
 }
 
 export class ClaudeCli implements SessionLauncher {

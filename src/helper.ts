@@ -1,11 +1,12 @@
 // Helper: the process beside the app. It reads every run home and tells the app about them, one
 // JSON message per line on stdout, and takes the app's messages one per line on stdin.
 import { execFile, spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { buildSessionEnv } from './agent.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
@@ -101,23 +102,26 @@ export interface FlowField { name: string, type: InputType, description: string 
 /** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
 export interface FlowChoice { name: string, inputs: FlowField[], errors: string[] }
 
-/** The flows in a repo's flows folder, by name. */
+/** The flows in a repo's flows folder, by name: the `.yaml` files, as `start <flow>` finds them. */
 function listFlows(repo: string): FlowChoice[] {
   const folder = join(repo, NAMES.flowsFolder)
-  const files = existsSync(folder) ? readdirSync(folder).filter((f) => /\.ya?ml$/.test(f)).sort() : []
+  const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.yaml')).sort() : []
   return files.map((file) => {
     const loaded = loadFlow(join(folder, file))
-    if (!loaded.ok) return { name: basename(file, extname(file)), inputs: [], errors: loaded.errors }
+    if (!loaded.ok) return { name: basename(file, '.yaml'), inputs: [], errors: loaded.errors }
     const inputs = loaded.flow.inputs.map((i) => ({ name: i.name, type: i.type, description: i.description ?? null, default: i.default ?? null }))
     return { name: loaded.flow.name, inputs, errors: [] }
   })
 }
 
 /** The debug command, which runs every orchestrator the helper starts. */
-const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
+const DEBUG_COMMAND = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
 
 /** How long the developer's shell may take to say what its environment is. */
 const SHELL_TIMEOUT_MS = 10_000
+
+/** The developer's login shell. */
+const SHELL = process.env.SHELL || '/bin/zsh'
 
 const ENV_BEGIN = '__PROJECT_FLOW_ENV_BEGIN__'
 const ENV_END = '__PROJECT_FLOW_ENV_END__'
@@ -128,9 +132,8 @@ const ENV_END = '__PROJECT_FLOW_ENV_END__'
  * only what is between the markers counts. Null if the shell didn't answer in time.
  */
 function readShellEnvironment(): Promise<Record<string, string> | null> {
-  const shell = process.env.SHELL || '/bin/zsh'
   return new Promise((resolve) => {
-    const child = spawn(shell, ['-ilc', `printf '\\n${ENV_BEGIN}\\n'; /usr/bin/env -0; printf '\\n${ENV_END}\\n'`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true })
+    const child = spawn(SHELL, ['-ilc', `printf '\\n${ENV_BEGIN}\\n'; /usr/bin/env -0; printf '\\n${ENV_END}\\n'`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true })
     let output = ''
     const finish = (env: Record<string, string> | null): void => {
       clearTimeout(timer)
@@ -157,10 +160,20 @@ function readShellEnvironment(): Promise<Record<string, string> | null> {
   })
 }
 
+/** A file, not a folder, that may be run. */
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** The first executable called `name` on the PATH of `env`. */
 function findTool(name: string, env: Record<string, string>): string | null {
   for (const dir of (env.PATH ?? '').split(':')) {
-    if (dir && existsSync(join(dir, name))) return join(dir, name)
+    if (dir && isExecutable(join(dir, name))) return join(dir, name)
   }
   return null
 }
@@ -218,9 +231,7 @@ async function checkTools(env: Record<string, string>): Promise<ToolProblem | nu
   if ((await runTool(gh, ['auth', 'status'], env)).code !== 0) return { sentence: 'The GitHub CLI, gh, isn\'t logged in.', command: 'gh auth login' }
   const claude = findTool('claude', env)
   if (!claude) return { sentence: 'Claude Code isn\'t installed in your shell.', command: 'npm install -g @anthropic-ai/claude-code' }
-  const claudeEnv = { ...env }
-  delete claudeEnv.ANTHROPIC_API_KEY
-  const status = await runTool(claude, ['auth', 'status'], claudeEnv)
+  const status = await runTool(claude, ['auth', 'status'], buildSessionEnv(env))
   let isLoggedIn = false
   try {
     isLoggedIn = (JSON.parse(status.stdout) as { loggedIn?: unknown }).loggedIn === true
@@ -234,7 +245,7 @@ async function checkTools(env: Record<string, string>): Promise<ToolProblem | nu
 /** The shell's environment, or the problem that keeps new work from starting, sent to the app. */
 async function readCheckedEnvironment(): Promise<Record<string, string> | null> {
   const env = await readShellEnvironment()
-  const problem = env ? await checkTools(env) : { sentence: `Your shell ${process.env.SHELL || '/bin/zsh'} didn't answer within ${SHELL_TIMEOUT_MS / 1000} seconds.`, command: null }
+  const problem = env ? await checkTools(env) : { sentence: `Your shell ${SHELL} didn't answer within ${SHELL_TIMEOUT_MS / 1000} seconds.`, command: null }
   if (problem) send({ type: 'tools', problem })
   return problem ? null : env
 }
@@ -251,12 +262,13 @@ function buildInputFlags(inputs: Record<string, InputValue>): string[] {
 async function startFlow(repo: string, flowName: string, fields: Record<string, unknown>): Promise<void> {
   const refuse = (errors: string[]): void => send({ type: 'start-refused', errors })
   const path = join(repo, NAMES.flowsFolder, `${flowName}.yaml`)
-  if (!existsSync(path)) return refuse([`There is no flow "${flowName}" in ${repo}.`])
+  // A flow is a file of the flows folder, never a path that could lead out of it.
+  if (basename(flowName) !== flowName || !existsSync(path)) return refuse([`There is no flow "${flowName}" in ${repo}.`])
   const loaded = loadFlow(path)
   if (!loaded.ok) return refuse(loaded.errors)
-  const read = readInputs(loaded.flow.inputs, fields)
-  if (!read.ok) return refuse(read.errors)
-  const inputs = read.values
+  const readInputsResult = readInputs(loaded.flow.inputs, fields)
+  if (!readInputsResult.ok) return refuse(readInputsResult.errors)
+  const inputs = readInputsResult.values
   const runId = buildRunId(loaded.flow, inputs)
   if (!runId.ok) return refuse(runId.errors.map((e) => e.replace(`${NAMES.cli}: `, '')))
   // Something that already has a run opens it, whatever its state: nothing is built twice.
@@ -268,7 +280,7 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   const errorsFolder = mkdtempSync(join(tmpdir(), 'pf-start-'))
   const errorsPath = join(errorsFolder, 'stderr.txt')
   const stderr = openSync(errorsPath, 'w')
-  const child = spawn(node, ['--no-warnings', CLI, 'start', flowName, '--plain', ...buildInputFlags(inputs)], {
+  const child = spawn(node, ['--no-warnings', DEBUG_COMMAND, 'start', flowName, '--plain', ...buildInputFlags(inputs)], {
     cwd: repo, env, detached: true, stdio: ['ignore', 'ignore', stderr],
   })
   closeSync(stderr)
@@ -277,7 +289,7 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   child.unref()
   while (!existsSync(join(runHome, 'state.json')) && exitCode === null) await new Promise((r) => setTimeout(r, 50))
   if (existsSync(join(runHome, 'state.json'))) send({ type: 'opened', repo, run: runId.runId })
-  else send({ type: 'start-refused', errors: readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean) })
+  else refuse(readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean))
   rmSync(errorsFolder, { recursive: true, force: true })
 }
 

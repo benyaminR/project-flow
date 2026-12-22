@@ -106,7 +106,7 @@ struct StartView: View {
         if helper.isStarting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Finding Node in your shell…").foregroundStyle(.secondary) } }
         else if repos.isEmpty { Text("Choose a repo to start in.").foregroundStyle(.secondary) }
         if let error = helper.error { Text(error).foregroundStyle(.orange) }
-        if let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: false) { helper.checkTools() } }
+        if let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() } }
         HStack {
           if !repos.isEmpty {
             Picker("Repo", selection: $repo) { ForEach(repos, id: \.self) { Text(URL(filePath: $0).lastPathComponent).tag(Optional($0)) } }.fixedSize()
@@ -133,15 +133,15 @@ struct StartView: View {
     }
     .onAppear { repo = repo ?? repos.first; helper.checkTools(); if let repo { helper.listFlows(repo) } }
     .onChange(of: repos) { if repo == nil { repo = repos.first } }
-    .onChange(of: repo) { flow = nil; helper.startErrors = []; if let repo { helper.listFlows(repo) } }
+    .onChange(of: repo) { flow = repo.flatMap { helper.flows[$0] }?.first?.name; helper.startErrors = []; if let repo { helper.listFlows(repo) } }
     .onChange(of: helper.flows[repo ?? ""]) { if flow == nil { flow = helper.flows[repo ?? ""]?.first?.name } }
     .onChange(of: flow) { fields = [:]; flags = [:]; helper.startErrors = [] }
   }
 
   @ViewBuilder private func fieldView(_ field: FlowField) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      if field.type == "boolean" {
-        Toggle(field.name, isOn: Binding(get: { flags[field.name] ?? (field.default == .flag(true)) }, set: { flags[field.name] = $0 }))
+      if field.isFlag {
+        Toggle(field.name, isOn: Binding(get: { flag(field) }, set: { flags[field.name] = $0 }))
       } else {
         Text(field.name).fontWeight(.medium)
         TextField(field.default?.shown ?? "Required", text: Binding(get: { fields[field.name] ?? "" }, set: { fields[field.name] = $0 })).textFieldStyle(.roundedBorder)
@@ -150,12 +150,15 @@ struct StartView: View {
     }
   }
 
+  /** A yes/no field as its toggle shows it: as the user set it, or else its default. */
+  private func flag(_ field: FlowField) -> Bool { flags[field.name] ?? (field.default == .flag(true)) }
+
   /** Sends the fields as they are: an empty one takes the input's default, and the helper checks every one. */
   private func start(_ choice: FlowChoice) {
     guard let repo else { return }
     var inputs: [String: Any] = [:]
     for field in choice.inputs {
-      if field.type == "boolean" { if let flag = flags[field.name] { inputs[field.name] = flag } }
+      if field.isFlag { inputs[field.name] = flag(field) }
       else if let text = fields[field.name], !text.isEmpty { inputs[field.name] = text }
     }
     helper.startRun(repo: repo, flow: choice.name, inputs: inputs)
@@ -191,12 +194,7 @@ struct HelperFailureView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(failure.sentence).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-      if let command = failure.command {
-        HStack {
-          Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-          Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) }.labelStyle(.iconOnly)
-        }.padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-      }
+      if let command = failure.command { CommandToCopy(command: command) }
       Button("Check again") { Task { await helper.start() } }.controlSize(.large).disabled(helper.isStarting)
     }.frame(maxWidth: 520, alignment: .leading).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
   }
