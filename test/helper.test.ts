@@ -510,7 +510,7 @@ nodes:
   const outside = await helper.waitForMessage('the third refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== flowErrors)
 
   assert.deepEqual(wrongInputs.errors, ['"name" is required.', '"count" must be a number, not "many".', '"colour" is not an input of this flow.'])
-  assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge, ask'])
+  assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge, ask, test'])
   assert.deepEqual(outside.errors, [`There is no flow "../flows/hello" in ${repo.dir}.`])
   assert.equal(existsSync(join(repo.home, 'started')), false)
   assert.equal(existsSync(join(repo.home, '.project-flow')), false)

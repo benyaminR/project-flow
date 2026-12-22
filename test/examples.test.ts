@@ -517,7 +517,7 @@ const GUIDED_PLAN = {
  * committed, and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt; the plan has two new issues, the second waiting for the first.
  */
-function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN } = {}): TestRepo {
+function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN as typeof GUIDED_PLAN & { no_test_paths?: string } } = {}): TestRepo {
   const repo = new TestRepo()
   const h = repo.home
   copyInto(repo, join(GUIDED, 'flows'), NAMES.flowsFolder)
@@ -526,6 +526,7 @@ function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN } = {}): TestRepo {
   repo.git('add', '-A')
   repo.git('commit', '-q', '-m', 'the guided flow, with its gates')
   repo.addRemote()
+  repo.fakeSimulator()
   const bin = join(repo.claudeDir, 'bin')
   writeFileSync(join(bin, 'gh'), FAKE_GH(h))
   chmodSync(join(bin, 'gh'), 0o755)
@@ -631,6 +632,16 @@ if (/^Settle how the screens/.test(kind)) {
   writeFileSync(readFileSync(h + '/correction-path', 'utf8'), readFileSync(h + '/correction-' + n + '.json', 'utf8'))
   writeFileSync('issue-' + n + '.txt', 'built after the answer\\n')
   console.log('implemented after the answer\\n<finished/>')
+} else if (/^Read the test setup/.test(kind)) {
+  writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/start.json', JSON.stringify({ build: 'mkdir -p build/Shop.app', app: 'build/Shop.app', bundle: 'com.example.shop' }))
+  console.log('The app builds with xcodebuild.')
+} else if (/^Walk one test path/.test(kind)) {
+  // Exporting shows an empty file; the new customer can't be tried, as the simulator lost its network.
+  const report = /Export your orders/.test(prompt)
+    ? { steps: [{ step: 1, result: 'mismatch', retried: true }], mismatches: [{ step: 1, kind: 'does-not-work', expected: 'A CSV file with two rows', seen: 'An empty CSV file', screenshot: 'export.png' }] }
+    : { steps: [{ step: 1, result: 'not-tested', retried: false, not_tested_because: 'the simulator lost its network' }], mismatches: [] }
+  writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/report.json', JSON.stringify(report))
+  console.log('Walked.')
 } else if (/^Make the changes/.test(kind)) {
   writeFileSync('charged-once.txt', 'one tap, one charge\\n')
   console.log('## 1. Customers can be charged twice\\n\\nA test taps Order twice.')
@@ -905,6 +916,39 @@ test('the test setup the plan wrote is put in the repo once the plan is approved
   const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
   assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
   assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
+})
+
+test('in the guided flow, the tester walks the approved paths after the reviews: a mismatch goes to the check to become a gap, and a path not tested is named under Evidence', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const sessions = sessionsOf(repo)
+  assert.ok(sessions.findIndex((s) => /^Walk one test path/.test(s)) > sessions.findIndex((s) => /architecture/i.test(s)), sessions.join('\n'))
+  const check = repo.claudeSessions().find((s) => /^Check every finding/.test(s.prompt))!
+  assert.match(check.prompt, /An empty CSV file/)
+  const body = github(repo).prs[0].body
+  const evidence = body.slice(body.indexOf('## Evidence'), body.indexOf('## To do'))
+  assert.match(evidence, /- \*\*Seen working in the app:\*\* 0 of 2 test paths passed on an iPhone simulator, on video\./)
+  assert.match(evidence, /- \*\*Not tested:\*\* Export without orders: the simulator lost its network\./)
+  assert.doesNotMatch(evidence, /This flow has no tester/)
+})
+
+test('in the guided flow, with nothing to test the tester is skipped and the PR says so', { timeout: 180_000 }, () => {
+  const repo = guidedRepo({ plan: { ...GUIDED_PLAN, test_paths: [], no_test_paths: 'This plan changes no screen.' } })
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  assert.equal(JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).nodes.test.status, 'skipped')
+  assert.deepEqual(repo.simulatorCalls('xcrun'), [])
+  const body = github(repo).prs[0].body
+  assert.match(body.slice(body.indexOf('## Evidence'), body.indexOf('## To do')), /- \*\*Not tested:\*\* nothing was tested in the app: This plan changes no screen\./)
 })
 
 /** The one run of the guided flow in this repo, whatever its id. */

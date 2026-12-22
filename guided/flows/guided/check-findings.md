@@ -37,6 +37,24 @@ were undone, the names it renamed are findings again.
 {{architecture_review.output}}
 ```
 
+### Tester — {{test.status}}
+
+The tester walked the approved test paths in the real app on an iPhone simulator, on video, and
+fixed nothing. Per test path, each step's result, and each mismatch with what was expected, what was
+seen and a screenshot:
+
+```
+{{test.output}}
+```
+
+- **Every mismatch is a gap.** The tester saw it in the app, so never disprove one by reading the
+  code. The same problem seen on several test paths is **one gap**. Its `evidence` is the screenshot,
+  the test path and the step: `{ "file": "<screenshot>", "line": <step>, "quote": "<test path>: expected …, seen …" }`.
+- **"Not tested" is never a gap**, nor a minor point: the pull request names every test path and step
+  that was not tested under Evidence by itself.
+- `skipped` means there was nothing to test; any other status but `done` means the tester failed to
+  run.
+
 A review whose status is not `done` **failed to run**: it found nothing because it looked at
 nothing. Never read its empty text as "nothing found": what it would have checked is unchecked. The pull
 request names each review that failed to run, so do not list them yourself.
@@ -48,7 +66,7 @@ request names each review that failed to run, so do not list them yourself.
    that is not real, with the reason.
 2. **Merge duplicates.** The same finding reported by several reviews, or in several places, is
    one finding.
-3. **Sort what is left.** A finding is a **gap** if it meets at least one of these:
+3. **Sort what is left.** A tester mismatch is always a gap. Any other finding is a **gap** if it meets at least one of these:
    - a user would notice it;
    - it could lose data, leak something or cost money;
    - it is hard to change after release;

@@ -3,7 +3,7 @@
 // the live-run guard (the run claim) and stray cleanup.
 import { spawn } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export const KILL_AFTER_MS = 5_000
 
@@ -69,8 +69,15 @@ function readClaimPid(path: string): number | null {
  * appears whole, with its pid, or not at all; a claim whose orchestrator is dead is taken over.
  */
 export function claimRun(runHome: string): { ok: true } | { ok: false, pid: number } {
-  mkdirSync(runHome, { recursive: true })
-  const path = join(runHome, 'claim')
+  return claimFile(join(runHome, 'claim'))
+}
+
+/**
+ * Claims the file at `path` for this process: it appears whole, with its pid, or not at all; a claim
+ * whose process is dead is taken over. Not ok, with the live claimant, if another process holds it.
+ */
+export function claimFile(path: string): { ok: true } | { ok: false, pid: number } {
+  mkdirSync(dirname(path), { recursive: true })
   const mine = `${path}.${process.pid}.tmp`
   writeFileSync(mine, String(process.pid))
   try {
@@ -111,7 +118,11 @@ function removeDeadClaim(path: string): void {
 
 /** Lets go of the run's claim, if this process holds it. */
 export function releaseRunClaim(runHome: string): void {
-  const path = join(runHome, 'claim')
+  releaseClaim(join(runHome, 'claim'))
+}
+
+/** Lets go of the claim at `path`, if this process holds it. */
+export function releaseClaim(path: string): void {
   if (readClaimPid(path) === process.pid) unlinkSync(path)
 }
 

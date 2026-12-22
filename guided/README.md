@@ -24,7 +24,9 @@ they are filled in, the run stops at its first gate and says so.
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
 | A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
 | Test paths the plan changed during the build are marked as changed | `changed_test_paths` |
-| Fix the names, then the spec and architecture reviews, then check every finding | `naming_fix` … `check_findings`, `describe` |
+| Fix the names, then the spec and architecture reviews | `naming_fix` … `architecture_review` |
+| The tester walks every approved test path in the real app on an iPhone simulator, on video, and fixes nothing: a Release build of the run branch, started as the test setup says, one session per test path. Skipped when there is nothing to test; one run at a time on a Mac | `test` ([prompt](flows/guided/test.md), [reading the test setup](flows/guided/start-app.md)) |
+| Check every finding: each tester mismatch is a gap; what was not tested goes under Evidence | `check_findings`, `describe` |
 | The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
 | Close the spec and its issues | `close_spec` |
 

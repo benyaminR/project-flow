@@ -41,8 +41,20 @@ What the answer to a wrong plan changes, once the plan is approved and the build
 _Avoid_: Replan, plan change, plan update
 
 **Tester**:
-The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.
+The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything. It is a `test` node (`test:` the prompt of each test path's session, `start_app:` that of the session that reads the test setup, `test_paths:` and `design:` their files), run once per run after the whole-branch review, and skipped when there are no test paths. The orchestrator owns the simulator: it waits while another run holds the tester claim, makes one iPhone on the newest installed iOS in light mode, copies in the git-ignored files the test setup names, starts the backend, fills in the test data, makes a Release build of the run branch in a worktree of its own and installs it, shows that a tap arrives before the first test path (restarting the simulator once if not), and gives each test path one session with its own `agent-device` state folder and video, which it starts and finishes itself. When any of that fails, every test path is not tested, with the reason. After every session, also a killed one, and after the last, nothing it started keeps running. Its test report is the node's output and `tests/<node>-<n>/report.json` in the run home.
 _Avoid_: Test agent, QA, design reviewer
+
+**Test report**:
+What the tester reports, per test path: its result, `passed` only if every step passed and it has no mismatch, `mismatch`, or `not-tested` with the reason; per step its result, whether it needed a second try (`retried`), why it wasn't tested, and the second of the video at which it starts (`video_at`); and per mismatch its kind (`does-not-work`, `differs-from-design` or `broken-on-the-way`), what was expected and seen, a screenshot and where the difference is in both pictures (`where`); and what failed because of `agent-device` or the simulator, not the app (`tool_failures`). Every mismatch becomes a gap, the same problem on several test paths one; what was not tested is named under Evidence on the pull request and is never a gap.
+_Avoid_: Test results, QA report
+
+**Mismatch**:
+What a tester session saw that is not as a test path's step says, does not look like its design, or is clearly broken on the way, such as a crash or cut-off text (`does-not-work`, `differs-from-design`, `broken-on-the-way`). It is reported only after a second try; a step that fails because of an earlier mismatch is not tested, never a second mismatch. Every mismatch becomes a gap.
+_Avoid_: Test failure, bug, defect
+
+**Tester claim**:
+The `tester-claim` file in `~/.project-flow` holding the pid of the orchestrator whose run is testing, so that only one run tests at a time on a Mac; the next one waits until it is let go. A claim whose orchestrator died blocks nothing: the next tester takes it over, as with the run claim.
+_Avoid_: Tester lock, simulator lock
 
 **Test path**:
 A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A test path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`; a test path the plan changed after its approval, during the build, is marked `changed` there. The tester walks it once per run and it is not kept as a test suite.

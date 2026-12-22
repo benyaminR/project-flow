@@ -59,10 +59,28 @@ function buildSummary() {
 function buildEvidence() {
   const lines = []
   if (described.Evidence) lines.push(described.Evidence)
-  lines.push('- **Not seen working:** nobody has used the app with this change. This flow has no tester.')
+  lines.push(...buildTested())
   if (failedReviews.length) lines.push(`- **Failed to run:** the ${failedReviews.join(', the ')}. What it would have checked is unchecked, so a short list here is not a clean result.`)
   lines.push(`- **Minor points:** ${minorPoints}, in the first comment. They need no decision.`)
   return lines.join('\n')
+}
+
+/** What the tester saw working, and every test path and step it could not test, which are never gaps. */
+function buildTested() {
+  const status = process.env.TEST_STATUS
+  if (status === undefined) return ['- **Not seen working:** nobody has used the app with this change. This flow has no tester.']
+  if (status === 'skipped') {
+    const kept = process.env.TEST_PATHS && existsSync(process.env.TEST_PATHS) ? JSON.parse(readFileSync(process.env.TEST_PATHS, 'utf8')) : {}
+    return [`- **Not tested:** nothing was tested in the app: ${(kept.no_test_paths ?? 'no test paths were approved').trim().replace(/\.$/, '')}.`]
+  }
+  if (status !== 'done') return [`- **Not seen working:** the tester failed to run (${status}), so nobody has used the app with this change.`]
+  const paths = JSON.parse(process.env.TEST_REPORT || '{"paths":[]}').paths
+  const passed = paths.filter((path) => path.result === 'passed').length
+  const reason = (text) => (text ?? 'no reason given').trim().replace(/\.$/, '')
+  const notTested = paths.flatMap((path) => path.result === 'not-tested'
+    ? [`- **Not tested:** ${path.title}: ${reason(path.not_tested_because)}.`]
+    : path.steps.filter((step) => step.result === 'not-tested').map((step) => `- **Not tested:** ${path.title}, step ${step.step}: ${reason(step.not_tested_because)}.`))
+  return [`- **Seen working in the app:** ${passed} of ${plural(paths.length, 'test path', 'test paths')} passed on an iPhone simulator, on video.`, ...notTested]
 }
 
 /** One plain sentence for a gap's checkbox: its own summary, or what happens today. */

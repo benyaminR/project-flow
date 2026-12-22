@@ -246,6 +246,16 @@ nodes:
     agent: guided/architecture-review.md
     continue_on_error: true
 
+  # The tester walks every approved test path in the real app on an iPhone simulator, on video, and
+  # fixes nothing. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
+  - id: test
+    label: Test
+    test: guided/test.md
+    start_app: guided/start-app.md
+    test_paths: "{{run.home}}/test-paths.json"
+    design: "{{run.home}}/design.json"
+    continue_on_error: true
+
   # One session tries to disprove every finding: the gaps as a list of questions, and the minor
   # points and disproved findings in findings.md in the run home, for the PR's first comment.
   - id: check_findings
@@ -270,6 +280,9 @@ nodes:
       ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
       GAPS: "{{check_findings.output}}"
       GAPS_STATUS: "{{check_findings.status}}"
+      TEST_REPORT: "{{test.output}}"
+      TEST_STATUS: "{{test.status}}"
+      TEST_PATHS: "{{run.home}}/test-paths.json"
       FINDINGS: "{{run.home}}/findings.md"
       DESCRIPTION: "{{describe.output}}"
       DESCRIPTION_STATUS: "{{describe.status}}"
