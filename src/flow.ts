@@ -53,10 +53,15 @@ export interface AskQuestion {
  */
 export interface AskNode extends NodeCommon {
   ask: AskQuestion | string
-  /** What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a time. */
-  kind?: 'gaps'
+  /**
+   * What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a
+   * time; `changes` is the approval that checks the changes made for the gaps of the ask its `gaps` names.
+   */
+  kind?: 'gaps' | 'changes'
   /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
   pr_checklist?: boolean
+  /** For `kind: changes`: the earlier top-level ask of gaps whose decisions the changes made. */
+  gaps?: string
 }
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
@@ -121,7 +126,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -294,8 +299,11 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'ask') checkAsk(node.ask, label)
-    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps') errors.push(`${label}: kind must be gaps`)
-    else if (type === 'ask' && node.kind !== undefined && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question`)
+    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps' && node.kind !== 'changes') errors.push(`${label}: kind must be gaps or changes`)
+    else if (type === 'ask' && node.kind === 'gaps' && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question`)
+    else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: the check of the changes is an approval: one fixed question with retry_from naming the node that makes the changes`)
+    if (type === 'ask' && node.kind === 'changes' && typeof node.gaps !== 'string') errors.push(`${label}: an ask with kind changes needs gaps, naming the ask whose decisions the changes made`)
+    else if (type === 'ask' && node.gaps !== undefined && node.kind !== 'changes') errors.push(`${label}: only an ask with kind changes has gaps`)
     if (type === 'ask' && node.pr_checklist !== undefined && typeof node.pr_checklist !== 'boolean') errors.push(`${label}: pr_checklist must be true or false`)
     else if (type === 'ask' && node.pr_checklist === true && node.kind !== 'gaps') errors.push(`${label}: only an ask with kind gaps keeps the PR checklist`)
     // An approval is answered Yes or No, so its options are fixed.
@@ -515,12 +523,15 @@ function checkMaxRunsHasEffect(doc: Raw, errors: string[]): void {
 const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree', 'home']
 const NODE_FIELDS = ['output', 'status']
 const MERGE_FIELDS = [...NODE_FIELDS, 'pre_sha', 'merged_sha']
+/** An ask of gaps also says whether any decision needs work, and lists the gaps that do. */
+const GAPS_FIELDS = [...NODE_FIELDS, 'needs_work', 'work']
 
 /** Every template must refer to something that exists by the time it renders. */
 function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: string[]): void {
   const inputNames = new Set(inputs.map((i) => i.name))
   const merges = new Set<unknown>()
   for (const node of doc.nodes as Raw[]) for (const n of flattenLockBlocks((node.nodes ?? []) as Raw[])) if ('merge' in n) merges.add(n.id)
+  const gapAsks = new Set<unknown>((doc.nodes as Raw[]).filter((node) => 'ask' in node && node.kind === 'gaps').map((node) => node.id))
   /** Each for-each's id and its body's ids: nothing outside that for-each may refer to them. */
   const forEachIds = new Map<string, string>()
   for (const node of doc.nodes as Raw[]) {
@@ -559,6 +570,9 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         if (merges.has(root)) {
           if (field === undefined || !MERGE_FIELDS.includes(field)) errors.push(`${ref}: a merge has only "output", "status", "pre_sha" and "merged_sha"`)
           else if (field !== 'output' && rest.length) errors.push(`${ref}: a merge's ${field} has no fields`)
+        } else if (gapAsks.has(root)) {
+          if (field === undefined || !GAPS_FIELDS.includes(field)) errors.push(`${ref}: an ask of gaps has only "output", "status", "needs_work" and "work"`)
+          else if (field === 'status' || field === 'needs_work') { if (rest.length) errors.push(`${ref}: its ${field} has no fields`) }
         } else if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
         // Only an output can be a JSON document to walk into.
         else if (field === 'status' && rest.length) errors.push(`${ref}: a node's status has no fields`)
@@ -617,6 +631,9 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
     } else {
       checkNodeTemplates(node, `node "${node.id}"`, earlier)
+      if (node.kind === 'changes' && typeof node.gaps === 'string' && !(earlier.has(node.gaps) && gapAsks.has(node.gaps))) {
+        errors.push(`node "${node.id}": gaps "${node.gaps}" must name an earlier top-level ask with kind gaps`)
+      }
       addCaller(node, earlier)
       earlier.add(node.id as string)
     }

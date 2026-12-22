@@ -31,13 +31,15 @@ struct AskedQuestion: Decodable, Equatable {
   let pick_several: Bool?; let attachments: [String]?
   /** What happens today, step by step; the longer explanation; a tag such as "fix before merging"; whether it may wait. */
   let diagram: [String]?; let explain_more: String?; let label: String?; let can_skip: Bool?
+  /** The merge approval's question carries the changes it shows. */
+  let changes: CheckedChanges?
 }
 
 /** An open question of the run, as an ask node or an agent's round wrote it: answered by its `id`. A round
  * may carry the small things the agent decided by itself, which you can change. */
 struct OpenQuestion: Decodable, Equatable, Identifiable {
   let id, item, node, label: String; let isApproval: Bool; let isRound: Bool?; let questions: [AskedQuestion]; let decided: [String]?
-  /** `gaps` are decided one at a time, on a screen of their own. */
+  /** `gaps` are decided one at a time, on a screen of their own; `changes` is the merge approval, on its own screen too. */
   let kind: String?
   /** Half-made decisions, as the app last saved them in the run home. */
   let draft: [GapDraft?]?

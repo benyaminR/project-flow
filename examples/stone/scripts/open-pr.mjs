@@ -1,5 +1,5 @@
-// Pushes the run branch, then opens its pull request against the base, or updates the open one.
-// Never merges. The description is for a person who didn't write the code: verdict, summary with a
+// Pushes the run branch, then opens its pull request against the base as a draft, or updates the
+// open one. Never merges. The description is for a person who didn't write the code: verdict, summary with a
 // sketch, evidence, one checkbox per gap, one folded prompt that walks through the gaps, merge
 // danger and a footer. Everything meant for an agent goes to the first comment.
 // Usage: node open-pr.mjs <spec> <run-branch> <base>
@@ -243,7 +243,8 @@ if (open.length) {
   run('gh', ['pr', 'edit', String(number), '--title', title, '--body', body])
   console.log(`updated ${open[0].url}`)
 } else {
-  const url = run('gh', ['pr', 'create', '--head', runBranch, '--base', base, '--title', title, '--body', body])
+  // A draft until the changes for its gaps are made and pass the gate.
+  const url = run('gh', ['pr', 'create', '--draft', '--head', runBranch, '--base', base, '--title', title, '--body', body])
   const created = url.match(/\/pull\/(\d+)/)
   if (!created) throw new Error(`gh pr create printed no pull request URL: ${url}`)
   number = Number(created[1])

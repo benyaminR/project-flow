@@ -19,7 +19,11 @@ reviews the whole branch and opens the pull request.
 | Reports of the whole branch | `spec_review`, `architecture_review` | run worktree |
 | Check every finding: gaps, minor points, not real | `check_findings` ([prompt](flows/prompts/check-findings.md)) | run worktree, `findings.md` in the run home |
 | Summary with a sketch, evidence and merge danger, in plain words | `describe` ([prompt](flows/prompts/describe.md)) | run worktree |
-| Push, open or update the PR and its first comment | `pr` → [`scripts/open-pr.mjs`](scripts/open-pr.mjs) | run worktree |
+| Push, open the PR as a draft or update it, and its first comment | `pr` → [`scripts/open-pr.mjs`](scripts/open-pr.mjs) | run worktree |
+| Decide on the gaps, one at a time in the app | `decide` | run home, the PR checklist |
+| Make every decision that needs work, in one session, then the full gate | `changes` ([prompt](flows/prompts/changes.md)), `changes_gate` | run worktree |
+| Push them, and the PR leaves draft | `push_changes` → [`scripts/push-changes.mjs`](scripts/push-changes.mjs) | run worktree |
+| Check the changes before the merge | `merge_approval` | run home |
 
 A red gate after `implement` sends the Unit back to `implement`, which has 3 runs. A red gate after
 `review` sends it back to `review`, which has 2 runs, because the gate was green before the review.
@@ -69,6 +73,20 @@ too long for one comment by itself is cut between its lines into numbered parts.
 Running again updates the open PR and its first comment, and removes a second part it no longer
 needs; it adds nothing new. A ticked box is overwritten then, because the PR checklist is never read
 back.
+
+## Gaps and changes
+
+The PR opens as a draft, and the run asks for the gaps (`decide`): the app shows them one at a time,
+and writes each decision to the PR checklist right away. After "Make these changes", `changes` is one
+session that gets every decision that needs work; "Leave it as it is", or a gap skipped, needs none.
+Then the full gate, with three tries of the session; if it is still red, the run waits like any stuck
+node. When no decision needs work, no session starts and no gate runs.
+
+Once the gate passed, `push_changes` pushes the run branch and takes the PR out of draft, and
+`merge_approval` shows each change with its diagram before and after, how it was checked and a link to the code, then
+the gaps left as they are and those without a decision. The gaps changed say **Fixed** on the PR.
+"This isn't right", a gap decided there or a decision changed there go back to the same session,
+without using up its tries, and the gate runs again. Yes ends the run; the merge is yours.
 
 ## Use it in project-stone
 

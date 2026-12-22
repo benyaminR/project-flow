@@ -101,7 +101,8 @@ export class TestRepo {
 
   /**
    * A fake `gh`, first on PATH for the CLI and in the login shell: it keeps one pull request's
-   * description in `pr-body.md`, which `pr view --json body` prints and `pr edit --body-file -` replaces,
+   * description in `pr-body.md`, which `pr view --json body` prints and `pr edit --body-file -` replaces;
+   * `pr view --json url` prints the pull request's address,
    * and logs every call to `gh-calls.log`. Everything but `auth status` fails while GitHub is cut off.
    */
   private writeFakeGh(): void {
@@ -115,6 +116,7 @@ if [ "$1 $2" = "auth status" ]; then
 fi
 if [ -f '${join(d, 'gh-cut-off')}' ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
 if [ "$1 $2" = "pr view" ]; then
+  case "$*" in *"--json url"*) echo 'https://github.com/example/project/pull/7'; exit 0 ;; esac
   if [ -f '${join(d, 'pr-body.md')}' ]; then cat '${join(d, 'pr-body.md')}'; echo; exit 0; fi
   echo "no pull requests found for branch $3" >&2; exit 1
 fi

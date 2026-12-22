@@ -10,7 +10,7 @@ import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, con
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
-import { buildChecklistGaps, buildPrTarget, keepChecklist } from './checklist.ts'
+import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl } from './checklist.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
@@ -587,8 +587,9 @@ async function runNode(
       }
     } else {
       // A fresh session of an agent that already asked has every earlier round with it.
+      // Sent back before any session of it ran: the comment is all there is to say.
       const earlier = [
-        ...sentBack === undefined ? [] : [buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])],
+        ...sentBack === undefined ? [] : [nodeState.sessions?.length ? buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack]) : buildSentBackMessage(sentBack)],
         ...nodeState.rounds?.length ? [buildEarlierRounds(nodeState.rounds)] : [],
       ]
       session = await launch([prompt.text, ...earlier].join('\n\n'), logFolder)
@@ -790,20 +791,20 @@ const APPROVAL_OPTIONS = [
 
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked,
  * or null for a question that can be skipped and was. */
-type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[] } | { ok: false, error: string } | null
+type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown } | { ok: false, error: string } | null
 
 /** Reads the answer to the question `id`; with `decided`, the small things the agent decided by itself, as the user kept or changed them. */
 function readAnswer(runHome: string, id: string, questions: Question[], decidedCount = 0): AnswerRead {
   const count = questions.length
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
-  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown }
+  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown }
   try {
     body = JSON.parse(readFileSync(path, 'utf8'))
   } catch (err) {
     return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
   }
-  const { answers, comment, decided, attachments } = body ?? {}
+  const { answers, comment, decided, attachments, decisions } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every((a) => a === null || isAnswer(a))) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   const unskippable = answers.findIndex((a, i) => a === null && questions[i].can_skip !== true)
@@ -813,7 +814,7 @@ function readAnswer(runHome: string, id: string, questions: Question[], decidedC
   if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return { ok: false, error: `the answer ${path}: "attachments" must be a list of files` }
   return {
     ok: true, answers: answers as (string | string[] | null)[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
-    ...attachments !== undefined && { attachments: attachments as string[] },
+    ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions },
   }
 }
 
@@ -909,6 +910,7 @@ async function runAsk(
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
       return fail(`not rendered · ${built.error}`, built.error)
     }
+    if (node.kind === 'changes') built.questions[0].changes = await checkChanges(run, node, caller)
     writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
@@ -925,21 +927,147 @@ async function runAsk(
       return pass('approved')
     }
     // Anything but Yes is a No; the user's own words are its comment.
-    const comment = answer.comment ?? (first === 'No' ? '' : String(first))
+    let comment = answer.comment ?? (first === 'No' ? '' : String(first))
+    // At the check of the changes, a gap decided now or a decision changed goes back the same way.
+    if (node.kind === 'changes' && answer.decisions !== undefined) {
+      const changed = changeDecisions(run, node, caller, answer.decisions)
+      if (!changed.ok) return fail(`answer unreadable · ${changed.error}`, changed.error)
+      comment = [changed.text, comment].filter((t) => t.trim() !== '').join('\n\n')
+    }
     if (comment.trim() === '') return fail('answer unreadable · a No needs a comment', 'a No needs a comment')
     const target = caller.nodes[node.retry_from]
     const sentBack = { question: questions[0].question, comment }
     target.sentBack = sentBack
     target.earlierAnswers = [...target.earlierAnswers ?? [], sentBack]
+    // What the check of the changes sends back is work, even when no decision needed any.
+    if (node.kind === 'changes') caller.nodes[node.gaps!].needsWork = true
     return fail(`not approved · ${comment}`, comment)
   }
   // Plain code writes the decisions to the PR checklist while the run goes on; a PR GitHub won't take
   // them for yet gets them later.
   if (node.pr_checklist === true) keepChecklist(runHome, id, buildPrTarget(state), buildChecklistGaps(questions, answer.answers), process.env)
+  if (node.kind === 'gaps') keepDecisions(nodeState, questions, answer.answers)
   nodeState.output = typeof node.ask === 'string'
     ? JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: answer.answers[i] })))
     : typeof first === 'string' ? first : JSON.stringify(first)
   return pass('answered')
+}
+
+/** Keeps an ask of gaps' decisions as they stand now, with the gaps that need work. */
+function keepDecisions(nodeState: NodeState, questions: Question[], decisions: (string | string[] | null)[]): void {
+  nodeState.decisions = decisions
+  const work = buildWork(questions, decisions)
+  nodeState.work = JSON.stringify(work)
+  nodeState.needsWork = work.length > 0
+  nodeState.output = JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: decisions[i] })))
+}
+
+/**
+ * The decisions the check of the changes sends back, one per gap: they become the ask of gaps'
+ * decisions, and its PR checklist says them. The text names each one that changed, for the session.
+ */
+function changeDecisions(run: RunContext, node: AskNode, caller: Caller, decisions: unknown): { ok: true, text: string } | { ok: false, error: string } {
+  const gaps = readGaps(run, node, caller)
+  const isDecision = (d: unknown): boolean => d === null || typeof d === 'string' || (Array.isArray(d) && d.every((p) => typeof p === 'string'))
+  if (!Array.isArray(decisions) || decisions.length !== gaps.questions.length || !decisions.every(isDecision)) {
+    return { ok: false, error: `"decisions" needs one for each of the ${gaps.questions.length} gaps` }
+  }
+  const unskippable = decisions.findIndex((d, i) => d === null && gaps.questions[i].can_skip !== true)
+  if (unskippable !== -1) return { ok: false, error: `gap ${unskippable + 1} can't be skipped` }
+  const now = decisions as (string | string[] | null)[]
+  const changed = gaps.questions.flatMap((q, i) => formatAnswer(now[i]) === formatAnswer(gaps.decisions[i]) ? [] : [`- ${q.title}: ${formatAnswer(now[i])}`])
+  const gapsState = caller.nodes[node.gaps!]
+  keepDecisions(gapsState, gaps.questions, now)
+  const gapsNode = run.flow.nodes.find((n) => n.id === node.gaps) as AskNode
+  if (gapsNode.pr_checklist === true) keepChecklist(run.runHome, gaps.id, buildPrTarget(run.state), buildChecklistGaps(gaps.questions, now), process.env)
+  return { ok: true, text: changed.length ? ['The user changed their decisions on these gaps; make them too:', ...changed].join('\n') : '' }
+}
+
+/** One gap whose decision needs work, as the session that makes the changes gets it. */
+interface GapWork { number: number | string, title: string, question: string, decision: string, explanation?: string }
+
+/** The gaps whose decision needs work: decided, and not with an option that needs none. */
+function buildWork(questions: Question[], answers: (string | string[] | null)[]): GapWork[] {
+  return questions.flatMap((q, i) => {
+    const answer = answers[i]
+    if (answer === null || answer === undefined) return []
+    const picked = Array.isArray(answer) ? answer : [answer]
+    const options = (Array.isArray(q.options) ? q.options : []) as { label: string, explanation?: string, needs_no_work?: boolean }[]
+    const chosen = picked.map((p) => options.find((o) => o.label === p))
+    if (chosen.every((o) => o?.needs_no_work === true)) return []
+    const explanation = chosen.filter((o) => o?.explanation !== undefined).map((o) => o!.explanation).join(' ')
+    return [{ number: (q.number ?? i + 1) as number | string, title: q.title, question: q.question, decision: picked.join(', '), ...explanation && { explanation } }]
+  })
+}
+
+/** What the check of the changes shows: each change made, the gaps left as they are, and those without a decision. */
+interface Changes {
+  made: { number: number | string, title: string, decision: string, before: string[], after: string[] | null, checked: string | null, code: string | null }[]
+  left: { number: number | string, title: string, decision: string }[]
+  undecided: { number: number | string, title: string }[]
+  /** Every gap as it was asked, with its decision as it stands now, so that one can be decided or changed here. */
+  gaps: Question[]
+  decisions: (string | string[] | null)[]
+}
+
+/** The gaps of the ask a check of `kind: changes` names, as they were asked, with the decisions as they stand now. */
+function readGaps(run: RunContext, node: AskNode, caller: Caller): { id: string, questions: Question[], decisions: (string | string[] | null)[] } {
+  const gapsState = caller.nodes[node.gaps!]
+  const id = `${caller.item}/${node.gaps}-${gapsState.runs}`
+  const { questions } = JSON.parse(readFileSync(buildQuestionPath(run.runHome, id), 'utf8')) as { questions: Question[] }
+  return { id, questions, decisions: gapsState.decisions ?? questions.map(() => null) }
+}
+
+/**
+ * The check of the changes: each gap whose decision needed work with its diagram before and after and
+ * how it was checked, as the session that made the changes says under a heading with the gap's number.
+ */
+function buildChanges(run: RunContext, node: AskNode, caller: Caller, code: string | null = null): Changes {
+  const { questions, decisions } = readGaps(run, node, caller)
+  const work = new Set(buildWork(questions, decisions).map((w) => String(w.number)))
+  const checked = readSections(caller.nodes[node.retry_from!].output ?? '')
+  const changes: Changes = { made: [], left: [], undecided: [], gaps: questions, decisions }
+  questions.forEach((q, i) => {
+    const number = (q.number ?? i + 1) as number | string
+    const decision = decisions[i] ?? null
+    if (decision === null) return changes.undecided.push({ number, title: q.title })
+    const text = Array.isArray(decision) ? decision.join(', ') : decision
+    if (!work.has(String(number))) return changes.left.push({ number, title: q.title, decision: text })
+    const option = ((Array.isArray(q.options) ? q.options : []) as { label: string, diagram?: string[] }[]).find((o) => o.label === text)
+    changes.made.push({
+      number, title: q.title, decision: text, before: Array.isArray(q.diagram) ? q.diagram as string[] : [], after: option?.diagram ?? null,
+      checked: checked.get(String(number)) ?? null, code,
+    })
+  })
+  return changes
+}
+
+/**
+ * What the check shows of the changes. Asked once the changes passed their gate, so when the gaps keep
+ * the PR checklist, the gaps changed say Fixed there, and each change links to the PR's code.
+ */
+async function checkChanges(run: RunContext, node: AskNode, caller: Caller): Promise<Changes> {
+  const gapsNode = run.flow.nodes.find((n) => n.id === node.gaps) as AskNode
+  if (gapsNode.pr_checklist !== true) return buildChanges(run, node, caller)
+  const target = buildPrTarget(run.state)
+  const url = await readPrUrl(target, process.env)
+  const changes = buildChanges(run, node, caller, url === null ? null : `${url}/files`)
+  const fixed = new Set(changes.made.map((m) => String(m.number)))
+  const gaps = readGaps(run, node, caller)
+  const checklist = buildChecklistGaps(gaps.questions, gaps.decisions).map((gap) => fixed.has(String(gap.number)) ? { ...gap, isFixed: true } : gap)
+  keepChecklist(run.runHome, gaps.id, target, checklist, process.env)
+  return changes
+}
+
+/** The sections of a text under headings `## <number>. <title>`, by number. */
+function readSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>()
+  for (const part of `\n${text}`.split(/\n## /).slice(1)) {
+    const [heading, ...rest] = part.split('\n')
+    const number = /^\s*([^\s.]+)\./.exec(heading)?.[1]
+    if (number !== undefined) sections.set(number, rest.join('\n').trim())
+  }
+  return sections
 }
 
 /** Appended to the prompt of an agent node that runs again after it was interrupted. */
@@ -1682,6 +1810,10 @@ function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknow
     if (node.status === 'pending' || (node.status === 'running' && node.preSha === undefined)) continue
     scope[id] = { status: node.status, output: node.status !== 'done' ? '' : node.isStubbed ? new Stub() : node.output ?? '' }
     if (node.preSha !== undefined) Object.assign(scope[id] as object, { pre_sha: node.preSha, merged_sha: node.mergedSha ?? '' })
+    if (node.needsWork !== undefined || node.isStubbed) {
+      const isDone = node.status === 'done' && !node.isStubbed
+      Object.assign(scope[id] as object, node.isStubbed ? { needs_work: new Stub(), work: new Stub() } : { needs_work: isDone && node.needsWork === true, work: isDone ? node.work ?? '[]' : '' })
+    }
   }
   return scope
 }

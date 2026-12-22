@@ -1421,3 +1421,78 @@ test('a decision the run could not write to the PR is written by the helper once
   ))
   await endHelper(helper)
 })
+
+const CHANGES = `${GAPS}
+  - id: changes
+    label: Changes
+    agent: "Make these changes: {{decide.work}}"
+    when: "{{decide.needs_work}}"
+  - id: check
+    label: Check
+    kind: changes
+    gaps: decide
+    ask:
+      question: Merge these changes?
+    retry_from: changes
+`
+
+/** Answers a question as the helper does, without a helper: a file in the run home. */
+function writeAnswer(repo: TestRepo, runId: string, questionId: string, body: unknown): void {
+  const path = join(repo.runHome(runId), 'answers', `${questionId}.json`)
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, JSON.stringify(body))
+}
+
+test('at the check, deciding a skipped gap is sent from the app without a comment, saved with the decisions, and goes back to the session', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }, { text: 'made' }] })
+  repo.writeFlow('changes', CHANGES)
+  assert.equal(repo.cli('start', 'changes').code, 4)
+  writeAnswer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', null] })
+  assert.equal(repo.cli('resume', 'changes').code, 4)
+  const helper = startHelper(repo)
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'changes' })
+  const view = await helper.waitForMessage('the check', (m) => m.type === 'run' && (m.questions as { kind?: string }[]).some((q) => q.kind === 'changes'))
+  const [check] = view.questions as { questions: { changes: { undecided: { title: string }[] } }[] }[]
+  assert.deepEqual(check.questions[0].changes.undecided.map((u) => u.title), ['Names are hard to change'])
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/check-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me', 'one too many'] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+  assert.deepEqual(refused.errors, ['Give a decision, or null, for each of the 2 gaps.'])
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/check-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
+  await waitFor('the check asked again', () => repo.runFileExists('changes', 'questions/run/check-2.json'))
+
+  assert.deepEqual(JSON.parse(repo.runFile('changes', 'answers/run/check-1.json')), { answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
+  assert.match(repo.claudeSessions()[2].prompt, /Names are hard to change: Only warn me/)
+  await endHelper(helper)
+})
+
+test('while the AI makes the changes, the run view lists your decisions and says that nothing needs you', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }, { isHanging: true }] })
+  repo.writeFlow('changes', CHANGES)
+  assert.equal(repo.cli('start', 'changes').code, 4)
+  writeAnswer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is'] })
+  const live = repo.spawnCli('resume', 'changes')
+  await waitFor('the session making the changes', () => existsSync(join(repo.claudeDir, 'hang-1.pid')))
+  const helper = startHelper(repo)
+
+  try {
+    helper.send({ type: 'show-run', repo: repo.dir, run: 'changes' })
+    const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+    assert.equal(view.needsYou, false)
+    assert.equal(view.sentence, 'Making your changes.')
+    assert.equal(view.detail, 'Nothing needs you. You get a notification when they are ready to check.')
+    assert.deepEqual(view.changes, { decisions: [
+      { title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash', needsWork: true },
+      { title: 'Names are hard to change', decision: 'Leave it as it is', needsWork: false },
+    ] })
+  } finally {
+    const stopped = await repo.spawnCli('stop', 'changes').done
+    assert.equal(stopped.code, 0, stopped.stderr + stopped.stdout)
+    await live.done
+    await endHelper(helper)
+  }
+})

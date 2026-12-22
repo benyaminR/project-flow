@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { dirname, join, relative } from 'node:path'
 import type { RunState } from './store.ts'
 
-/** One gap of the checklist: its number, as the PR shows it, and its decision; null while it has none. */
-export interface ChecklistGap { number: number | string, decision: string | null }
+/** One gap of the checklist: its number, as the PR shows it, and its decision; null while it has none. `isFixed` once its change is on the PR. */
+export interface ChecklistGap { number: number | string, decision: string | null, isFixed?: boolean }
 
 /** Where the checklist of the question `id` waits to be written: `checklists/<id>.json`. */
 function buildChecklistPath(runHome: string, id: string): string {
@@ -28,15 +28,15 @@ export function buildChecklistGaps(questions: Record<string, unknown>[], decisio
 /** The description with each gap's box ticked or not, and its decision under it; every other line stays. */
 export function applyChecklist(body: string, gaps: ChecklistGap[]): string {
   const lines = body.split('\n')
-  for (const { number, decision } of gaps) {
+  for (const { number, decision, isFixed } of gaps) {
     const box = new RegExp(`^(\\s*[-*] )\\[[ xX]\\]( \\*\\*${String(number).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\. )`)
     const at = lines.findIndex((line) => box.test(line))
     if (at === -1) continue
     const indent = `${lines[at].match(/^\s*/)![0]}  `
     lines[at] = lines[at].replace(box, `$1[${decision === null ? ' ' : 'x'}]$2`)
     let end = at + 1
-    while (end < lines.length && /^\s+\*\*Decision:\*\* /.test(lines[end])) end++
-    lines.splice(at + 1, end - at - 1, ...decision === null ? [] : [`${indent}**Decision:** ${decision}`])
+    while (end < lines.length && /^\s+\*\*(?:Decision|Fixed):\*\* /.test(lines[end])) end++
+    lines.splice(at + 1, end - at - 1, ...decision === null ? [] : [`${indent}**${isFixed ? 'Fixed' : 'Decision'}:** ${decision}`])
   }
   return lines.join('\n')
 }
@@ -53,6 +53,12 @@ function runGh(args: string[], cwd: string, env: NodeJS.ProcessEnv, input = ''):
     child.stdin.on('error', () => { /* gh ended without reading it */ })
     child.stdin.end(input)
   })
+}
+
+/** The address of the run branch's pull request, or null when GitHub can't say. */
+export async function readPrUrl(target: PrTarget, env: NodeJS.ProcessEnv): Promise<string | null> {
+  const url = await runGh(['pr', 'view', target.branch, '--json', 'url', '--jq', '.url'], target.repo, env)
+  return url?.trim() || null
 }
 
 /** How long one call to GitHub may take before it counts as GitHub not answering. */
