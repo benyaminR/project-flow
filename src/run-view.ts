@@ -247,19 +247,19 @@ function pickForEach(flow: TopLevelNode[], state: RunState): ForEachBlock | unde
 }
 
 /**
- * The changes being made, while a node between an ask of gaps and the check of its changes is at work:
+ * The changes being made, while a node between an ask of gaps and its merge approval is at work:
  * each gap's decision as it stands now, and whether it needs work.
  */
 function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: string): RunView['changes'] {
   if (state.status !== 'running') return null
   const at = flow.findIndex((n) => 'ask' in n && n.kind === 'changes')
-  const check = flow[at] as AskNode | undefined
-  if (check?.gaps === undefined) return null
-  const from = flow.findIndex((n) => n.id === check.gaps)
-  const gapsState = state.nodes[check.gaps]
+  const approval = flow[at] as AskNode | undefined
+  if (approval?.gaps === undefined) return null
+  const from = flow.findIndex((n) => n.id === approval.gaps)
+  const gapsState = state.nodes[approval.gaps]
   const isAtWork = flow.slice(from + 1, at).some((n) => state.nodes[n.id]?.status === 'running')
   if (!isAtWork || gapsState?.decisions === undefined) return null
-  const path = buildQuestionPath(runHome, `${RUN_ITEM}/${check.gaps}-${gapsState.runs}`)
+  const path = buildQuestionPath(runHome, `${RUN_ITEM}/${approval.gaps}-${gapsState.runs}`)
   if (!existsSync(path)) return null
   const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number | string }[] }
   const work = new Set((JSON.parse(gapsState.work ?? '[]') as { number: number | string }[]).map((w) => String(w.number)))
@@ -292,8 +292,8 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
   const questions = readOpenQuestions(runHome, state)
   const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
-  // While the changes are made, nothing needs you until they can be checked.
+  // While the changes are made, nothing needs you until they are ready to merge.
   const described = changes === null ? describeRun(state, flow, items, questions)
-    : { sentence: 'Making your changes.', detail: 'Nothing needs you. You get a notification when they are ready to check.' }
+    : { sentence: 'Making your changes.', detail: 'Nothing needs you. You get a notification when they are ready to merge.' }
   return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, graph, questions, changes }
 }

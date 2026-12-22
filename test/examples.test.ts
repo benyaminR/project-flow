@@ -422,7 +422,7 @@ test('the Stone example opens its PR as a draft, asks for the gaps, makes the ch
   const [pr] = github(repo).prs
   assert.equal(pr.isDraft, false)
   assert.match(pr.body, /- \[x\] \*\*1\. Customers can be charged twice\.\*\* A second tap on Order sends the order again\.\n {2}\*\*Fixed:\*\* Ignore the second tap/)
-  const [check] = JSON.parse(repo.runFile(RUN_ID, 'questions/run/merge_approval-1.json')).questions
-  assert.deepEqual(check.changes.made.map((m: { checked: string }) => m.checked), ['A test taps Order twice and sees one charge.'])
-  assert.equal(check.changes.made[0].code, 'https://github.com/example/stone/pull/7/files')
+  const [approval] = JSON.parse(repo.runFile(RUN_ID, 'questions/run/merge_approval-1.json')).questions
+  assert.deepEqual(approval.changes.made.map((m: { checked: string }) => m.checked), ['A test taps Order twice and sees one charge.'])
+  assert.equal(approval.changes.made[0].code, 'https://github.com/example/stone/pull/7/files')
 })

@@ -5,7 +5,7 @@
 # After every Unit merged green: the names are fixed (and undone if the full gate is red), then the
 # spec review and the architecture review, then one session checks every finding and writes the
 # gaps as a list of questions, then the PR, as a draft. You decide on the gaps, one session makes
-# the changes, and once the full gate passed they are pushed, the PR leaves draft, and you check
+# the changes, and once the full gate passed they are pushed, the PR leaves draft, and you approve
 # them before the merge.
 #
 # In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
@@ -287,10 +287,10 @@ nodes:
     when: "{{inputs.pr}}"
     shell: "node .project-flow/scripts/push-changes.mjs {{run.branch}}"
 
-  # You check the result: "This isn't right", a gap decided now or a decision changed goes back to
+  # The merge approval: "This isn't right", a gap decided now or a decision changed goes back to
   # the same session, and the gate runs again.
   - id: merge_approval
-    label: Merge
+    label: Merge approval
     kind: changes
     gaps: decide
     ask:

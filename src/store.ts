@@ -185,7 +185,7 @@ export interface OpenQuestion {
   id: string, item: string, node: string, label: string
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
-  /** What kind of questions they are, so that the app picks the screen for them: gaps, or the check of the changes. */
+  /** What kind of questions they are, so that the app picks the screen for them: gaps, or the merge approval of the changes. */
   kind?: 'gaps' | 'changes'
   /** Its gaps are the PR checklist: each decision is written to the run branch's pull request right away. */
   prChecklist?: true

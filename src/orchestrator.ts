@@ -10,7 +10,7 @@ import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, con
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
-import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl } from './checklist.ts'
+import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl, type ChecklistGap } from './checklist.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
@@ -910,7 +910,7 @@ async function runAsk(
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
       return fail(`not rendered · ${built.error}`, built.error)
     }
-    if (node.kind === 'changes') built.questions[0].changes = await checkChanges(run, node, caller)
+    if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
     writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
@@ -928,7 +928,7 @@ async function runAsk(
     }
     // Anything but Yes is a No; the user's own words are its comment.
     let comment = answer.comment ?? (first === 'No' ? '' : String(first))
-    // At the check of the changes, a gap decided now or a decision changed goes back the same way.
+    // At the merge approval, a gap decided now or a decision changed goes back the same way.
     if (node.kind === 'changes' && answer.decisions !== undefined) {
       const changed = changeDecisions(run, node, caller, answer.decisions)
       if (!changed.ok) return fail(`answer unreadable · ${changed.error}`, changed.error)
@@ -939,7 +939,7 @@ async function runAsk(
     const sentBack = { question: questions[0].question, comment }
     target.sentBack = sentBack
     target.earlierAnswers = [...target.earlierAnswers ?? [], sentBack]
-    // What the check of the changes sends back is work, even when no decision needed any.
+    // What the merge approval sends back is work, even when no decision needed any.
     if (node.kind === 'changes') caller.nodes[node.gaps!].needsWork = true
     return fail(`not approved · ${comment}`, comment)
   }
@@ -963,8 +963,9 @@ function keepDecisions(nodeState: NodeState, questions: Question[], decisions: (
 }
 
 /**
- * The decisions the check of the changes sends back, one per gap: they become the ask of gaps'
- * decisions, and its PR checklist says them. The text names each one that changed, for the session.
+ * The decisions the merge approval sends back, one per gap: they become the ask of gaps'
+ * decisions, and its PR checklist says them; a gap already Fixed whose decision stays the same stays
+ * Fixed. The text names each one that changed, for the session.
  */
 function changeDecisions(run: RunContext, node: AskNode, caller: Caller, decisions: unknown): { ok: true, text: string } | { ok: false, error: string } {
   const gaps = readGaps(run, node, caller)
@@ -976,10 +977,15 @@ function changeDecisions(run: RunContext, node: AskNode, caller: Caller, decisio
   if (unskippable !== -1) return { ok: false, error: `gap ${unskippable + 1} can't be skipped` }
   const now = decisions as (string | string[] | null)[]
   const changed = gaps.questions.flatMap((q, i) => formatAnswer(now[i]) === formatAnswer(gaps.decisions[i]) ? [] : [`- ${q.title}: ${formatAnswer(now[i])}`])
-  const gapsState = caller.nodes[node.gaps!]
-  keepDecisions(gapsState, gaps.questions, now)
+  // What the merge approval showed as made is Fixed on the PR, until its decision changes.
+  const made = new Set(buildWork(gaps.questions, gaps.decisions).map((w) => String(w.number)))
+  const fixed = new Set(gaps.questions.flatMap((q, i) => {
+    const number = String(q.number ?? i + 1)
+    return made.has(number) && formatAnswer(now[i]) === formatAnswer(gaps.decisions[i]) ? [number] : []
+  }))
+  keepDecisions(caller.nodes[node.gaps!], gaps.questions, now)
   const gapsNode = run.flow.nodes.find((n) => n.id === node.gaps) as AskNode
-  if (gapsNode.pr_checklist === true) keepChecklist(run.runHome, gaps.id, buildPrTarget(run.state), buildChecklistGaps(gaps.questions, now), process.env)
+  if (gapsNode.pr_checklist === true) keepChecklist(run.runHome, gaps.id, buildPrTarget(run.state), markFixed(buildChecklistGaps(gaps.questions, now), fixed), process.env)
   return { ok: true, text: changed.length ? ['The user changed their decisions on these gaps; make them too:', ...changed].join('\n') : '' }
 }
 
@@ -1000,7 +1006,7 @@ function buildWork(questions: Question[], answers: (string | string[] | null)[])
   })
 }
 
-/** What the check of the changes shows: each change made, the gaps left as they are, and those without a decision. */
+/** What the merge approval shows: each change made, the gaps left as they are, and those without a decision. */
 interface Changes {
   made: { number: number | string, title: string, decision: string, before: string[], after: string[] | null, checked: string | null, code: string | null }[]
   left: { number: number | string, title: string, decision: string }[]
@@ -1010,8 +1016,12 @@ interface Changes {
   decisions: (string | string[] | null)[]
 }
 
-/** The gaps of the ask a check of `kind: changes` names, as they were asked, with the decisions as they stand now. */
-function readGaps(run: RunContext, node: AskNode, caller: Caller): { id: string, questions: Question[], decisions: (string | string[] | null)[] } {
+/** The gaps of the ask a merge approval (`kind: changes`) names, as they were asked, with the decisions as they stand now. */
+/** The gaps of an ask of gaps: where its question is, the gaps as they were asked, and the decisions as they stand now. */
+interface Gaps { id: string, questions: Question[], decisions: (string | string[] | null)[] }
+
+/** The gaps of the ask a merge approval (`kind: changes`) names. */
+function readGaps(run: RunContext, node: AskNode, caller: Caller): Gaps {
   const gapsState = caller.nodes[node.gaps!]
   const id = `${caller.item}/${node.gaps}-${gapsState.runs}`
   const { questions } = JSON.parse(readFileSync(buildQuestionPath(run.runHome, id), 'utf8')) as { questions: Question[] }
@@ -1019,11 +1029,11 @@ function readGaps(run: RunContext, node: AskNode, caller: Caller): { id: string,
 }
 
 /**
- * The check of the changes: each gap whose decision needed work with its diagram before and after and
- * how it was checked, as the session that made the changes says under a heading with the gap's number.
+ * What the merge approval shows of the changes: each gap whose decision needed work with its diagram
+ * before and after and how it was checked, as the session that made the changes says under a heading
+ * with the gap's number.
  */
-function buildChanges(run: RunContext, node: AskNode, caller: Caller, code: string | null = null): Changes {
-  const { questions, decisions } = readGaps(run, node, caller)
+function buildChanges(node: AskNode, caller: Caller, { questions, decisions }: Gaps, code: string | null = null): Changes {
   const work = new Set(buildWork(questions, decisions).map((w) => String(w.number)))
   const checked = readSections(caller.nodes[node.retry_from!].output ?? '')
   const changes: Changes = { made: [], left: [], undecided: [], gaps: questions, decisions }
@@ -1043,20 +1053,24 @@ function buildChanges(run: RunContext, node: AskNode, caller: Caller, code: stri
 }
 
 /**
- * What the check shows of the changes. Asked once the changes passed their gate, so when the gaps keep
- * the PR checklist, the gaps changed say Fixed there, and each change links to the PR's code.
+ * What the merge approval shows of the changes. Asked once the changes passed their gate, so when the
+ * gaps keep the PR checklist, the gaps changed say Fixed there, and each change links to the PR's code.
  */
-async function checkChanges(run: RunContext, node: AskNode, caller: Caller): Promise<Changes> {
+async function askMergeApproval(run: RunContext, node: AskNode, caller: Caller): Promise<Changes> {
+  const gaps = readGaps(run, node, caller)
   const gapsNode = run.flow.nodes.find((n) => n.id === node.gaps) as AskNode
-  if (gapsNode.pr_checklist !== true) return buildChanges(run, node, caller)
+  if (gapsNode.pr_checklist !== true) return buildChanges(node, caller, gaps)
   const target = buildPrTarget(run.state)
   const url = await readPrUrl(target, process.env)
-  const changes = buildChanges(run, node, caller, url === null ? null : `${url}/files`)
+  const changes = buildChanges(node, caller, gaps, url === null ? null : `${url}/files`)
   const fixed = new Set(changes.made.map((m) => String(m.number)))
-  const gaps = readGaps(run, node, caller)
-  const checklist = buildChecklistGaps(gaps.questions, gaps.decisions).map((gap) => fixed.has(String(gap.number)) ? { ...gap, isFixed: true } : gap)
-  keepChecklist(run.runHome, gaps.id, target, checklist, process.env)
+  keepChecklist(run.runHome, gaps.id, target, markFixed(buildChecklistGaps(gaps.questions, gaps.decisions), fixed), process.env)
   return changes
+}
+
+/** The checklist with the gaps numbered in `fixed` saying Fixed. */
+function markFixed(checklist: ChecklistGap[], fixed: Set<string>): ChecklistGap[] {
+  return checklist.map((gap) => fixed.has(String(gap.number)) ? { ...gap, isFixed: true } : gap)
 }
 
 /** The sections of a text under headings `## <number>. <title>`, by number. */

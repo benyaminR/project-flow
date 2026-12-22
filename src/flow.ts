@@ -55,7 +55,7 @@ export interface AskNode extends NodeCommon {
   ask: AskQuestion | string
   /**
    * What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a
-   * time; `changes` is the approval that checks the changes made for the gaps of the ask its `gaps` names.
+   * time; `changes` is the merge approval of the changes made for the gaps of the ask its `gaps` names.
    */
   kind?: 'gaps' | 'changes'
   /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
@@ -301,7 +301,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (type === 'ask') checkAsk(node.ask, label)
     if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps' && node.kind !== 'changes') errors.push(`${label}: kind must be gaps or changes`)
     else if (type === 'ask' && node.kind === 'gaps' && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question`)
-    else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: the check of the changes is an approval: one fixed question with retry_from naming the node that makes the changes`)
+    else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a merge approval is an approval: one fixed question with retry_from naming the node that makes the changes`)
     if (type === 'ask' && node.kind === 'changes' && typeof node.gaps !== 'string') errors.push(`${label}: an ask with kind changes needs gaps, naming the ask whose decisions the changes made`)
     else if (type === 'ask' && node.gaps !== undefined && node.kind !== 'changes') errors.push(`${label}: only an ask with kind changes has gaps`)
     if (type === 'ask' && node.pr_checklist !== undefined && typeof node.pr_checklist !== 'boolean') errors.push(`${label}: pr_checklist must be true or false`)

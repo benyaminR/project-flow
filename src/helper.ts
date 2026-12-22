@@ -425,9 +425,9 @@ async function saveAnswer(
   const unskippable = open.questions.find((q, i) => answers[i] === null && q.can_skip !== true)
   if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
-  // At the check of the changes, a gap decided there or a decision changed is a No of its own.
+  // At the merge approval, a gap decided there or a decision changed is a No of its own.
   if (decisions !== undefined) {
-    if (open.kind !== 'changes' || answers[0] !== 'No') return refuse('Decisions can be changed only by sending the changes back at their check.')
+    if (open.kind !== 'changes' || answers[0] !== 'No') return refuse('Decisions can be changed only by sending the changes back at their merge approval.')
     const gaps = ((open.questions[0].changes ?? {}) as { gaps?: Record<string, unknown>[] }).gaps ?? []
     if (!Array.isArray(decisions) || decisions.length !== gaps.length || !decisions.every((d) => d === null || isAnswer(d))) return refuse(`Give a decision, or null, for each of the ${gaps.length} gaps.`)
     const unskippable = gaps.find((g, i) => decisions[i] === null && g.can_skip !== true)

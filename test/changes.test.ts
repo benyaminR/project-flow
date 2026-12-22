@@ -1,5 +1,5 @@
 // The changes: after "Make these changes", one session makes every decision that needs work, one gate
-// checks it, and an approval of kind changes shows the result, where it can be sent back in your own words.
+// checks it, and the merge approval (kind changes) shows the result, where it can be sent back in your own words.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -55,8 +55,8 @@ nodes:
     gate: full
     when: "{{decide.needs_work}}"
     retry_from: changes
-  - id: check
-    label: Check
+  - id: merge_approval
+    label: Merge approval
     kind: changes
     gaps: decide
     ask:
@@ -66,7 +66,7 @@ nodes:
 
 const GAPS_TURN = { text: `<questions>\n${JSON.stringify([CRASH, NAMES_GAP, DOCS_GAP])}\n</questions>` }
 
-test('one session gets every decision that needs work and none that doesn\'t, then the gate runs and the check is asked', () => {
+test('one session gets every decision that needs work and none that doesn\'t, then the gate runs and the merge approval is asked', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [GAPS_TURN, { writes: { 'fixed.txt': 'fixed\n' }, text: '## 1. A crash leaves Claude running\n\nA test kills the run.' }] })
   repo.writeFlow('changes', CHANGES_FLOW)
@@ -86,7 +86,7 @@ test('one session gets every decision that needs work and none that doesn\'t, th
   const state = readState(repo, 'changes')
   assert.equal(state.nodes.changes_gate.status, 'done')
   assert.equal(state.reason, 'question')
-  const asked = JSON.parse(repo.runFile('changes', 'questions/run/check-1.json'))
+  const asked = JSON.parse(repo.runFile('changes', 'questions/run/merge_approval-1.json'))
   assert.equal(asked.kind, 'changes')
   assert.equal(asked.isApproval, true)
 })
@@ -100,9 +100,9 @@ test('the check shows each change with its diagram before and after and how it w
   answer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is', null] })
   assert.equal(repo.cli('resume', 'changes').code, 4)
 
-  const [check] = JSON.parse(repo.runFile('changes', 'questions/run/check-1.json')).questions
-  assert.equal(check.question, 'Merge these changes?')
-  assert.deepEqual({ made: check.changes.made, left: check.changes.left, undecided: check.changes.undecided }, {
+  const [approval] = JSON.parse(repo.runFile('changes', 'questions/run/merge_approval-1.json')).questions
+  assert.equal(approval.question, 'Merge these changes?')
+  assert.deepEqual({ made: approval.changes.made, left: approval.changes.left, undecided: approval.changes.undecided }, {
     made: [{
       number: 1, title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash',
       before: ['project-flow crashes', 'Claude keeps working'], after: ['You open the run', 'Claude is stopped'],
@@ -113,7 +113,7 @@ test('the check shows each change with its diagram before and after and how it w
   })
 })
 
-test('a gate that still fails after three tries of the session makes the run wait like any stuck node, and the check is not asked', () => {
+test('a gate that still fails after three tries of the session makes the run wait like any stuck node, and the merge approval is not asked', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [GAPS_TURN, { writes: { 'broken.txt': 'broken\n' } }] })
   repo.writeFlow('changes', CHANGES_FLOW)
@@ -128,10 +128,10 @@ test('a gate that still fails after three tries of the session makes the run wai
   assert.equal(state.reason, 'needs-you')
   assert.equal(state.nodes.changes.runs, 3)
   assert.equal(repo.claudeSessions().length, 4)
-  assert.equal(repo.runFileExists('changes', 'questions/run/check-1.json'), false)
+  assert.equal(repo.runFileExists('changes', 'questions/run/merge_approval-1.json'), false)
 })
 
-test('when no decision needs work, no session starts, no gate runs, and the check comes next', () => {
+test('when no decision needs work, no session starts, no gate runs, and the merge approval comes next', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [GAPS_TURN] })
   repo.writeFlow('changes', CHANGES_FLOW)
@@ -145,9 +145,9 @@ test('when no decision needs work, no session starts, no gate runs, and the chec
   const state = readState(repo, 'changes')
   assert.equal(state.nodes.changes.status, 'skipped')
   assert.equal(state.nodes.changes_gate.status, 'skipped')
-  const [check] = JSON.parse(repo.runFile('changes', 'questions/run/check-1.json')).questions
-  assert.deepEqual(check.changes.made, [])
-  assert.equal(check.changes.left.length, 2)
+  const [approval] = JSON.parse(repo.runFile('changes', 'questions/run/merge_approval-1.json')).questions
+  assert.deepEqual(approval.changes.made, [])
+  assert.equal(approval.changes.left.length, 2)
 })
 
 /** The session a call continued, or null for a new session. */
@@ -162,7 +162,7 @@ test('"This isn\'t right" sends the comment to the same session as often as need
   assert.equal(repo.cli('resume', 'changes').code, 4)
 
   for (const [n, comment] of [[1, 'It should also say so.'], [2, 'Say it in the sidebar.'], [3, 'Shorter, please.']] as const) {
-    answer(repo, 'changes', `run/check-${n}`, { answers: ['No'], comment })
+    answer(repo, 'changes', `run/merge_approval-${n}`, { answers: ['No'], comment })
     const r = repo.cli('resume', 'changes')
     assert.equal(r.code, 4, r.stderr + r.stdout)
     const session = repo.claudeSessions().at(-1)!
@@ -174,9 +174,9 @@ test('"This isn\'t right" sends the comment to the same session as often as need
   assert.equal(state.nodes.changes.runs, 4)
   assert.equal(state.nodes.changes.runs - (state.nodes.changes.unchargedRuns ?? 0), 1, 'a No costs none of its three tries')
   assert.equal(state.nodes.changes_gate.runs, 4, 'the gate runs again each time')
-  assert.equal(repo.runFileExists('changes', 'questions/run/check-4.json'), true)
+  assert.equal(repo.runFileExists('changes', 'questions/run/merge_approval-4.json'), true)
 
-  answer(repo, 'changes', 'run/check-4', { answers: ['Yes'] })
+  answer(repo, 'changes', 'run/merge_approval-4', { answers: ['Yes'] })
   const r = repo.cli('resume', 'changes')
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.equal(repo.git('show', 'pf/changes:fixed.txt'), 'four')
@@ -190,7 +190,7 @@ test('"This isn\'t right" when nothing needed work starts the session with the c
   answer(repo, 'changes', 'run/decide-1', { answers: ['Leave it as it is', null, 'Leave it as it is'] })
   assert.equal(repo.cli('resume', 'changes').code, 4)
 
-  answer(repo, 'changes', 'run/check-1', { answers: ['No'], comment: 'Fix the docs after all.' })
+  answer(repo, 'changes', 'run/merge_approval-1', { answers: ['No'], comment: 'Fix the docs after all.' })
   const r = repo.cli('resume', 'changes')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
@@ -200,10 +200,10 @@ test('"This isn\'t right" when nothing needed work starts the session with the c
   const state = readState(repo, 'changes')
   assert.equal(state.nodes.changes.status, 'done')
   assert.equal(state.nodes.changes_gate.status, 'done')
-  assert.equal(repo.runFileExists('changes', 'questions/run/check-2.json'), true)
+  assert.equal(repo.runFileExists('changes', 'questions/run/merge_approval-2.json'), true)
 })
 
-test('deciding a skipped gap or changing a decision at the check takes the same route: the same session gets it, the gate runs, and the check shows it', () => {
+test('deciding a skipped gap or changing a decision at the merge approval takes the same route: the same session gets it, the gate runs, and the merge approval shows it', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [GAPS_TURN, { writes: { 'fixed.txt': 'one\n' } }, { writes: { 'fixed.txt': 'two\n' } }] })
   repo.writeFlow('changes', CHANGES_FLOW)
@@ -211,7 +211,7 @@ test('deciding a skipped gap or changing a decision at the check takes the same 
   answer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is', null] })
   assert.equal(repo.cli('resume', 'changes').code, 4)
 
-  answer(repo, 'changes', 'run/check-1', { answers: ['No'], decisions: ['Stop Claude after a crash', 'Rename the field to order_number', 'Leave it as it is'] })
+  answer(repo, 'changes', 'run/merge_approval-1', { answers: ['No'], decisions: ['Stop Claude after a crash', 'Rename the field to order_number', 'Leave it as it is'] })
   const r = repo.cli('resume', 'changes')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
@@ -226,10 +226,10 @@ test('deciding a skipped gap or changing a decision at the check takes the same 
     { title: 'The docs are out of date', answer: 'Leave it as it is' },
   ])
   assert.equal(state.nodes.changes_gate.runs, 2)
-  const [check] = JSON.parse(repo.runFile('changes', 'questions/run/check-2.json')).questions
-  assert.deepEqual(check.changes.made.map((m: { title: string }) => m.title), ['A crash leaves Claude running', 'Names are hard to change'])
-  assert.deepEqual(check.changes.left.map((m: { title: string }) => m.title), ['The docs are out of date'])
-  assert.deepEqual(check.changes.undecided, [])
+  const [approval] = JSON.parse(repo.runFile('changes', 'questions/run/merge_approval-2.json')).questions
+  assert.deepEqual(approval.changes.made.map((m: { title: string }) => m.title), ['A crash leaves Claude running', 'Names are hard to change'])
+  assert.deepEqual(approval.changes.left.map((m: { title: string }) => m.title), ['The docs are out of date'])
+  assert.deepEqual(approval.changes.undecided, [])
 })
 
 /** The run's pull request as the PR script writes it. */
@@ -243,7 +243,7 @@ const PR_BODY = [
   'A line the developer added by hand.',
 ].join('\n')
 
-test('once the gate passed, the gaps changed say Fixed on the PR checklist, and the check links each change to the code', () => {
+test('once the gate passed, the gaps changed say Fixed on the PR checklist, and the merge approval links each change to the code', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [GAPS_TURN, { writes: { 'fixed.txt': 'fixed\n' } }] })
   repo.writeFlow('changes', CHANGES_FLOW.replace('kind: gaps', 'kind: gaps\n    pr_checklist: true'))
@@ -265,11 +265,37 @@ test('once the gate passed, the gaps changed say Fixed on the PR checklist, and 
     '',
     'A line the developer added by hand.',
   ].join('\n'))
-  const [check] = JSON.parse(repo.runFile('changes', 'questions/run/check-1.json')).questions
-  assert.equal(check.changes.made[0].code, 'https://github.com/example/project/pull/7/files')
+  const [approval] = JSON.parse(repo.runFile('changes', 'questions/run/merge_approval-1.json')).questions
+  assert.equal(approval.changes.made[0].code, 'https://github.com/example/project/pull/7/files')
 })
 
-test('a dry run walks the changes and their gate, and takes the check as approved', () => {
+test('a decision changed at the merge approval says so on the PR checklist, and a gap Fixed whose decision stays says Fixed', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [GAPS_TURN, { writes: { 'fixed.txt': 'fixed\n' } }, { writes: { 'broken.txt': 'broken\n' } }] })
+  repo.writeFlow('changes', CHANGES_FLOW.replace('kind: gaps', 'kind: gaps\n    pr_checklist: true'))
+  repo.openPr(PR_BODY)
+  assert.equal(repo.cli('start', 'changes').code, 4)
+  answer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is', null] })
+  assert.equal(repo.cli('resume', 'changes').code, 4)
+
+  answer(repo, 'changes', 'run/merge_approval-1', { answers: ['No'], decisions: ['Stop Claude after a crash', 'Rename the field to order_number', null] })
+  const r = repo.cli('resume', 'changes')
+
+  assert.notEqual(r.code, 0, 'the gate stays red, so the merge approval is not asked again')
+  assert.equal(repo.prBody(), [
+    '## To do',
+    '',
+    '- [x] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+    '  **Fixed:** Stop Claude after a crash',
+    '- [x] **2. Names are hard to change.** The JSON field is order_no.',
+    '  **Decision:** Rename the field to order_number',
+    '- [ ] **3. The docs are out of date.** The README names the old command.',
+    '',
+    'A line the developer added by hand.',
+  ].join('\n'))
+})
+
+test('a dry run walks the changes and their gate, and takes the merge approval as approved', () => {
   const repo = new TestRepo()
   repo.writeFlow('changes', CHANGES_FLOW)
 
@@ -278,6 +304,6 @@ test('a dry run walks the changes and their gate, and takes the check as approve
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(r.stdout, /STUBBED\s+run\s+changes\s+when \{\{decide\.needs_work\}\} renders stub output · taken as true/)
   assert.match(r.stdout, /STUBBED\s+run\s+changes\s+agent prompt:\n\s+Make these changes: <dry run: decide\.work>/)
-  assert.match(r.stdout, /STUBBED\s+run\s+check\s+ask: Merge these changes\? · taken as approved/)
+  assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
   assert.deepEqual(repo.claudeSessions(), [])
 })

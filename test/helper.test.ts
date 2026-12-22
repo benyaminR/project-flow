@@ -1427,8 +1427,8 @@ const CHANGES = `${GAPS}
     label: Changes
     agent: "Make these changes: {{decide.work}}"
     when: "{{decide.needs_work}}"
-  - id: check
-    label: Check
+  - id: merge_approval
+    label: Merge approval
     kind: changes
     gaps: decide
     ask:
@@ -1443,7 +1443,7 @@ function writeAnswer(repo: TestRepo, runId: string, questionId: string, body: un
   writeFileSync(path, JSON.stringify(body))
 }
 
-test('at the check, deciding a skipped gap is sent from the app without a comment, saved with the decisions, and goes back to the session', { timeout: 60_000 }, async () => {
+test('at the merge approval, deciding a skipped gap is sent from the app without a comment, saved with the decisions, and goes back to the session', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }, { text: 'made' }] })
   repo.writeFlow('changes', CHANGES)
@@ -1452,18 +1452,18 @@ test('at the check, deciding a skipped gap is sent from the app without a commen
   assert.equal(repo.cli('resume', 'changes').code, 4)
   const helper = startHelper(repo)
   helper.send({ type: 'show-run', repo: repo.dir, run: 'changes' })
-  const view = await helper.waitForMessage('the check', (m) => m.type === 'run' && (m.questions as { kind?: string }[]).some((q) => q.kind === 'changes'))
-  const [check] = view.questions as { questions: { changes: { undecided: { title: string }[] } }[] }[]
-  assert.deepEqual(check.questions[0].changes.undecided.map((u) => u.title), ['Names are hard to change'])
+  const view = await helper.waitForMessage('the merge approval', (m) => m.type === 'run' && (m.questions as { kind?: string }[]).some((q) => q.kind === 'changes'))
+  const [approval] = view.questions as { questions: { changes: { undecided: { title: string }[] } }[] }[]
+  assert.deepEqual(approval.questions[0].changes.undecided.map((u) => u.title), ['Names are hard to change'])
 
-  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/check-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me', 'one too many'] })
+  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/merge_approval-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me', 'one too many'] })
   const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
   assert.deepEqual(refused.errors, ['Give a decision, or null, for each of the 2 gaps.'])
 
-  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/check-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
-  await waitFor('the check asked again', () => repo.runFileExists('changes', 'questions/run/check-2.json'))
+  helper.send({ type: 'answer', repo: repo.dir, run: 'changes', question: 'run/merge_approval-1', answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
+  await waitFor('the merge approval asked again', () => repo.runFileExists('changes', 'questions/run/merge_approval-2.json'))
 
-  assert.deepEqual(JSON.parse(repo.runFile('changes', 'answers/run/check-1.json')), { answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
+  assert.deepEqual(JSON.parse(repo.runFile('changes', 'answers/run/merge_approval-1.json')), { answers: ['No'], decisions: ['Stop Claude after a crash', 'Only warn me'] })
   assert.match(repo.claudeSessions()[2].prompt, /Names are hard to change: Only warn me/)
   await endHelper(helper)
 })
@@ -1484,7 +1484,7 @@ test('while the AI makes the changes, the run view lists your decisions and says
 
     assert.equal(view.needsYou, false)
     assert.equal(view.sentence, 'Making your changes.')
-    assert.equal(view.detail, 'Nothing needs you. You get a notification when they are ready to check.')
+    assert.equal(view.detail, 'Nothing needs you. You get a notification when they are ready to merge.')
     assert.deepEqual(view.changes, { decisions: [
       { title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash', needsWork: true },
       { title: 'Names are hard to change', decision: 'Leave it as it is', needsWork: false },

@@ -57,7 +57,7 @@ What the run makes for the decisions that need work, after "Make these changes":
 _Avoid_: Fixes, resolution, follow-up
 
 **Merge approval**:
-The approval after the changes, an ask node with `kind: changes` that names its gaps' ask (`gaps:`): each change with its diagram before and after, how it was checked (what the session wrote under the gap's `## <number>.` heading) and a link to the pull request's code, then the gaps left as they are and those without a decision. Asking it marks the changed gaps Fixed on the PR checklist. "This isn't right" is its No; a gap decided or a decision changed there is a No too, with the new decisions in its answer (`decisions`), which become the gaps' decisions. Either goes to the same session as any approval's No, without using up its tries, and the gate runs again.
+The approval after the changes, an ask node with `kind: changes` that names its gaps' ask (`gaps:`): each change with its diagram before and after, how it was checked (what the session wrote under the gap's `## <number>.` heading) and a link to the pull request's code, then the gaps left as they are and those without a decision. Asking it marks the changed gaps Fixed on the PR checklist; a gap whose decision changes there says its new decision instead, until it is asked again. "This isn't right" is its No; a gap decided or a decision changed there is a No too, with the new decisions in its answer (`decisions`), which become the gaps' decisions. Either goes to the same session as any approval's No, without using up its tries, and the gate runs again.
 _Avoid_: Check, review, verification
 
 **PR checklist**:
