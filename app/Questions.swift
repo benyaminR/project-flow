@@ -3,8 +3,17 @@
 import AppKit
 import SwiftUI
 
+/** Text that may hold inline Markdown, as an agent writes it; plain text if it can't be read. */
+func markdown(_ text: String) -> AttributedString {
+  (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+}
+
 /** One option of a question. */
-struct AskedOption: Decodable, Equatable { let label: String; let explanation: String? }
+struct AskedOption: Decodable, Equatable {
+  let label: String; let explanation: String?
+  /** What choosing it would do, step by step; and whether choosing it changes nothing. */
+  let diagram: [String]?; let needs_no_work: Bool?
+}
 
 /** A recommendation: one option's label, or several when several can be picked. */
 enum Recommended: Decodable, Equatable {
@@ -20,11 +29,17 @@ enum Recommended: Decodable, Equatable {
 struct AskedQuestion: Decodable, Equatable {
   let title, question: String; let options: [AskedOption]?; let recommended: Recommended?; let why: String?
   let pick_several: Bool?; let attachments: [String]?
+  /** What happens today, step by step; the longer explanation; a tag such as "fix before merging"; whether it may wait. */
+  let diagram: [String]?; let explain_more: String?; let label: String?; let can_skip: Bool?
 }
 
 /** An open question of the run, as an ask node wrote it: answered by its `id`. */
 struct OpenQuestion: Decodable, Equatable, Identifiable {
   let id, item, node, label: String; let isApproval: Bool; let questions: [AskedQuestion]
+  /** `gaps` are decided one at a time, on a screen of their own. */
+  let kind: String?
+  /** Half-made decisions, as the app last saved them in the run home. */
+  let draft: [GapDraft?]?
 }
 
 /** What you have picked or written for one question, until you send it. */
@@ -55,7 +70,7 @@ struct QuestionsView: View {
     let draft = Binding(get: { k < drafts.count ? drafts[k] : Draft() }, set: { if k < drafts.count { drafts[k] = $0 } })
     VStack(alignment: .leading, spacing: 8) {
       Text(q.title).font(.headline)
-      Text((try? AttributedString(markdown: q.question, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(q.question))
+      Text(markdown(q.question))
       if let files = q.attachments, !files.isEmpty {
         HStack { ForEach(files, id: \.self) { f in Button(URL(string: f)?.scheme?.hasPrefix("http") == true ? f : URL(filePath: f).lastPathComponent, systemImage: "paperclip") { openAttachment(f) } } }
       }

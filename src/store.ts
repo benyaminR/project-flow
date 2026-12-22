@@ -137,6 +137,11 @@ export function buildAnswerPath(runHome: string, id: string): string {
   return join(runHome, 'answers', `${id}.json`)
 }
 
+/** Where the app keeps half-made answers to the question `id` until they are sent: `drafts/<id>.json`. */
+export function buildDraftPath(runHome: string, id: string): string {
+  return join(runHome, 'drafts', `${id}.json`)
+}
+
 /** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
 export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
@@ -154,7 +159,11 @@ export interface OpenQuestion {
   id: string, item: string, node: string, label: string
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
+  /** What kind of questions they are, so that the app picks the screen for them. */
+  kind?: 'gaps'
   questions: Record<string, unknown>[]
+  /** The app's half-made answers, as it last saved them; a new ask of the question removes them. */
+  draft?: unknown
 }
 
 /** The run's open questions, read from its run home; one that isn't written yet, or can't be read, is left out. */
@@ -163,12 +172,22 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
-      return [{ id, item, node, label, isApproval, questions }]
+      const { item, node, label, isApproval, kind, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      const draft = readDraft(runHome, id)
+      return [{ id, item, node, label, isApproval, ...kind && { kind }, questions, ...draft !== undefined && { draft } }]
     } catch {
       return []
     }
   })
+}
+
+/** The draft saved for the question `id`, or undefined when there is none or it can't be read. */
+function readDraft(runHome: string, id: string): unknown {
+  try {
+    return (JSON.parse(readFileSync(buildDraftPath(runHome, id), 'utf8')) as { draft?: unknown }).draft
+  } catch {
+    return undefined
+  }
 }
 
 /** What the orchestrator records a run through: the run home, or nothing at all in a dry run. */

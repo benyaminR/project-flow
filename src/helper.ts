@@ -13,7 +13,7 @@ import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { buildRunView, describeOpenQuestions } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
-import { buildAnswerPath, readOpenQuestions, type RunState } from './store.ts'
+import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
 export interface RunRow { id: string, status: RunState['status'], reason: string | null, needsYou: boolean, line: string }
@@ -93,11 +93,7 @@ function readSettings(): Settings {
 }
 
 function writeSettings(settings: Settings): void {
-  const path = buildSettingsPath()
-  mkdirSync(dirname(path), { recursive: true })
-  const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n')
-  renameSync(tmp, path)
+  writeFileAtomically(buildSettingsPath(), JSON.stringify(settings, null, 2) + '\n')
 }
 
 /** The repos the user added in the app, by their full path, kept beside the run homes. */
@@ -111,11 +107,7 @@ function readAddedRepos(): string[] {
 }
 
 function writeAddedRepos(repos: string[]): void {
-  const path = buildReposPath()
-  mkdirSync(join(path, '..'), { recursive: true })
-  const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify(repos, null, 2) + '\n')
-  renameSync(tmp, path)
+  writeFileAtomically(buildReposPath(), JSON.stringify(repos, null, 2) + '\n')
 }
 
 /** Adds the repo a chosen folder belongs to; a folder outside any repo is refused. */
@@ -411,6 +403,9 @@ async function continueRun(repo: string, id: string, isFlowChangeAccepted: boole
   }
 }
 
+/** One question's answer: the user's own words, or the options they picked. */
+const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !== '') || (Array.isArray(a) && a.length > 0 && a.every((p) => typeof p === 'string'))
+
 /**
  * An answer from the app: saved in the run home, where a live run picks it up; a run that waits is
  * continued. A question that isn't open, or an answer that doesn't fit it, is refused and saves nothing.
@@ -421,16 +416,40 @@ async function saveAnswer(repo: string, id: string, questionId: string, answers:
   if (!run) return refuse(`There is no run ${id}.`)
   const open = readOpenQuestions(run.runHome, run.state).find((q) => q.id === questionId)
   if (!open) return refuse('This question is no longer open.')
-  const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !== '') || (Array.isArray(a) && a.length > 0 && a.every((p) => typeof p === 'string'))
-  if (!Array.isArray(answers) || answers.length !== open.questions.length || !answers.every(isAnswer)) return refuse(`Answer each of the ${open.questions.length} questions.`)
+  if (!Array.isArray(answers) || answers.length !== open.questions.length || !answers.every((a) => a === null || isAnswer(a))) return refuse(`Answer each of the ${open.questions.length} questions.`)
+  // A skipped question has no answer: only one that can be skipped.
+  const unskippable = open.questions.find((q, i) => answers[i] === null && q.can_skip !== true)
+  if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
   if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
-  const path = buildAnswerPath(run.runHome, questionId)
+  writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify({ answers, ...typeof comment === 'string' && { comment } }, null, 2) + '\n')
+  continueAnswered(repo, run, true)
+}
+
+/**
+ * Half-made answers from the app, kept in the run home so that they survive quitting the app: one entry
+ * per question, null where nothing is decided yet. Saving them sends nothing on to the run.
+ */
+function saveDraft(repo: string, id: string, questionId: string, draft: unknown): void {
+  const refuse = (error: string): void => send({ type: 'draft-refused', repo, run: id, question: questionId, errors: [error] })
+  const run = findRun(repo, id)
+  if (!run) return refuse(`There is no run ${id}.`)
+  const open = readOpenQuestions(run.runHome, run.state).find((q) => q.id === questionId)
+  if (!open) return refuse('This question is no longer open.')
+  // An entry is null until the question is reached, then an answer or skipped.
+  const isEntry = (e: unknown): boolean => e === null || (typeof e === 'object' && !Array.isArray(e) && (
+    (e as { skipped?: unknown }).skipped === true || isAnswer((e as { answer?: unknown }).answer)))
+  if (!Array.isArray(draft) || draft.length !== open.questions.length || !draft.every(isEntry)) return refuse(`A draft has one entry for each of the ${open.questions.length} questions: null, an answer or skipped.`)
+  writeFileAtomically(buildDraftPath(run.runHome, questionId), JSON.stringify({ draft }, null, 2) + '\n')
+  sendRuns()
+}
+
+/** Writes a file whole, as it is read at any moment. */
+function writeFileAtomically(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, JSON.stringify({ answers, ...typeof comment === 'string' && { comment } }, null, 2) + '\n')
+  writeFileSync(tmp, text)
   renameSync(tmp, path)
-  continueAnswered(repo, run, true)
 }
 
 /** The answers each waiting run was already continued with, by repo, id and answered questions, so
@@ -516,7 +535,7 @@ function sendRuns(): void {
 function receive(line: string): void {
   let message: {
     type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown
-    question?: unknown, answers?: unknown, comment?: unknown
+    question?: unknown, answers?: unknown, comment?: unknown, draft?: unknown
   } | null
   try {
     message = JSON.parse(line) as typeof message
@@ -545,6 +564,9 @@ function receive(line: string): void {
   if (message?.type === 'check-tools') void readCheckedEnvironment()
   if (message?.type === 'answer' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
     void saveAnswer(message.repo, message.run, message.question, message.answers, message.comment)
+  }
+  if (message?.type === 'draft' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
+    saveDraft(message.repo, message.run, message.question, message.draft)
   }
   if (message?.type === 'list-flows' && typeof message.repo === 'string') send({ type: 'flows', repo: message.repo, flows: listFlows(message.repo) })
 }

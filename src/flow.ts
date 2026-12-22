@@ -49,7 +49,11 @@ export interface AskQuestion {
  * Asks the user: one question fixed in the flow, or a list of questions an earlier agent wrote, as one
  * template naming its output. With `retry_from` it is an approval: a No sends the user's comment back.
  */
-export interface AskNode extends NodeCommon { ask: AskQuestion | string }
+export interface AskNode extends NodeCommon {
+  ask: AskQuestion | string
+  /** What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a time. */
+  kind?: 'gaps'
+}
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
 
@@ -109,7 +113,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -282,6 +286,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'ask') checkAsk(node.ask, label)
+    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps') errors.push(`${label}: kind must be gaps`)
+    else if (type === 'ask' && node.kind !== undefined && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question`)
     // An approval is answered Yes or No, so its options are fixed.
     if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
       for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)
