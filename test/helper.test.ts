@@ -1092,3 +1092,74 @@ nodes:
   assert.equal(repo.runFileExists('approve', 'answers/run/approve_plan-1.json'), false)
   await endHelper(helper)
 })
+
+test('the strip\'s count and the graph follow a list that grows while the run works', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","title":"Sign up"}]')
+  repo.writeFlow('grow', `
+run_branch: pf/grow
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: build
+    label: Build
+    for_each: "{{discover.output}}"
+    reread: true
+    nodes:
+      - id: work
+        shell: |
+          while [ ! -f "$HOME/go-{{item.id}}" ]; do sleep 0.05; done
+          [ {{item.id}} = a ] && echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes","depends_on":["a"]}]' > ${list}
+          true
+`)
+  const live = repo.spawnCli('start', 'grow')
+  const helper = startHelper(repo)
+  const count = (m: Record<string, unknown>): unknown => (m.nodes as ViewNode[]).find((n) => n.id === 'build')?.items
+
+  try {
+    await showRun(helper, repo, 'grow', 'one item at work', (m) => JSON.stringify(count(m)) === JSON.stringify({ done: 0, total: 1 }))
+    writeFileSync(join(repo.home, 'go-a'), '')
+    const grown = await helper.waitForMessage('the grown list', (m) => m.type === 'run' && JSON.stringify(count(m)) === JSON.stringify({ done: 1, total: 2 }))
+    const graph = grown.graph as ViewGraph
+    assert.deepEqual(graph.items.map((i) => [i.id, i.title]), [['a', 'Sign up'], ['b', 'Recipes']])
+    assert.deepEqual(graph.edges.map((e) => [e.from, e.to]), [['a', 'b']])
+  } finally {
+    writeFileSync(join(repo.home, 'go-a'), '')
+    writeFileSync(join(repo.home, 'go-b'), '')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+test('a for-each that lets you choose the next item needs you, shows the choice as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('pick', `
+run_branch: pf/pick
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes"}]'
+  - id: build
+    label: Build
+    for_each: "{{discover.output}}"
+    choose_next: true
+    nodes:
+      - { id: work, shell: "echo {{item.id}} >> $HOME/order" }
+`)
+  assert.equal(repo.cli('start', 'pick').code, 4)
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'pick', status: 'waiting', reason: 'question', needsYou: true, line: 'Needs you: a question, Build' }])
+  const view = await showRun(helper, repo, 'pick', 'the run view')
+  const [question] = view.questions as { id: string, questions: { options: { label: string }[], recommended: string }[] }[]
+  assert.equal(question.id, 'run/build-1')
+  assert.deepEqual(question.questions[0].options.map((o) => o.label), ['a', 'b'])
+  assert.equal(question.questions[0].recommended, 'a')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'pick', question: 'run/build-1', answers: ['b'] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['b', 'a'])
+  await endHelper(helper)
+})

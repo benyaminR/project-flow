@@ -193,7 +193,7 @@ Where a node runs, and so where a handler runs in its place: the item and its wo
 _Avoid_: Place, context, scope
 
 **For-each**:
-A group of nodes that runs once per item of a list, items in parallel where their dependencies allow.
+A group of nodes that runs once per item of a list, items in parallel where their dependencies allow. Its list is read once and saved, unless it has `reread: true`: then the node that made the list runs once more after each item, and again on resume, so that work added while it runs is picked up (a growing list). With `choose_next: true`, the user chooses which of two or more ready items starts next, in an ordinary question (`questions/run/<for-each>-<n>.json`) with the first ready item recommended; until it is answered no other item starts, and a dry run takes the recommended one.
 _Avoid_: Fan-out, loop, map
 
 **Body**:
@@ -201,7 +201,7 @@ The nodes and lock blocks of a for-each, run once per item in list order.
 _Avoid_: Children, steps, pipeline
 
 **Item**:
-One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item.
+One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item. When a growing list is read again, new entries become items, an item that never started takes its entry's new fields and dependencies or is dropped when its entry is gone, and an item that started is kept.
 _Avoid_: Unit, task, entry
 
 **Discovery**:
