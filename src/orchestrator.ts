@@ -37,11 +37,9 @@ export async function startRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void = () => {},
   { isDryRun = false, onStarted }: { isDryRun?: boolean, onStarted?: (runHome: string) => void } = {},
 ): Promise<StartResult> {
-  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
-  // The run id names the run home and the default run branch, so it must be one safe path segment.
-  if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
-    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
-  }
+  const built = buildRunId(flow, inputs)
+  if (!built.ok) return built
+  const { runId } = built
   const runHome = join(buildRunsRoot(repo), runId)
   // A dry run writes nothing, so it can't clash with a run, live or not.
   if (isDryRun) return startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
@@ -61,6 +59,16 @@ export async function startRun(
       // the run home holds the run
     }
   }
+}
+
+/** The flow name, followed by the run's required input values. */
+export function buildRunId(flow: Flow, inputs: Record<string, InputValue>): { ok: true, runId: string } | { ok: false, errors: string[] } {
+  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
+  // The run id names the run home and the default run branch, so it must be one safe path segment.
+  if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
+    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
+  }
+  return { ok: true, runId }
 }
 
 function buildLiveError(runId: string, pid: number): string {

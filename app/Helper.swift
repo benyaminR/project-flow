@@ -14,7 +14,38 @@ struct RepoGroup: Decodable, Identifiable {
   var id: String { path ?? name }
 }
 
-private struct Message: Decodable { let type: String; let repos: [RepoGroup]?; let text: String? }
+/** A default value of a flow's input: text, a number or a yes/no. */
+enum InputValue: Decodable, Hashable {
+  case text(String), number(Double), flag(Bool)
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if let b = try? c.decode(Bool.self) { self = .flag(b) } else if let n = try? c.decode(Double.self) { self = .number(n) } else { self = .text(try c.decode(String.self)) }
+  }
+  var shown: String {
+    switch self {
+    case .text(let t): t
+    case .number(let n): n == n.rounded() ? String(Int(n)) : String(n)
+    case .flag(let b): b ? "true" : "false"
+    }
+  }
+}
+
+/** One input of a flow, as a field on the start screen. */
+struct FlowField: Decodable, Hashable { let name, type: String; let description: String?; let `default`: InputValue? }
+
+/** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
+struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inputs: [FlowField]; let errors: [String]; var id: String { name } }
+
+/** A run a Start opened; each opening is new, also of the same run again. */
+struct Opened: Equatable { let picked: Picked; let token = UUID() }
+
+/** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
+struct ToolProblem: Decodable, Equatable { let sentence: String; let command: String? }
+
+private struct Message: Decodable {
+  let type: String; let repos: [RepoGroup]?; let text: String?
+  let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
+}
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
 enum ShellEnvironment {
@@ -116,6 +147,15 @@ private final class Lines: @unchecked Sendable {
   var isGone = false
   /** The last thing the helper refused, such as a folder that is no repo. */
   var error: String?
+  /** The flows of each repo the start screen asked about, by the repo's path. */
+  var flows: [String: [FlowChoice]] = [:]
+  /** Why the last Start was refused: flow errors or wrong inputs. */
+  var startErrors: [String] = []
+  /** A tool that is missing or logged out; only new work is blocked by it. */
+  var toolProblem: ToolProblem?
+  var isStartingRun = false
+  /** The run a Start opened, new or already there; the window selects it. */
+  var opened: Opened?
   @ObservationIgnored private var process: Process?
   @ObservationIgnored private var input: FileHandle?
 
@@ -153,12 +193,23 @@ private final class Lines: @unchecked Sendable {
   private func receive(_ m: Message) {
     if m.type == "runs", let repos = m.repos { self.repos = repos }
     if m.type == "error" { error = m.text }
+    if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
+    if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
+    if m.type == "tools" { toolProblem = m.problem; isStartingRun = false }
+    if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(picked: Picked(repo: repo, run: run)); isStartingRun = false }
   }
 
-  func send(_ message: [String: String]) {
+  func send(_ message: [String: Any]) {
     guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
     try? input.write(contentsOf: data + Data([10]))
   }
 
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }
+  func listFlows(_ repo: String) { send(["type": "list-flows", "repo": repo]) }
+  func checkTools() { send(["type": "check-tools"]) }
+  /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
+  func startRun(repo: String, flow: String, inputs: [String: Any]) {
+    startErrors = []; isStartingRun = true
+    send(["type": "start", "repo": repo, "flow": flow, "inputs": inputs])
+  }
 }

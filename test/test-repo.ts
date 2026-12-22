@@ -2,7 +2,7 @@
 // with HOME pointed at a temp folder so the run home is isolated.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,7 @@ export class TestRepo {
     const fake = join(this.claudeDir, 'bin', 'claude')
     writeFileSync(fake, `#!/bin/sh\nexec node --no-warnings=ExperimentalWarning '${FAKE_CLAUDE}' "$@"\n`)
     chmodSync(fake, 0o755)
+    this.writeLoginShell(fake)
     this.git('init', '-q', '-b', 'main')
     this.git('config', 'user.name', 'Test')
     this.git('config', 'user.email', 'test@example.com')
@@ -78,6 +79,41 @@ export class TestRepo {
   }
 
   get name(): string { return basename(this.dir) }
+
+  /**
+   * A stand-in for the developer's login shell, which the helper asks for its environment: it reads
+   * `shellrc` as a login shell reads its rc files, then runs the command it was given. Its PATH has
+   * only the tools in `tools` (node, git, the fake claude and a fake gh) and the system folders.
+   */
+  private writeLoginShell(fakeClaude: string): void {
+    const tools = join(this.claudeDir, 'tools')
+    mkdirSync(tools)
+    symlinkSync(process.execPath, join(tools, 'node'))
+    symlinkSync(spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), join(tools, 'git'))
+    symlinkSync(fakeClaude, join(tools, 'claude'))
+    const gh = join(tools, 'gh')
+    writeFileSync(gh, `#!/bin/sh\nif [ "$1 $2" = "auth status" ] && [ -f '${join(this.claudeDir, 'gh-logged-out')}' ]; then echo 'You are not logged into any GitHub hosts.' >&2; exit 1; fi\nexit 0\n`)
+    chmodSync(gh, 0o755)
+    this.writeShellRc('')
+    const shell = join(this.claudeDir, 'login-shell')
+    writeFileSync(shell, `#!/bin/sh\n. '${join(this.claudeDir, 'shellrc')}'\nexec /bin/sh -c "$2"\n`)
+    chmodSync(shell, 0o755)
+  }
+
+  /** The login shell's rc file: `extra` runs after it set PATH, as the developer's own lines would. */
+  writeShellRc(extra: string): void {
+    writeFileSync(join(this.claudeDir, 'shellrc'), `export PATH='${join(this.claudeDir, 'tools')}:/usr/bin:/bin'\n${extra}\n`)
+  }
+
+  /** Takes a tool out of the login shell's PATH, as if it were not installed. */
+  removeShellTool(name: string): void {
+    rmSync(join(this.claudeDir, 'tools', name))
+  }
+
+  /** `gh auth status` in the login shell says that nobody is logged in. */
+  logOutOfGh(): void {
+    writeFileSync(join(this.claudeDir, 'gh-logged-out'), '')
+  }
 
   write(path: string, content: string): void {
     const full = join(this.dir, path)
@@ -159,7 +195,7 @@ export class TestRepo {
 
   /** Starts the helper with this repo's HOME and PATH, as the app would, and extra environment such as a time zone. */
   spawnHelper(env: NodeJS.ProcessEnv = {}): LiveHelper {
-    const child = spawn(process.execPath, ['--no-warnings', HELPER], { cwd: this.home, env: { ...this.cliEnv(), ...env } })
+    const child = spawn(process.execPath, ['--no-warnings', HELPER], { cwd: this.home, env: { ...this.cliEnv(), SHELL: join(this.claudeDir, 'login-shell'), ...env } })
     const received: Record<string, unknown>[] = []
     let buffered = ''
     let stderr = ''

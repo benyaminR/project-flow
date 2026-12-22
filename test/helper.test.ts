@@ -1,9 +1,9 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
+import { isAlive, TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
 
 const FLOW = `
 run_branch: pf/hello
@@ -216,5 +216,248 @@ test('a message that is not JSON is refused in one sentence, and the helper goes
 
   assert.equal(refused.text, 'The helper got a message that is not JSON.')
   assert.ok(findGroup(added, repo.dir))
+  await endHelper(helper)
+})
+
+interface FlowField { name: string, type: string, description: string | null, default: string | number | boolean | null }
+interface FlowChoice { name: string, inputs: FlowField[], errors: string[] }
+
+test('the start screen gets the flows of the chosen repo, each with its inputs as fields, and a flow with errors with its errors', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('build', `
+inputs:
+  spec:
+    type: number
+    description: The spec issue to build
+  model:
+    type: string
+    default: opus
+  draft:
+    type: boolean
+    default: true
+    description: Open the PR as a draft
+nodes:
+  - id: first
+    shell: echo one
+`)
+  repo.writeFlow('broken', `
+nodes:
+  - id: first
+    shel: echo one
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'list-flows', repo: repo.dir })
+  const listed = await helper.waitForMessage('the flows', (m) => m.type === 'flows')
+
+  assert.equal(listed.repo, repo.dir)
+  const flows = listed.flows as FlowChoice[]
+  assert.deepEqual(flows.map((f) => f.name), ['broken', 'build'])
+  assert.deepEqual(flows[1], { name: 'build', errors: [], inputs: [
+    { name: 'spec', type: 'number', description: 'The spec issue to build', default: null },
+    { name: 'model', type: 'string', description: null, default: 'opus' },
+    { name: 'draft', type: 'boolean', description: 'Open the PR as a draft', default: true },
+  ] })
+  assert.deepEqual(flows[0].inputs, [])
+  assert.ok(flows[0].errors.length > 0, `no flow errors in ${JSON.stringify(flows[0])}`)
+  await endHelper(helper)
+})
+
+test('Start starts the chosen flow with its inputs as a run of its own, and opens it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+inputs:
+  name:
+    type: string
+  greeting:
+    type: string
+    default: hi
+run_branch: pf/hello
+nodes:
+  - id: greet
+    shell: echo "{{inputs.greeting}} {{inputs.name}}" > "$HOME/greeted"
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { name: 'ada' } })
+  const opened = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+  const runs = await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello-ada' })
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs.map((r) => r.id), ['hello-ada'])
+  assert.equal(readFileSync(join(repo.home, 'greeted'), 'utf8'), 'hi ada\n')
+  await endHelper(helper)
+})
+
+test('a run started in the app goes on when the helper ends, and never wrote to its pipe', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: hang
+    shell: 'echo working; echo trouble >&2; touch "$HOME/ready"; sleep 300'
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: {} })
+  await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+
+  await endHelper(helper)
+
+  try {
+    const pid = (JSON.parse(repo.runFile('hello', 'run.json')) as { pid: number }).pid
+    assert.ok(isAlive(pid), 'the orchestrator ended with the helper')
+    assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'running')
+    assert.equal(helper.stderr(), '')
+    assert.ok(helper.messages().every((m) => typeof m.type === 'string'))
+  } finally {
+    assert.equal(repo.cli('stop', 'hello').code, 0)
+  }
+})
+
+test('wrong inputs and flow errors are shown before anything starts', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+inputs:
+  name:
+    type: string
+  count:
+    type: number
+    default: 1
+nodes:
+  - id: greet
+    shell: touch "$HOME/started"
+`)
+  repo.writeFlow('broken', `
+nodes:
+  - id: greet
+    shel: echo one
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { name: '', count: 'many', colour: 'red' } })
+  const wrongInputs = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { name: 'a b' } })
+  const wrongId = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== wrongInputs)
+  helper.send({ type: 'start', repo: repo.dir, flow: 'broken', inputs: {} })
+  const flowErrors = await helper.waitForMessage('the third refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== wrongId)
+
+  assert.deepEqual(wrongInputs.errors, ['"name" is required.', '"count" must be a number, not "many".', '"colour" is not an input of this flow.'])
+  assert.deepEqual(wrongId.errors, ['run id "hello-a b" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)'])
+  assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge'])
+  assert.equal(existsSync(join(repo.home, 'started')), false)
+  assert.equal(existsSync(join(repo.home, '.project-flow')), false)
+  await endHelper(helper)
+})
+
+test('a run gets the environment of the developer\'s shell, asked again at every start, without ANTHROPIC_API_KEY for Claude sessions only', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+inputs:
+  n:
+    type: string
+run_branch: pf/hello-{{inputs.n}}
+nodes:
+  - id: look
+    shell: echo "$PF_FROM_SHELL $ANTHROPIC_API_KEY" > "$HOME/env-{{inputs.n}}"
+  - id: build
+    agent: Build it.
+`)
+  repo.writeShellRc(`printf '\\033]0;title\\007Welcome back\\n'\nexport PF_FROM_SHELL=first\nexport ANTHROPIC_API_KEY=sk-test`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { n: '1' } })
+  await helper.waitForMessage('the first run to finish', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs.some((r) => r.id === 'hello-1' && r.status === 'finished') === true)
+  repo.writeShellRc('export PF_FROM_SHELL=second\nexport ANTHROPIC_API_KEY=sk-test')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { n: '2' } })
+  await helper.waitForMessage('the second run to finish', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs.some((r) => r.id === 'hello-2' && r.status === 'finished') === true)
+
+  assert.equal(readFileSync(join(repo.home, 'env-1'), 'utf8'), 'first sk-test\n')
+  assert.equal(readFileSync(join(repo.home, 'env-2'), 'utf8'), 'second sk-test\n')
+  assert.deepEqual(repo.claudeSessions().map((s) => [s.env.PF_FROM_SHELL, s.env.ANTHROPIC_API_KEY]), [['first', undefined], ['second', undefined]])
+  await endHelper(helper)
+})
+
+test('a missing tool is named in one sentence with a command to copy, nothing starts, and existing runs are still listed', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  repo.writeFlow('other', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  repo.removeShellTool('gh')
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'check-tools' })
+  const checked = await helper.waitForMessage('the tool check', (m) => m.type === 'tools')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'other', inputs: {} })
+  const refused = await helper.waitForMessage('the refused start', (m) => m.type === 'tools' && m !== checked)
+
+  const problem = { sentence: 'The GitHub CLI, gh, isn\'t installed in your shell.', command: 'brew install gh' }
+  assert.deepEqual(checked.problem, problem)
+  assert.deepEqual(refused.problem, problem)
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs.map((r) => r.id), ['hello'])
+  assert.equal(helper.messages().some((m) => m.type === 'opened'), false)
+  assert.equal(repo.runFileExists('other', 'state.json'), false)
+  await endHelper(helper)
+})
+
+test('a logged-out tool is named with the command that logs in, and Check again finds it fixed', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ isLoggedOut: true })
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'check-tools' })
+  const loggedOut = await helper.waitForMessage('the tool check', (m) => m.type === 'tools')
+  repo.scriptClaude({})
+  repo.logOutOfGh()
+  helper.send({ type: 'check-tools' })
+  const ghLoggedOut = await helper.waitForMessage('the second check', (m) => m.type === 'tools' && m !== loggedOut)
+
+  assert.deepEqual(loggedOut.problem, { sentence: 'Claude Code isn\'t logged in.', command: 'claude auth login' })
+  assert.deepEqual(ghLoggedOut.problem, { sentence: 'The GitHub CLI, gh, isn\'t logged in.', command: 'gh auth login' })
+  await endHelper(helper)
+})
+
+test('with every tool there and logged in, Check again finds no problem', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'check-tools' })
+  const checked = await helper.waitForMessage('the tool check', (m) => m.type === 'tools')
+
+  assert.deepEqual(checked, { type: 'tools', problem: null })
+  await endHelper(helper)
+})
+
+test('starting something that already has a run opens that run, and starts nothing, even with a tool missing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+inputs:
+  spec:
+    type: number
+run_branch: pf/hello
+nodes:
+  - id: first
+    shell: echo one
+`)
+  assert.equal(repo.cli('start', 'hello', '--spec', '78').code, 0)
+  const events = repo.runFile('hello-78', 'events.log')
+  repo.removeShellTool('gh')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { spec: '78' } })
+  const opened = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+
+  assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello-78' })
+  assert.equal(repo.runFile('hello-78', 'events.log'), events)
+  assert.equal(helper.messages().some((m) => m.type === 'start-refused' || m.type === 'tools'), false)
   await endHelper(helper)
 })
