@@ -185,7 +185,7 @@ The name a run is addressed by: the flow name, followed by the run's required in
 _Avoid_: Job id, run name
 
 **Run home**:
-The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
 
 **Flow snapshot**:

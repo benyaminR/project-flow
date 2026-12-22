@@ -441,7 +441,7 @@ function checkMaxRunsHasEffect(doc: Raw, errors: string[]): void {
   }
 }
 
-const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree']
+const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree', 'home']
 const NODE_FIELDS = ['output', 'status']
 const MERGE_FIELDS = [...NODE_FIELDS, 'pre_sha', 'merged_sha']
 

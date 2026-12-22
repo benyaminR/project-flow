@@ -126,7 +126,7 @@ async function drive(
   }
   const run: RunContext = { flow, repo, runHome, state, store, sessionLauncher, supervisor, stopSignal: runStop.signal, locks: new Map(), isDryRun, printTrace: onLinePrinted, sessionStop,
     resumingForEaches: new Set(flow.nodes.filter((node) => state.nodes[node.id].items !== undefined).map((node) => node.id)) }
-  const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state) }
+  const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state, runHome) }
 
   try {
     /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
@@ -157,7 +157,7 @@ async function drive(
         // A stubbed node's stub output is no item list: its for-each iterates over the stub item.
         if (isDryRun && !isRunInDryRun(node)) return undefined
         for (const block of forEachesOverNode) {
-          const list = parseItemList(block, buildTemplateScope(state))
+          const list = parseItemList(block, buildTemplateScope(state, runHome))
           if (!list.ok) return `for-each "${block.id}": ${list.error}`
         }
         return undefined
@@ -698,7 +698,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     store.writeState(state)
     return false
   }
-  const when: RenderResult = block.when === undefined ? { ok: true, text: 'true' } : render(block.when, buildTemplateScope(state))
+  const when: RenderResult = block.when === undefined ? { ok: true, text: 'true' } : render(block.when, buildTemplateScope(state, runHome))
   if (when.ok && when.text === 'false') {
     blockState.status = 'skipped'
     store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'skip', text: `when ${block.when} is false` })
@@ -713,7 +713,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const isStubbed = run.isDryRun && (source === undefined || !isRunInDryRun(source))
   const list = isStubbed
     ? { ok: true as const, items: [{ id: STUB_ITEM, dependsOn: [], fields: { id: STUB_ITEM } }] }
-    : parseItemList(block, buildTemplateScope(state))
+    : parseItemList(block, buildTemplateScope(state, runHome))
   if (!list.ok) return fail(list.error)
   if (run.isDryRun) run.printTrace(formatTraceLine('', RUN_ITEM, block.id, `for-each over ${list.items.length} item${list.items.length === 1 ? '' : 's'}: ${list.items.map((i) => i.id).join(' ')}`))
 
@@ -737,7 +737,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   /** Which item each rendered item branch belongs to: two items can't share one. */
   const branchOwners = new Map<string, string>()
   for (const { id, dependsOn, fields } of isResuming ? [] : list.items) {
-    const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...buildTemplateScope(state), item: fields })
+    const branch = render(block.item_branch ?? '{{run.branch}}-{{item.id}}', { ...buildTemplateScope(state, runHome), item: fields })
     const owner = branch.ok ? branchOwners.get(branch.text) : undefined
     if (branch.ok && owner === undefined) branchOwners.set(branch.text, id)
     items[id] = {
@@ -866,7 +866,7 @@ async function runItem(
     deadline,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
-      return { ...buildTemplateScope(state), ...buildNodeScope(item.nodes), item: isStubItem ? buildStubFields(fields) : fields }
+      return { ...buildTemplateScope(state, run.runHome), ...buildNodeScope(item.nodes), item: isStubItem ? buildStubFields(fields) : fields }
     },
   }
   // The body as it runs, each node with the locked section it belongs to, if any.
@@ -1110,10 +1110,10 @@ function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknow
 }
 
 /** What templates can see: inputs, the run, and the status and output of every node that has run. */
-function buildTemplateScope(state: RunState): Record<string, unknown> {
+function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
   const scope = buildNodeScope(state.nodes)
   scope.inputs = state.inputs
-  scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree }
+  scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree, home: runHome }
   return scope
 }
 
