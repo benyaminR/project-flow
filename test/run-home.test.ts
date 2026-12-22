@@ -113,11 +113,12 @@ test('each of two repos with the same folder name lists and looks up only its ow
   assert.equal(first.cli('start', 'other').code, 0)
   assert.equal(second.cli('start', 'hello').code, 0)
 
-  const firstRuns = first.cli('runs')
-  const lookedUp = first.cli('status', 'hello')
+  const listed = first.cli('stop')
+  const lookedUp = first.cli('stop', 'hello')
 
-  assert.match(firstRuns.stdout, /other/)
-  assert.doesNotMatch(firstRuns.stdout, /hello/)
+  assert.deepEqual(readdirSync(join(first.runHome('other'), '..')), ['other'], 'the run homes of the first repo')
+  assert.match(listed.stderr, /^ {2}other$/m)
+  assert.doesNotMatch(listed.stderr, /hello/)
   assert.equal(lookedUp.code, 2)
   assert.match(lookedUp.stderr, /no run "hello"/)
 })
@@ -133,9 +134,9 @@ test('a run home from before repo keys is still listed and looked up where it is
   delete state.repo
   writeFileSync(join(older, 'state.json'), JSON.stringify(state))
 
-  const runs = repo.cli('runs')
-  const status = repo.cli('status', 'hello')
+  const listed = repo.cli('stop')
+  const lookedUp = repo.cli('stop', 'hello')
 
-  assert.match(runs.stdout, /hello/)
-  assert.equal(status.code, 0, status.stderr + status.stdout)
+  assert.match(listed.stderr, /^ {2}hello$/m)
+  assert.match(lookedUp.stderr, /run "hello" is not running \(finished\)/)
 })

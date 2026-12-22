@@ -323,7 +323,7 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   const env = await readCheckedEnvironment()
   if (!env) return
   const runHome = join(buildRunsRoot(repo), runId.runId)
-  const spawned = await spawnOrchestrator(repo, env, ['start', flowName, '--plain', ...buildInputFlags(inputs)], () => existsSync(join(runHome, 'state.json')))
+  const spawned = await spawnOrchestrator(repo, env, ['start', flowName, ...buildInputFlags(inputs)], () => existsSync(join(runHome, 'state.json')))
   if (spawned.ok) send({ type: 'opened', repo, run: runId.runId })
   else refuse(spawned.errors)
 }

@@ -2,7 +2,9 @@
 
 Throwaway. Answers [How does a run look in the terminal?](https://github.com/benyaminR/project-flow/issues/13), which feeds [What does the terminal show?](https://github.com/benyaminR/project-flow/issues/12). Not project-flow code.
 
-**Verdict: variant B (item × node grid)** is the live `start` view, and `status` prints the same grid. See the [resolution](https://github.com/benyaminR/project-flow/issues/13). The other variants are kept for reference.
+**Superseded.** The app replaced the terminal as the place to follow runs ([#88](https://github.com/benyaminR/project-flow/issues/88)): the grid, `--plain`, `status`, `logs` and `runs` are gone, and `start` prints plain event lines. Kept for reference only.
+
+**Verdict at the time: variant B (item × node grid)** was the live `start` view, and `status` printed the same grid. See the [resolution](https://github.com/benyaminR/project-flow/issues/13). The other variants are kept for reference.
 
 A fake Stone run (5 items, the flow sketched in issue 7) is simulated in memory. No disk, no Claude, no git.
 

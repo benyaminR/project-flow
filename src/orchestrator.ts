@@ -36,21 +36,21 @@ function buildOlderRunsRoot(repo: string): string {
 
 export async function startRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void = () => {},
-  { isDryRun = false, onStarted }: { isDryRun?: boolean, onStarted?: (runHome: string) => void } = {},
+  { isDryRun = false }: { isDryRun?: boolean } = {},
 ): Promise<StartResult> {
   const built = buildRunId(flow, inputs)
   if (!built.ok) return built
   const { runId } = built
   const runHome = join(buildRunsRoot(repo), runId)
   // A dry run writes nothing, so it can't clash with a run, live or not.
-  if (isDryRun) return startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+  if (isDryRun) return startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun)
   const refusal = checkNoEarlierRun(join(buildOlderRunsRoot(repo), runId), runId) ?? checkNoEarlierRun(runHome, runId)
   if (refusal) return refusal
   const claim = claimRun(runHome)
   if (!claim.ok) return { ok: false, errors: [buildLiveError(runId, claim.pid)] }
   try {
     // Another start may have come and gone while this one looked.
-    return checkNoEarlierRun(runHome, runId) ?? await startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+    return checkNoEarlierRun(runHome, runId) ?? await startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun)
   } finally {
     releaseRunClaim(runHome)
     // A start that ended before writing anything leaves no empty run home behind.
@@ -90,7 +90,7 @@ function checkNoEarlierRun(runHome: string, runId: string): { ok: false, errors:
 
 async function startClaimedRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void,
-  runId: string, runHome: string, isDryRun: boolean, onStarted?: (runHome: string) => void,
+  runId: string, runHome: string, isDryRun: boolean,
 ): Promise<StartResult> {
   const started = Date.now()
 
@@ -116,8 +116,6 @@ async function startClaimedRun(
     store.snapshotFlow(flow.source)
     store.writeState(state)
     store.appendEvent({ item: RUN_ITEM, mark: 'start', text: `run ${runId} on ${state.branch} from ${state.base}` })
-    // A dry run writes no run home to watch.
-    if (!isDryRun) onStarted?.(runHome)
   })
 }
 
@@ -389,7 +387,7 @@ function releaseLock(run: RunContext, name: string): void {
   const lock = run.locks.get(name)!
   const next = lock.behind.shift()
   lock.holder = next?.item
-  // A stopping run keeps who held each lock on record: the grid of the stopped run still shows it.
+  // A stopping run keeps who held each lock on record: the run view of the stopped run still shows it.
   if (!isStopping(run)) {
     const locks = { ...run.state.locks }
     if (next === undefined) delete locks[name]
@@ -1039,7 +1037,7 @@ async function runItem(
         }
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, failedNodes: new Set() }
-        // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
+        // An item let in only because the run is stopping is still waiting for the lock, as far as the run view goes.
         if (isStopping(run) || deadline?.aborted) return
         delete item.awaitedLock
         // Recorded so that, stopped inside the section, the item takes the lock back first on resume.

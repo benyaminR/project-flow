@@ -133,7 +133,7 @@ What a dry run puts in place of a node it doesn't run for real: the node passes 
 _Avoid_: Placeholder, mock, fake
 
 **Trace**:
-What a dry run shows, in the terminal or in the app, instead of writing a run home: each node and item with its rendered prompt or command, tagged STUBBED, RUN (a `dry_run: run` shell), SKIPPED or FAILED.
+What a dry run prints in the terminal, instead of writing a run home: each node and item with its rendered prompt or command, tagged STUBBED, RUN (a `dry_run: run` shell), SKIPPED or FAILED.
 _Avoid_: Plan, preview
 
 **Orchestrator**:
@@ -161,7 +161,7 @@ What the helper says of a run only the user can move on: a run that waits becaus
 _Avoid_: Attention, alert, blocked
 
 **Debug command**:
-The `project-flow` terminal command, for automated tests, debugging and developers trying out their own flow; everyone else uses the app.
+The `project-flow` terminal command, for automated tests, debugging and developers trying out their own flow: `start` (the plain stream until the run ends; Ctrl-C stops it), `start --dry-run` (its trace), `resume` and `stop`. It can't answer questions; everyone else uses the app.
 _Avoid_: CLI, terminal app
 
 **Invariant**:
@@ -229,7 +229,7 @@ The name of a repo's folder of run homes: the repo's folder name and a short has
 _Avoid_: Repo id, repo hash
 
 **Flow snapshot**:
-The copy of the flow file a run started with, kept in its run home as `flow.yaml`; resume refuses a flow that changed since, unless told to accept it, and the grid is drawn from it.
+The copy of the flow file a run started with, kept in its run home as `flow.yaml`; resume refuses a flow that changed since, unless told to accept it, and the run view is drawn from it.
 _Avoid_: Flow copy, saved flow
 
 **Run worktree**:
@@ -245,11 +245,11 @@ The folder that holds one node's command and combined output each time the node 
 _Avoid_: Execution dir, attempt dir
 
 **Event**:
-One line of a run's `events.log`: the UTC time, the item (`run` for top-level nodes), `node#n`, a mark and a text, in fixed columns. The marks are `start`, `ok`, `fail`, `wait`, `skip`, `stop` and `tool`, one line per tool call of an agent session, which the grid shows in the `now` column and leaves out of "recent".
+One line of a run's `events.log`: the UTC time, the item (`run` for top-level nodes), `node#n`, a mark and a text, in fixed columns. The marks are `start`, `ok`, `fail`, `wait`, `skip`, `stop` and `tool`, one line per tool call of an agent session. `start` prints each event as it is written.
 _Avoid_: Log entry, message
 
 **Tool call summary**:
-One line naming an agent session's tool call and what it works on, such as `Read src/x.ts`; written as a `tool` event and shown after `▸` in the grid's `now` column.
+One line naming an agent session's tool call and what it works on, such as `Read src/x.ts`; written as a `tool` event.
 _Avoid_: Tool log, activity
 
 **Item branch**:
@@ -291,10 +291,6 @@ _Avoid_: Failed, blocked, dead
 **Waiting**:
 A run that can't go further until a human acts, such as answering a question or fixing quarantined work.
 _Avoid_: Paused, blocked, stopped
-
-**Paused**:
-A live run that waits for something other than the user, such as a usage limit's reset or GitHub's checks, and continues by itself.
-_Avoid_: Waiting, stopped, sleeping
 
 **Stopped**:
 A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
@@ -340,14 +336,10 @@ _Avoid_: Restart, retry, rerun
 The note added to the prompt of an interrupted agent node when it runs again on resume, telling the fresh session to read `git log` and `git status` and finish the work it finds.
 _Avoid_: Resume prompt, recovery note
 
-**Grid**:
-The picture of a run that `status` prints and a live `start` redraws: one line per top-level node, and under a for-each one row per item with a column per node, the marks of each node's latest run and a `now` column saying what the item is doing or why it isn't moving.
-_Avoid_: Dashboard, board, table
-
 **Plain stream**:
-The `events.log` lines printed one after another as they happen, with no redraw; what `start` prints with `--plain` or when its output is no terminal.
+The `events.log` lines printed one after another as they happen, with no redraw; what `start` prints until the run ends, on a terminal or not.
 _Avoid_: Raw output, log tail
 
 **Exit summary**:
-The block `start` prints when it ends, and `status` under the grid of a run that is not running: the run's status and reason, the next command to type, and where the logs are.
+The block `start` and `resume` print when they end: the run's status and reason, the next command to type, and where the logs are.
 _Avoid_: Report, footer, result
