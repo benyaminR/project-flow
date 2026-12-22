@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
@@ -639,7 +639,7 @@ async function runNode(
         let questions: QuestionsRead | undefined
         let turn: TurnRead | undefined
         for (let correction = 1; session.outcome === 'success' && (node.writes_questions || node.can_ask); correction++) {
-          const read = node.can_ask ? turn = readTurn(session.output, caller.worktree) : questions = readQuestions(session.output, caller.worktree)
+          const read = node.can_ask ? turn = readTurn(session.output, caller.worktree, run.runHome) : questions = readQuestions(session.output, caller.worktree)
           if (read.ok || correction > MAX_QUESTION_CORRECTIONS || session.sessionId === undefined) break
           const correctionFolder = join(folder, `correction-${correction}`)
           mkdirSync(correctionFolder, { recursive: true })
@@ -861,10 +861,31 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
       const remote = findRemoteBackend(setup.text)
       if (remote !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${remote}` }
     }
+    const designError = findDesignError((plan as { design?: unknown }).design, String((scope.run as { home: string }).home))
+    if (designError !== null) return { ok: false, error: `the plan ${rendered.text}: ${designError}` }
     return { ok: true, plan }
   } catch (err) {
     return { ok: false, error: `the plan ${rendered.text} is not valid JSON: ${(err as Error).message}` }
   }
+}
+
+/**
+ * What is wrong with a plan's design, or null: each changed screen has an `id` and a `title`, and its
+ * design's `file` is kept in the run home, never in the repo, or is null when the agents decide how it looks.
+ */
+function findDesignError(design: unknown, runHome: string): string | null {
+  if (design === undefined) return null
+  const screens = (design as { screens?: unknown } | null)?.screens
+  if (!Array.isArray(screens)) return '"design" needs its "screens"'
+  for (const [i, screen] of (screens as Record<string, unknown>[]).entries()) {
+    if (typeof screen !== 'object' || screen === null || typeof screen.id !== 'string' || typeof screen.title !== 'string') return `screen ${i + 1} of the design needs an "id" and a "title"`
+    if (screen.file === null || screen.file === undefined) continue
+    const file = String(screen.file)
+    const where = relative(runHome, file)
+    if (!isAbsolute(file) || where.startsWith('..') || isAbsolute(where)) return `the design of ${screen.title} is not kept in the run home: ${file}`
+    if (!existsSync(file)) return `the design of ${screen.title} is not there: ${file}`
+  }
+  return null
 }
 
 /** The first address in a test setup that is not on this Mac, or null: the tester never touches anything else. */

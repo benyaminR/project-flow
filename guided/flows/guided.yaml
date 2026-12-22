@@ -56,6 +56,19 @@ nodes:
     can_ask: true
     max_runs: 3                              # a plan that can't be shown goes back to it; a No costs nothing
 
+  # When the plan changes a screen, you settle how it looks: attach a design, pick one of three
+  # versions the AI made, or leave it to the agents. Not asked when a design attached at the start or a
+  # prototype picked while planning covers every screen. Designs live in the run home, never in the repo.
+  - id: needs_design
+    shell: "node .project-flow/scripts/guided/needs-design.mjs {{run.home}}/plan.json {{run.home}}/design.json"
+  - id: design
+    label: Design
+    agent: guided/design.md
+    can_ask: true
+    when: "{{needs_design.output}}"
+  - id: attach_design                        # the design goes on the plan, and is approved with it
+    shell: "node .project-flow/scripts/guided/attach-design.mjs {{run.home}}/plan.json {{run.home}}/design.json"
+
   - id: publish                              # the spec and its issues are on GitHub before the plan is shown
     label: Spec and issues
     shell: "node .project-flow/scripts/guided/publish-plan.mjs {{run.home}}/plan.json {{read_start.output.number}}"

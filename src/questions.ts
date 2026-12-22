@@ -79,13 +79,16 @@ export function buildCorrection(error: string, { canAsk = false }: { canAsk?: bo
 /** How a can_ask agent's turn ended: a round of questions, or finished with its final output. */
 export type TurnRead = { ok: true, finished: true, output: string } | { ok: true, finished: false, questions: unknown[], decided: string[] } | { ok: false, error: string }
 
-/** Reads the end of a can_ask agent's turn: `<finished/>` or a round of questions. */
-export function readTurn(output: string, worktree: string): TurnRead {
+/**
+ * Reads the end of a can_ask agent's turn: `<finished/>` or a round of questions. A round may attach
+ * files kept in the run home, such as designs, by their full path.
+ */
+export function readTurn(output: string, worktree: string, runHome?: string): TurnRead {
   const text = output.trim()
   const finished = /(?:^|\n)<finished\/>$/.exec(text)
   if (finished) return { ok: true, finished: true, output: text.slice(0, finished.index).trim() }
   if (!text.endsWith('</questions>')) return { ok: false, error: 'Your reply ended with neither a <questions> block nor <finished/>.' }
-  const read = readQuestions(text, worktree, { isRound: true })
+  const read = readQuestions(text, worktree, { isRound: true, runHome })
   if (!read.ok) return read
   const decided = read.decided ?? []
   if (!read.questions.length && !decided.length) return { ok: false, error: 'The <questions> block holds no question. End your reply with <finished/> when you have nothing to ask.' }
@@ -98,7 +101,7 @@ export type QuestionsRead = { ok: true, questions: unknown[], decided?: string[]
  * Reads the list of questions a turn ended with. A round of a can_ask agent may instead be an object
  * with the list as "questions" and the small things it decided by itself as "decided".
  */
-export function readQuestions(output: string, worktree: string, { isRound = false }: { isRound?: boolean } = {}): QuestionsRead {
+export function readQuestions(output: string, worktree: string, { isRound = false, runHome }: { isRound?: boolean, runHome?: string } = {}): QuestionsRead {
   const text = output.trim()
   if (!text.endsWith('</questions>')) return { ok: false, error: 'Your reply did not end with a <questions> block.' }
   // Only an opening tag at the start of a line counts; the text of a question may mention the tag.
@@ -133,7 +136,7 @@ export function readQuestions(output: string, worktree: string, { isRound = fals
     return rest
   })
   for (const [i, q] of questions.entries()) {
-    const error = checkQuestion(q, `Question ${i + 1}`, worktree)
+    const error = checkQuestion(q, `Question ${i + 1}`, worktree, runHome)
     if (error !== undefined) return { ok: false, error }
   }
   return { ok: true, questions, ...decided !== undefined && { decided } }
@@ -143,7 +146,7 @@ const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const isTextList = (v: unknown): boolean => Array.isArray(v) && v.every((entry) => typeof entry === 'string')
 
 /** Why one question of a list can't be read, or undefined if it can. */
-function checkQuestion(q: unknown, at: string, worktree: string): string | undefined {
+function checkQuestion(q: unknown, at: string, worktree: string, runHome?: string): string | undefined {
   if (!isMap(q) || typeof q.title !== 'string' || q.title === '' || typeof q.question !== 'string') return `${at} needs a "title" and a "question".`
   for (const key of ['why', 'explain_more', 'label']) if (q[key] !== undefined && typeof q[key] !== 'string') return `${at}: "${key}" must be text.`
   for (const key of ['pick_several', 'can_skip']) if (q[key] !== undefined && typeof q[key] !== 'boolean') return `${at}: "${key}" must be true or false.`
@@ -167,6 +170,11 @@ function checkQuestion(q: unknown, at: string, worktree: string): string | undef
     if (!isTextList(q.attachments)) return `${at}: "attachments" must be a list of files in the worktree or links.`
     for (const file of q.attachments as string[]) {
       if (/^https?:\/\//.test(file)) continue
+      const inRunHome = runHome !== undefined && isAbsolute(file) && !relative(runHome, file).startsWith('..') && !isAbsolute(relative(runHome, file))
+      if (inRunHome) {
+        if (!existsSync(file)) return `${at}: "attachments" names ${file}, which does not exist.`
+        continue
+      }
       const path = relative(worktree, resolve(worktree, file))
       if (isAbsolute(file) || path === '..' || path.startsWith(`..${sep}`)) return `${at}: "attachments" names ${file}, which is not in the worktree.`
       if (!existsSync(resolve(worktree, file))) return `${at}: "attachments" names ${file}, which does not exist.`

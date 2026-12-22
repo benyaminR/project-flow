@@ -522,13 +522,29 @@ function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN } = {}): TestRepo {
     prs: [], comments: [], nextComment: 1001,
   }))
   writeFileSync(join(h, 'agent.mjs'), `
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 const h = ${JSON.stringify(h)}
 const prompt = process.env.FAKE_CLAUDE_PROMPT
 const kind = prompt.split('\\n')[0]
 appendFileSync(h + '/sessions', kind + '\\n')
-if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The user answered your questions/.test(kind) && !existsSync(h + '/asking'))) {
+if (/^Settle how the screens/.test(kind)) {
+  // Three versions in the run home, each a page to open in the browser, and the pick asked as a round.
+  const designs = prompt.match(/\`([^\`]*\\/designs)\`/)[1]
+  writeFileSync(h + '/design-path', prompt.match(/\`([^\`]*design\\.json)\`/)[1])
+  writeFileSync(h + '/designing', designs)
+  const versions = ['a', 'b', 'c'].map((v) => {
+    mkdirSync(designs + '/round-1/' + v, { recursive: true })
+    writeFileSync(designs + '/round-1/' + v + '/orders.html', '<html>version ' + v + '</html>')
+    return designs + '/round-1/' + v + '/orders.html'
+  })
+  console.log('Three versions.\\n<questions>\\n' + JSON.stringify([{ title: 'Design', question: 'Which version of Orders?', options: ['A', 'B', 'C'].map((label) => ({ label, explanation: 'Version ' + label })), attachments: versions }]) + '\\n</questions>')
+} else if (existsSync(h + '/designing') && /answered your questions/.test(prompt)) {
+  const designs = readFileSync(h + '/designing', 'utf8')
+  writeFileSync(readFileSync(h + '/design-path', 'utf8'), JSON.stringify({ screens: [{ id: 'orders', title: 'Orders', file: designs + '/round-1/b/orders.html', from: 'picked' }] }))
+  rmSync(h + '/designing')
+  console.log('Version B.\\n<finished/>')
+} else if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The user answered your questions/.test(kind) && !existsSync(h + '/asking'))) {
   // A change asked for at the plan comes back to the same session, which knows where its plan is.
   if (/^Make the plan/.test(kind)) writeFileSync(h + '/plan-path', prompt.match(/\`([^\`]*plan\\.json)\`/)[1])
   if (/^Make the plan/.test(kind) && existsSync(h + '/asks-first')) {
@@ -538,6 +554,13 @@ if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The u
     if (/Split the button/.test(prompt)) plan.issues.push({ id: 'icon', title: 'Export icon', body: 'An icon.', depends_on: ['button'] })
     if (/Drop the button/.test(prompt)) plan.issues = [{ ...plan.issues[0], title: 'Orders as a CSV file' }]
     writeFileSync(readFileSync(h + '/plan-path', 'utf8'), JSON.stringify(plan))
+    // A prototype the user picked while planning is the design: the session keeps it in the run home.
+    if (existsSync(h + '/prototype-picked')) {
+      const designPath = prompt.match(/\`([^\`]*design\\.json)\`/)[1]
+      mkdirSync(dirname(designPath) + '/designs/prototype', { recursive: true })
+      writeFileSync(dirname(designPath) + '/designs/prototype/orders.html', '<html>the prototype</html>')
+      writeFileSync(designPath, JSON.stringify({ screens: [{ id: 'orders', title: 'Orders', file: dirname(designPath) + '/designs/prototype/orders.html', from: 'picked' }] }))
+    }
     console.log('Two issues: the CSV, then the button.\\n<finished/>')
   }
 } else if (/^Implement issue #(\\d+)/.test(kind)) {
@@ -946,4 +969,46 @@ test('the guided flow starts from a spec issue\'s link as from its number, and f
   const other = guidedRepo()
   assert.equal(other.cli('start', 'guided', '--start', 'https://example.com/notes/export').code, 4)
   assert.match(other.claudeSessions()[0].prompt, /"from":"link","number":null,"url":"https:\/\/example.com\/notes\/export"/)
+})
+
+/** The plan with a screen that changes, and no design yet. */
+const SCREEN_PLAN = { ...GUIDED_PLAN, screens: [{ id: 'orders', title: 'Orders', change: 'An Export button above the list.' }] }
+
+test('when the plan changes a screen, the guided flow asks how it looks before the plan is shown: three versions kept in the run home, and the picked one is on the plan and reaches the agents that build it', { timeout: 180_000 }, () => {
+  const repo = guidedRepo({ plan: SCREEN_PLAN })
+
+  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
+
+  const runId = onlyRunId(repo)
+  const round = JSON.parse(repo.runFile(runId, 'questions/run/design-1.1.json'))
+  const designs = join(repo.runHome(runId), 'designs')
+  assert.deepEqual(round.questions[0].attachments, ['a', 'b', 'c'].map((v) => join(designs, 'round-1', v, 'orders.html')))
+  assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), false, 'the plan waits for the design')
+
+  answerRun(repo, runId, 'design-1.1', { answers: ['B'] })
+  assert.equal(repo.cli('resume', runId).code, 4)
+
+  const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0].plan
+  assert.deepEqual(plan.design.screens, [{ id: 'orders', title: 'Orders', file: join(designs, 'round-1', 'b', 'orders.html'), from: 'picked' }])
+
+  answerRun(repo, runId, 'approve_plan-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', runId).code, 4)
+
+  const implement = repo.claudeSessions().find((s) => /^Implement issue/.test(s.prompt))!
+  assert.ok(implement.prompt.includes(join(repo.runHome(runId), 'design.json')), 'the agent that builds the screen is told where its design is')
+  const files = repo.git('ls-tree', '-r', '--name-only', `project-flow/${runId}`)
+  assert.doesNotMatch(files, /\.html|design\.json/, 'designs never reach the repo')
+})
+
+test('a prototype picked while planning is the design: the guided flow does not ask again, and the plan shows it', { timeout: 120_000 }, () => {
+  const repo = guidedRepo({ plan: SCREEN_PLAN })
+  writeFileSync(join(repo.home, 'prototype-picked'), '')
+
+  const r = repo.cli('start', 'guided', '--start', 'Customers can export their orders')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const runId = onlyRunId(repo)
+  assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Make the plan'])
+  const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0].plan
+  assert.deepEqual(plan.design.screens, [{ id: 'orders', title: 'Orders', file: join(repo.runHome(runId), 'designs', 'prototype', 'orders.html'), from: 'picked' }])
 })

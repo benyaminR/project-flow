@@ -65,6 +65,27 @@ test paths with the plan.
 7. A test path that needs something the test setup doesn't have, such as a second test login, lists it in
    `missing`. The user can approve it anyway; the tester then reports that test path as not tested.
 
+## Screens and their design
+
+8. List the **screens the plan changes** as `screens`, each with a short `id` of your own, its `title`
+   as the app names it, and what changes on it (`change`), in one sentence. A new screen counts. Leave
+   `screens` empty when no screen changes.
+9. **Don't ask how a screen looks**: once the plan is written, the run settles that with the user, from
+   how the app looks today. But a design the user already gave counts, and they are not asked again:
+   a design attached at the start, such as an image or a web page in the file or link they started
+   from, or attached to an answer, and a prototype they picked while you planned. Copy each such file
+   into `{{run.home}}/designs/`, never into the repo, and write `{{run.home}}/design.json` with one
+   entry per screen it shows:
+
+   ```json
+   { "screens": [{ "id": "orders", "title": "Orders", "file": "{{run.home}}/designs/orders.html", "from": "attached" }] }
+   ```
+
+   `file` is the file's full path in the run home, and `from` is `attached`, or `picked` for a
+   prototype picked while planning. Leave out the screens it doesn't show: the run asks about them.
+   Keep the entries that are already in `design.json`, unless the user asks for a change to a design:
+   then take that screen out, and the run asks about it again.
+
 ## The test setup
 
 The test setup is `.project-flow/test-setup.md`: how the tester starts the app on this Mac.
@@ -88,6 +109,9 @@ Write `{{run.home}}/plan.json`, as JSON:
   "issues": [
     { "id": "12", "number": 12, "title": "An issue that exists", "body": "...", "depends_on": [] },
     { "id": "export", "title": "A new issue", "body": "...", "depends_on": ["12"] }
+  ],
+  "screens": [
+    { "id": "orders", "title": "Orders", "change": "An Export button above the list." }
   ],
   "test_paths": [
     {

@@ -356,3 +356,23 @@ test('an earlier answer changed with a later round\'s answer goes to the same se
   const rounds = readState(repo, 'grill').nodes.grill.rounds!
   assert.deepEqual(rounds[0].answers, ['One person', 'Potluck'])
 })
+
+test('a round can attach files kept in the run home, such as designs to open in the browser, by their full path; a file elsewhere outside the worktree is still refused', () => {
+  const repo = new TestRepo()
+  const versions = join(repo.runHome('draw'), 'designs', 'round-1')
+  const draw = (attachment: string): string => `mkdir -p ${versions}/a && echo '<html></html>' > ${versions}/a/index.html && printf '%s' '${JSON.stringify([{ title: 'Design', question: 'Which version?', options: [{ label: 'A', explanation: 'Cards.' }], attachments: [attachment] }])}' | sed '1s/^/Three versions.\\n<questions>\\n/;$s/$/\\n<\\/questions>/'`
+  repo.scriptClaude({ sessions: [{ run: draw(`${versions}/a/index.html`) }] })
+  repo.writeFlow('draw', 'run_branch: pf/draw\nnodes:\n  - id: design\n    agent: Draw three versions in {{run.home}}/designs.\n    can_ask: true\n')
+
+  const r = repo.cli('start', 'draw')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const asked = JSON.parse(repo.runFile('draw', 'questions/run/design-1.1.json'))
+  assert.deepEqual(asked.questions[0].attachments, [`${versions}/a/index.html`])
+
+  const elsewhere = new TestRepo()
+  elsewhere.scriptClaude({ sessions: [{ run: draw('/etc/hosts') }, { text: 'Still asking.\n<finished/>' }] })
+  elsewhere.writeFlow('draw', 'run_branch: pf/draw\nnodes:\n  - id: design\n    agent: Draw three versions.\n    can_ask: true\n')
+  elsewhere.cli('start', 'draw')
+  assert.match(elsewhere.claudeSessions()[1].prompt, /\/etc\/hosts, which is not in the worktree/)
+})
