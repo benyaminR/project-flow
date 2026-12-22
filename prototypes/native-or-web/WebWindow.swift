@@ -11,7 +11,8 @@ import WebKit
     process.standardOutput = output; process.standardError = FileHandle.nullDevice
     output.fileHandleForReading.readabilityHandler = { h in
       let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil; return }
-      guard let url = String(decoding: d, as: UTF8.self).split(separator: "\n").first(where: { $0.hasPrefix("http://127.0.0.1") }).flatMap({ URL(string: String($0)) }) else { return }
+      // the user's shell may print terminal codes before the address
+      guard let url = String(decoding: d, as: UTF8.self).firstMatch(of: #/http://127\.0\.0\.1:\d+/\?token=\w+/#).flatMap({ URL(string: String($0.output)) }) else { return }
       Task { @MainActor in _ = self.page.load(URLRequest(url: url)) }
     }
     try? process.run()

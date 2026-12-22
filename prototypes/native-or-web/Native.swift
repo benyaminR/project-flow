@@ -26,7 +26,7 @@ struct Snapshot: Decodable {
       if d.isEmpty { h.readabilityHandler = nil; Task { @MainActor in self.gone = true }; return }
       buffer.append(d)
       while let nl = buffer.firstIndex(of: 10) {
-        let line = Data(buffer[buffer.startIndex..<nl]); buffer = Data(buffer[(nl + 1)...])
+        let line = Data(buffer[buffer.startIndex..<nl].drop { $0 != UInt8(ascii: "{") }); buffer = Data(buffer[(nl + 1)...])
         if let v = try? JSONDecoder().decode(Snapshot.self, from: line) { Task { @MainActor in self.show(v) } }
       }
     }
