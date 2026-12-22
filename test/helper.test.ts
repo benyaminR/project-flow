@@ -1092,3 +1092,78 @@ nodes:
   assert.equal(repo.runFileExists('approve', 'answers/run/approve_plan-1.json'), false)
   await endHelper(helper)
 })
+
+/** A gap as the checking session writes it, in the question format. */
+const GAP = {
+  title: 'A crash leaves Claude running',
+  question: '**Today:** Claude keeps working after a crash.',
+  label: 'fix before merging',
+  can_skip: true,
+  diagram: ['project-flow crashes', 'Claude keeps working'],
+  explain_more: 'Like leaving the oven on. **What was agreed:** nothing.',
+  options: [
+    { label: 'Only warn me', explanation: 'You stop it yourself.', diagram: ['A warning', 'You stop Claude'] },
+    { label: 'Stop Claude after a crash', explanation: 'Leftovers are stopped first.', diagram: ['You open the run', 'Claude is stopped'] },
+  ],
+  recommended: 'Stop Claude after a crash',
+  why: 'Nothing keeps running behind your back.',
+}
+
+const GAPS = `
+run_branch: pf/gaps
+nodes:
+  - id: check_findings
+    agent: Write the gaps as questions.
+    writes_questions: true
+  - id: decide
+    label: Gaps
+    result: gaps
+    ask: "{{check_findings.output}}"
+`
+
+/** A run waiting on its gaps: the first can be skipped, the second can't. */
+function startGaps(repo: TestRepo): void {
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change', can_skip: false }])}\n</questions>` }] })
+  repo.writeFlow('gaps', GAPS)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+}
+
+test('Make these changes sends every decision together, a skipped gap as null, and a gap that can\'t be skipped must be decided', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startGaps(repo)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'gaps', question: 'run/decide-1', answers: ['Stop Claude after a crash', null] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+  assert.deepEqual(refused.errors, ['Decide "Names are hard to change": it can\'t be skipped.'])
+  assert.equal(repo.runFileExists('gaps', 'answers/run/decide-1.json'), false)
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'gaps', question: 'run/decide-1', answers: [null, 'Leave it as it is'] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(JSON.parse(repo.runFile('gaps', 'answers/run/decide-1.json')), { answers: [null, 'Leave it as it is'] })
+  await endHelper(helper)
+})
+
+test('half-made decisions are kept in the run home, and the next helper shows them again', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startGaps(repo)
+  const helper = startHelper(repo)
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'gaps' })
+  await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+  const draft = [{ answer: 'Stop Claude after a crash' }, null]
+  helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft })
+  const shown = await helper.waitForMessage('the view with the draft', (m) => m.type === 'run' && (m.questions as { draft?: unknown }[])[0]?.draft !== undefined)
+  await endHelper(helper)
+  const next = startHelper(repo)
+  next.send({ type: 'show-run', repo: repo.dir, run: 'gaps' })
+  const reopened = await next.waitForMessage('the run view', (m) => m.type === 'run')
+
+  assert.deepEqual((shown.questions as { draft?: unknown }[])[0].draft, draft)
+  assert.deepEqual((reopened.questions as { draft?: unknown }[])[0].draft, draft)
+  assert.deepEqual(JSON.parse(repo.runFile('gaps', 'drafts/run/decide-1.json')), { draft })
+  assert.equal(repo.runFileExists('gaps', 'answers/run/decide-1.json'), false)
+  await endHelper(next)
+})

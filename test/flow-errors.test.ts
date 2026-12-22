@@ -755,3 +755,11 @@ nodes:
   - { id: b, ask: { question: "Build it?", options: [{ label: Ship }] }, retry_from: a }
 `, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
 })
+
+test('an ask\'s result names the kind of its questions, and only gaps is known', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?" }, result: plan }
+`, /node "a": result must be gaps/)
+})

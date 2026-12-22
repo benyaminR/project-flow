@@ -100,6 +100,10 @@ struct RunViewScreen: View {
         // A Continue that found a tool problem says so here; the run stays as it is.
         if status != "running", helper.continued == Picked(repo: repo, run: run), let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
       }.padding(.horizontal, 28).padding(.top, 20)
+      // Gaps fill the screen, one at a time; the strip and the graph come back once they are sent.
+      if let gaps = r.questions.first(where: { $0.result == "gaps" }) {
+        GapsView(helper: helper, repo: repo, run: run, open: gaps).id(gaps.id)
+      } else {
       if !r.questions.isEmpty {
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
@@ -116,6 +120,7 @@ struct RunViewScreen: View {
       .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; arrive(r) }
       .onChange(of: r.graph?.focus) { arrive(r) }
       .gesture(MagnifyGesture().onChanged { g in let from = pinchFrom ?? zoom; pinchFrom = from; zoom = min(2, max(0.3, from * g.magnification)) }.onEnded { _ in pinchFrom = nil })
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .inspector(isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } })) {

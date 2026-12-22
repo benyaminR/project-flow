@@ -11,7 +11,7 @@ import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, type QuestionsRead } from './questions.ts'
-import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
+import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
@@ -696,7 +696,8 @@ function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree:
     for (const [i, q] of list.entries()) {
       if (typeof q !== 'object' || q === null || typeof q.title !== 'string' || typeof q.question !== 'string') return { ok: false, error: `question ${i + 1} needs a "title" and a "question"` }
     }
-    return { ok: true, questions: (list as Question[]).map((q) => Array.isArray(q.attachments) ? { ...q, attachments: q.attachments.map((a) => locate(String(a))) } : q) }
+    const questions = (list as Question[]).map((q) => Array.isArray(q.attachments) ? { ...q, attachments: q.attachments.map((a) => locate(String(a))) } : q)
+    return { ok: true, questions: node.result === 'gaps' ? questions.map(buildGap) : questions }
   }
   const { question, title, show, ...rest } = node.ask
   const texts: string[] = []
@@ -713,16 +714,31 @@ function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree:
   }] }
 }
 
+/** Not fixing a gap is a real answer: every gap offers it. */
+const LEAVE_IT: Record<string, unknown> = { label: 'Leave it as it is', explanation: 'Nothing changes.', needs_no_work: true }
+
+/** A gap as it is decided: its recommended option first, and "Leave it as it is" always there, as the last option. */
+function buildGap(q: Question): Question {
+  const options = (Array.isArray(q.options) ? q.options : []) as Record<string, unknown>[]
+  const recommended = Array.isArray(q.recommended) ? q.recommended : [q.recommended]
+  const isLeft = (o: Record<string, unknown>): boolean => o.label === LEAVE_IT.label || o.needs_no_work === true
+  const withLeft = options.some(isLeft) ? options : [...options, LEAVE_IT]
+  const isRecommended = (o: Record<string, unknown>): boolean => recommended.includes(o.label)
+  return { ...q, options: [...withLeft.filter(isRecommended), ...withLeft.filter((o) => !isRecommended(o) && !isLeft(o)), ...withLeft.filter((o) => !isRecommended(o) && isLeft(o))] }
+}
+
 /** What an approval offers: Yes goes on, No sends all of the work back with a comment. */
 const APPROVAL_OPTIONS = [
   { label: 'Yes', explanation: 'The run goes on.' },
   { label: 'No', explanation: 'Say what to change: all of the work goes back, and you are asked again.' },
 ]
 
-/** An answer saved in the run home: one per question, each the user's own words or the options they picked. */
-type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string } | { ok: false, error: string } | null
+/** An answer saved in the run home: one per question, each the user's own words or the options they picked,
+ * or null for a question that can be skipped and was. */
+type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string } | { ok: false, error: string } | null
 
-function readAnswer(runHome: string, id: string, count: number): AnswerRead {
+function readAnswer(runHome: string, id: string, questions: Question[]): AnswerRead {
+  const count = questions.length
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
   let body: { answers?: unknown, comment?: unknown }
@@ -733,9 +749,11 @@ function readAnswer(runHome: string, id: string, count: number): AnswerRead {
   }
   const { answers, comment } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
-  if (!Array.isArray(answers) || answers.length !== count || !answers.every(isAnswer)) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
+  if (!Array.isArray(answers) || answers.length !== count || !answers.every((a) => a === null || isAnswer(a))) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
+  const unskippable = answers.findIndex((a, i) => a === null && questions[i].can_skip !== true)
+  if (unskippable !== -1) return { ok: false, error: `the answer ${path}: question ${unskippable + 1} can't be skipped` }
   if (comment !== undefined && typeof comment !== 'string') return { ok: false, error: `the answer ${path}: "comment" must be text` }
-  return { ok: true, answers: answers as (string | string[])[], ...comment !== undefined && { comment } }
+  return { ok: true, answers: answers as (string | string[] | null)[], ...comment !== undefined && { comment } }
 }
 
 /** How often a waiting question looks for its answer in the run home. */
@@ -763,12 +781,13 @@ async function runAsk(
       return fail(`not rendered · ${built.error}`, built.error)
     }
     mkdirSync(dirname(questionPath), { recursive: true })
-    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, askedAt: new Date().toISOString(), questions: built.questions }
+    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.result && { result: node.result }, askedAt: new Date().toISOString(), questions: built.questions }
     // Written whole, as the helper reads it at any moment; an answer left at this id from an earlier
     // pass through the node, as after a for-each starts over, answers another question.
     const tmp = `${questionPath}.${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(asked, null, 2) + '\n')
     rmSync(buildAnswerPath(runHome, id), { force: true })
+    rmSync(buildDraftPath(runHome, id), { force: true })
     renameSync(tmp, questionPath)
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
@@ -779,7 +798,7 @@ async function runAsk(
   let answer: AnswerRead
   try {
     for (;;) {
-      answer = readAnswer(runHome, id, questions.length)
+      answer = readAnswer(runHome, id, questions)
       if (answer !== null) break
       if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return 'asking'
       await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))

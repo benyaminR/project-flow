@@ -29,7 +29,7 @@ Something a run asks the user, either fixed in the flow by an `ask` node or writ
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-What the user says to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:
@@ -49,7 +49,7 @@ A finding that is real but not worth a decision; it is written down with the pul
 _Avoid_: Nitpick, small gap, warning
 
 **Decision**:
-The user's answer to a gap: one of its options, or their own words. A skipped gap has no decision and stays open.
+The user's answer to a gap: one of its options, or their own words. A skipped gap has no decision and stays open. An ask node with `result: gaps` shows its gaps one at a time, each with its recommended option first and "Leave it as it is" always there, then every decision on one page; only "Make these changes" sends them on.
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:

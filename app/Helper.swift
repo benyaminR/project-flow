@@ -279,6 +279,10 @@ private final class Lines: @unchecked Sendable {
     if let comment { message["comment"] = comment }
     send(message)
   }
+  /** Keeps half-made decisions in the run home, so that they survive quitting the app; nothing is sent on to the run. */
+  func draft(repo: String, run: String, question: String, draft: [Any]) {
+    send(["type": "draft", "repo": repo, "run": run, "question": question, "draft": draft])
+  }
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
   func startRun(repo: String, flow: String, inputs: [String: Any]) {

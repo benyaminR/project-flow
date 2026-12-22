@@ -287,3 +287,104 @@ test('a dry run prints each question, never waits, takes a stub as the answer an
   assert.match(r.stdout, /build .*printf '%s' '<dry run: approve_plan\.output>'/)
   assert.equal(repo.claudeSessions().length, 0)
 })
+
+/** A gap as the checking session writes it, in the question format. */
+const GAP = {
+  title: 'A crash leaves Claude running',
+  question: '**Today:** Claude keeps working after a crash.',
+  label: 'fix before merging',
+  can_skip: true,
+  diagram: ['project-flow crashes', 'Claude keeps working'],
+  explain_more: 'Like leaving the oven on. **What was agreed:** nothing.',
+  options: [
+    { label: 'Only warn me', explanation: 'You stop it yourself.', diagram: ['A warning', 'You stop Claude'] },
+    { label: 'Stop Claude after a crash', explanation: 'Leftovers are stopped first.', diagram: ['You open the run', 'Claude is stopped'] },
+  ],
+  recommended: 'Stop Claude after a crash',
+  why: 'Nothing keeps running behind your back.',
+}
+
+const GAPS_FLOW = `
+run_branch: pf/gaps
+nodes:
+  - id: check_findings
+    agent: Write the gaps as questions.
+    writes_questions: true
+  - id: decide
+    label: Gaps
+    result: gaps
+    ask: "{{check_findings.output}}"
+`
+
+test('an ask of gaps shows each gap with the recommended option first and "Leave it as it is" always there, as the last option', () => {
+  const repo = new TestRepo()
+  const left = { ...GAP, title: 'Names are hard to change', options: [...GAP.options, { label: 'Leave it as it is', explanation: 'Nothing changes.', needs_no_work: true }] }
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, left])}\n</questions>` }] })
+  repo.writeFlow('gaps', GAPS_FLOW)
+
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+
+  const asked = JSON.parse(repo.runFile('gaps', 'questions/run/decide-1.json'))
+  assert.equal(asked.result, 'gaps')
+  const labels = asked.questions.map((q: { options: { label: string }[] }) => q.options.map((o) => o.label))
+  assert.deepEqual(labels, [
+    ['Stop Claude after a crash', 'Only warn me', 'Leave it as it is'],
+    ['Stop Claude after a crash', 'Only warn me', 'Leave it as it is'],
+  ])
+  assert.equal(asked.questions[0].options[2].needs_no_work, true)
+  assert.deepEqual(asked.questions[0].diagram, GAP.diagram)
+  assert.equal(asked.questions[0].explain_more, GAP.explain_more)
+})
+
+test('a skipped gap has no decision: its answer is null, and the run goes on with the decisions there are', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }] })
+  repo.writeFlow('gaps', GAPS_FLOW)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+
+  answer(repo, 'gaps', 'run/decide-1', { answers: [null, 'Leave it as it is'] })
+  const r = repo.cli('resume', 'gaps')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(JSON.parse(readState(repo, 'gaps').nodes.decide.output!), [
+    { title: 'A crash leaves Claude running', answer: null },
+    { title: 'Names are hard to change', answer: 'Leave it as it is' },
+  ])
+})
+
+test('a question that can\'t be skipped can\'t be answered with null', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([{ ...GAP, can_skip: false }])}\n</questions>` }] })
+  repo.writeFlow('gaps', GAPS_FLOW)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+
+  answer(repo, 'gaps', 'run/decide-1', { answers: [null] })
+  const r = repo.cli('resume', 'gaps')
+
+  assert.notEqual(r.code, 0)
+  assert.equal(readState(repo, 'gaps').nodes.decide.status, 'failed')
+  assert.match(repo.runFile('gaps', 'events.log'), /answer unreadable · .*question 1 can't be skipped/)
+})
+
+test('a dry run prints each gap of a list it can read, and never waits', () => {
+  const repo = new TestRepo()
+  repo.write('gaps.json', JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change', question: 'Rename them now?' }]))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'gaps')
+  repo.writeFlow('gaps', `
+run_branch: pf/gaps
+nodes:
+  - id: check_findings
+    shell: cat gaps.json
+    dry_run: run
+  - id: decide
+    result: gaps
+    ask: "{{check_findings.output}}"
+`)
+
+  const r = repo.cli('start', 'gaps', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /A crash leaves Claude running: \*\*Today:\*\* Claude keeps working after a crash\./)
+  assert.match(r.stdout, /Names are hard to change: Rename them now\?/)
+})
