@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { TestRepo } from './test-repo.ts'
@@ -120,4 +120,22 @@ test('each of two repos with the same folder name lists and looks up only its ow
   assert.doesNotMatch(firstRuns.stdout, /hello/)
   assert.equal(lookedUp.code, 2)
   assert.match(lookedUp.stderr, /no run "hello"/)
+})
+
+test('a run home from before repo keys is still listed and looked up where it is', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const older = join(repo.home, NAMES.homeFolder, repo.name, 'hello')
+  renameSync(join(repo.runHome('hello'), '..'), join(older, '..'))
+  const state = JSON.parse(readFileSync(join(older, 'state.json'), 'utf8'))
+  delete state.version
+  delete state.repo
+  writeFileSync(join(older, 'state.json'), JSON.stringify(state))
+
+  const runs = repo.cli('runs')
+  const status = repo.cli('status', 'hello')
+
+  assert.match(runs.stdout, /hello/)
+  assert.equal(status.code, 0, status.stderr + status.stdout)
 })

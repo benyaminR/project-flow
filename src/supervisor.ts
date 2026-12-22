@@ -1,6 +1,6 @@
 // Process supervisor: every child runs in its own process group, its pid is recorded in run.json,
 // and it is killed TERM-then-KILL (after 5 s) on stop and timeout. It also powers `stop`,
-// the live-run guard (the run lock) and stray cleanup.
+// the live-run guard (the run claim) and stray cleanup.
 import { spawn } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -49,13 +49,13 @@ export function isAlive(pid: number): boolean {
   }
 }
 
-/** The pid in the run's lock file, if that process is alive. */
-export function readRunLockHolder(runHome: string): number | null {
-  const pid = readLockPid(join(runHome, 'lock'))
+/** The pid in the run's claim file, if that process is alive. */
+export function readRunClaimPid(runHome: string): number | null {
+  const pid = readClaimPid(join(runHome, 'claim'))
   return pid !== null && isAlive(pid) ? pid : null
 }
 
-function readLockPid(path: string): number | null {
+function readClaimPid(path: string): number | null {
   try {
     const pid = Number(readFileSync(path, 'utf8'))
     return Number.isInteger(pid) && pid > 0 ? pid : null
@@ -65,12 +65,12 @@ function readLockPid(path: string): number | null {
 }
 
 /**
- * Takes the run's lock for this process, so that a run never has two orchestrators. The lock file
- * appears whole, with its pid, or not at all; a lock whose holder is dead is taken over.
+ * Claims the run for this process, so that a run never has two orchestrators. The claim file
+ * appears whole, with its pid, or not at all; a claim whose orchestrator is dead is taken over.
  */
-export function takeRunLock(runHome: string): { ok: true } | { ok: false, pid: number } {
+export function claimRun(runHome: string): { ok: true } | { ok: false, pid: number } {
   mkdirSync(runHome, { recursive: true })
-  const path = join(runHome, 'lock')
+  const path = join(runHome, 'claim')
   const mine = `${path}.${process.pid}.tmp`
   writeFileSync(mine, String(process.pid))
   try {
@@ -81,38 +81,38 @@ export function takeRunLock(runHome: string): { ok: true } | { ok: false, pid: n
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
       }
-      const holder = readLockPid(path)
-      if (holder !== null && isAlive(holder)) return { ok: false, pid: holder }
-      removeStaleLock(path)
+      const claimant = readClaimPid(path)
+      if (claimant !== null && isAlive(claimant)) return { ok: false, pid: claimant }
+      removeDeadClaim(path)
     }
   } finally {
     unlinkSync(mine)
   }
 }
 
-/** Moves a dead holder's lock aside; one that turns out to be live after all (just taken by another) is put back. */
-function removeStaleLock(path: string): void {
+/** Moves a dead orchestrator's claim aside; one that turns out to be live after all (just taken by another) is put back. */
+function removeDeadClaim(path: string): void {
   const aside = `${path}.${process.pid}.stale`
   try {
     renameSync(path, aside)
   } catch {
     return // another process moved it first
   }
-  const pid = readLockPid(aside)
+  const pid = readClaimPid(aside)
   if (pid !== null && isAlive(pid)) {
     try {
       linkSync(aside, path)
     } catch {
-      // a third process holds it now
+      // a third process claimed it now
     }
   }
   unlinkSync(aside)
 }
 
-/** Lets go of the run's lock, if this process holds it. */
-export function releaseRunLock(runHome: string): void {
-  const path = join(runHome, 'lock')
-  if (readLockPid(path) === process.pid) unlinkSync(path)
+/** Lets go of the run's claim, if this process holds it. */
+export function releaseRunClaim(runHome: string): void {
+  const path = join(runHome, 'claim')
+  if (readClaimPid(path) === process.pid) unlinkSync(path)
 }
 
 function signalGroup(pid: number, signal: NodeJS.Signals): void {

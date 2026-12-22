@@ -1,4 +1,4 @@
-// Run store: owns the run home `~/.project-flow/<repo>-<hash>/<run-id>/` and its versioned state.json.
+// Run store: owns the run home `~/.project-flow/<repo key>/<run-id>/` and its versioned state.json.
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InputValue } from './flow.ts'

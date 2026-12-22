@@ -1,16 +1,16 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { SessionLauncher } from './agent.ts'
-import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey } from './git.ts'
+import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, STATE_VERSION } from './store.ts'
-import { isAlive, killStrays, readRunLockHolder, readRunProcesses, releaseRunLock, Supervisor, takeRunLock, type CommandResult } from './supervisor.ts'
+import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
 
@@ -21,6 +21,15 @@ export type StartResult = { ok: true, run: RunResult } | { ok: false, errors: st
 /** The folder holding every run home of this repo. */
 export function buildRunsRoot(repo: string): string {
   return join(buildHomeFolder(), readRepoKey(repo))
+}
+
+/**
+ * The folder that held this repo's run homes before they were kept apart by repo key: the repo's
+ * name alone. Its runs are still listed, looked up and resumed where they are; they are never moved,
+ * since their worktrees live inside.
+ */
+function buildOlderRunsRoot(repo: string): string {
+  return join(buildHomeFolder(), readRepoName(repo))
 }
 
 export async function startRun(
@@ -34,16 +43,22 @@ export async function startRun(
   }
   const runHome = join(buildRunsRoot(repo), runId)
   // A dry run writes nothing, so it can't clash with a run, live or not.
-  if (isDryRun) return startLockedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
-  const refusal = checkNoEarlierRun(runHome, runId)
+  if (isDryRun) return startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+  const refusal = checkNoEarlierRun(join(buildOlderRunsRoot(repo), runId), runId) ?? checkNoEarlierRun(runHome, runId)
   if (refusal) return refusal
-  const lock = takeRunLock(runHome)
-  if (!lock.ok) return { ok: false, errors: [buildLiveError(runId, lock.pid)] }
+  const claim = claimRun(runHome)
+  if (!claim.ok) return { ok: false, errors: [buildLiveError(runId, claim.pid)] }
   try {
     // Another start may have come and gone while this one looked.
-    return checkNoEarlierRun(runHome, runId) ?? await startLockedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+    return checkNoEarlierRun(runHome, runId) ?? await startClaimedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
   } finally {
-    releaseRunLock(runHome)
+    releaseRunClaim(runHome)
+    // A start that ended before writing anything leaves no empty run home behind.
+    try {
+      rmdirSync(runHome)
+    } catch {
+      // the run home holds the run
+    }
   }
 }
 
@@ -63,7 +78,7 @@ function checkNoEarlierRun(runHome: string, runId: string): { ok: false, errors:
   return { ok: false, errors: buildRunExistsErrors(earlier, runHome) }
 }
 
-async function startLockedRun(
+async function startClaimedRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void,
   runId: string, runHome: string, isDryRun: boolean, onStarted?: (runHome: string) => void,
 ): Promise<StartResult> {
@@ -229,20 +244,20 @@ export async function resumeRun(
   const resolved = resolveRun(repo, runArg)
   if (!resolved.ok) return resolved
   const { runHome } = resolved
-  const lock = takeRunLock(runHome)
-  if (!lock.ok) return { ok: false, errors: [buildLiveError(resolved.state.id, lock.pid)] }
+  const claim = claimRun(runHome)
+  if (!claim.ok) return { ok: false, errors: [buildLiveError(resolved.state.id, claim.pid)] }
   try {
-    return await resumeLockedRun(repo, runHome, isFlowChangeAccepted, sessionLauncher, onLinePrinted)
+    return await resumeClaimedRun(repo, runHome, isFlowChangeAccepted, sessionLauncher, onLinePrinted)
   } finally {
-    releaseRunLock(runHome)
+    releaseRunClaim(runHome)
   }
 }
 
-async function resumeLockedRun(
+async function resumeClaimedRun(
   repo: string, runHome: string, isFlowChangeAccepted: boolean, sessionLauncher: SessionLauncher, onLinePrinted?: (line: string) => void,
 ): Promise<StartResult> {
   const started = Date.now()
-  // Read again under the lock: another resume may have run it on since.
+  // Read again once claimed: another resume may have run it on since.
   const resolved = readRun(runHome)
   if (!resolved?.ok) return resolved ?? { ok: false, errors: [`${NAMES.cli}: run home ${runHome} has no state`] }
   const { state } = resolved
@@ -1182,10 +1197,10 @@ function buildRunExistsErrors(earlier: RunState, runHome: string): string[] {
   ]
 }
 
-/** The pid of the orchestrator driving this run, if it is alive: another process holding its lock, or the one that recorded it running. */
+/** The pid of the orchestrator driving this run, if it is alive: another process that claimed it, or the one that recorded it running. */
 export function readLiveOrchestratorPid(runHome: string, state: RunState): number | null {
-  const holder = readRunLockHolder(runHome)
-  if (holder !== null && holder !== process.pid) return holder
+  const claimant = readRunClaimPid(runHome)
+  if (claimant !== null && claimant !== process.pid) return claimant
   const pid = readRunProcesses(runHome)?.pid
   return state.status === 'running' && pid !== undefined && isAlive(pid) ? pid : null
 }
@@ -1231,7 +1246,7 @@ export function listAllRuns(): (StoredRun & { repoKey: string })[] {
   const home = buildHomeFolder()
   return listFolders(home)
     .flatMap((repoKey) => listFolders(join(home, repoKey)).map((id) => ({ repoKey, read: readRun(join(home, repoKey, id)) })))
-    // A run a newer project-flow wrote can't be shown; naming it says why.
+    // A run a newer project-flow wrote is left out: this one can't read it.
     .flatMap(({ repoKey, read }) => read?.ok ? [{ repoKey, runHome: read.runHome, state: read.state }] : [])
     .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
 }
@@ -1246,15 +1261,18 @@ export function lookUpRun(repoKey: string, runId: string): ResolveResult {
 
 /** Every run of this repo, newest first. */
 export function listRuns(repo: string): StoredRun[] {
-  const repoKey = readRepoKey(repo)
-  return listAllRuns().filter((r) => r.repoKey === repoKey)
+  const repoKeys = [readRepoKey(repo), readRepoName(repo)]
+  return listAllRuns().filter((r) => repoKeys.includes(r.repoKey))
 }
 
 export type ResolveResult = ({ ok: true } & StoredRun) | { ok: false, errors: string[] }
 
 /** `<run>` is optional when the repo has exactly one unfinished run. */
 export function resolveRun(repo: string, runArg?: string): ResolveResult {
-  if (runArg) return lookUpRun(readRepoKey(repo), runArg)
+  if (runArg) {
+    const isOlder = !existsSync(join(buildRunsRoot(repo), runArg, 'state.json')) && existsSync(join(buildOlderRunsRoot(repo), runArg, 'state.json'))
+    return lookUpRun(isOlder ? readRepoName(repo) : readRepoKey(repo), runArg)
+  }
   const runs = listRuns(repo)
   const unfinished = runs.filter((r) => r.state.status !== 'finished')
   if (unfinished.length === 1) return { ok: true, ...unfinished[0] }

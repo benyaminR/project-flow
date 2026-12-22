@@ -400,18 +400,18 @@ nodes:
   assert.equal(readState(repo).status, 'finished')
 })
 
-test('a lock left by a dead orchestrator doesn\'t block resume', { timeout: 60_000 }, async () => {
+test('a claim left by a dead orchestrator doesn\'t block resume', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', RESUMABLE_FLOW(repo.home))
   const live = repo.spawnCli('start', 'hello')
   await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
   live.child.kill('SIGKILL')
   await live.done
-  assert.ok(repo.runFileExists('hello', 'lock'), 'the dead orchestrator left its lock behind')
+  assert.ok(repo.runFileExists('hello', 'claim'), 'the dead orchestrator left its claim behind')
 
   const r = repo.cli('resume', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.equal(readState(repo).status, 'finished')
-  assert.equal(repo.runFileExists('hello', 'lock'), false, 'the lock is let go once the run ends')
+  assert.equal(repo.runFileExists('hello', 'claim'), false, 'the claim is let go once the run ends')
 })

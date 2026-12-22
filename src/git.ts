@@ -15,14 +15,22 @@ export function readRepoRoot(cwd: string): string {
   return runGit(cwd, 'rev-parse', '--show-toplevel')
 }
 
+/** The repo's name, the same from its main checkout and from any linked worktree. */
+export function readRepoName(repo: string): string {
+  const commonDir = readCommonDir(repo)
+  return basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
+}
+
 /**
  * The repo's key: its name and a hash of its full path, the same from its main checkout and from
  * any linked worktree, so two repos with the same folder name in different places stay apart.
  */
 export function readRepoKey(repo: string): string {
-  const commonDir = runGit(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-  const name = basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
-  return `${name}-${createHash('sha256').update(commonDir).digest('hex').slice(0, 8)}`
+  return `${readRepoName(repo)}-${createHash('sha256').update(readCommonDir(repo)).digest('hex').slice(0, 8)}`
+}
+
+function readCommonDir(repo: string): string {
+  return runGit(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
 }
 
 export function addRunWorktree(repo: string, worktree: string, branch: string, base: string): void {
