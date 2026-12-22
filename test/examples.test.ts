@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NAMES } from '../src/names.ts'
@@ -40,7 +40,8 @@ test('the Stone example flow loads with its own prompts, and its dry run walks e
  * The Stone example run for real: every tool it calls is a fake first on PATH (docker, npm, dotnet,
  * gh), git is real with a local bare remote, and every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt. With `$HOME/naming-red`, `npm run naming` fails once names were
- * fixed; with `$HOME/spec-review-fails`, the spec review session fails.
+ * fixed; with `$HOME/spec-review-fails`, the spec review session fails; with `$HOME/long-architecture`,
+ * the spec and architecture reports are too long to share one comment.
  */
 function stoneExampleRepo(): TestRepo {
   const repo = new TestRepo()
@@ -69,14 +70,7 @@ function stoneExampleRepo(): TestRepo {
   fake('docker', '#!/bin/sh\nexit 0\n')
   fake('dotnet', '#!/bin/sh\nexit 0\n')
   fake('npm', `#!/bin/sh\nif [ "$2" = naming ] && [ -f renamed.txt ] && [ -f ${h}/naming-red ]; then echo "orderNo breaks naming.md"; exit 1; fi\nexit 0\n`)
-  fake('gh', `#!/usr/bin/env node
-const { appendFileSync } = require('node:fs')
-const args = process.argv.slice(2)
-appendFileSync(${JSON.stringify(join(h, 'gh.jsonl'))}, JSON.stringify(args) + '\\n')
-if (args[0] === 'issue' && args[1] === 'view') console.log('A spec')
-if (args[0] === 'pr' && args[1] === 'list') console.log('[]')
-if (args[0] === 'pr' && args[1] === 'create') console.log('https://github.com/example/stone/pull/7')
-`)
+  fake('gh', FAKE_GH(h))
   writeFileSync(join(h, 'agent.mjs'), `
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 const h = ${JSON.stringify(h)}
@@ -93,22 +87,93 @@ if (/^Implement issue/.test(kind)) {
   console.log('Renamed orderNo to orderNumber.\\n\\n## Hard to change after release\\n\\n- The JSON field order_no (wire).')
 } else if (/^Review the completed run branch/.test(kind)) {
   if (existsSync(h + '/spec-review-fails')) process.exit(1)
-  console.log('## Spec review\\n\\nThe spec asks for a receipt; nothing sends one.')
+  const long = existsSync(h + '/long-architecture') ? '\\n\\n' + 'The spec review is long. '.repeat(1500) : ''
+  console.log('## Spec review\\n\\nThe spec asks for a receipt; nothing sends one.' + long)
 } else if (/^Review the architecture/.test(kind)) {
-  console.log('## Architecture\\n\\n1. Orders module, Strong: the total lives in two places.')
+  const long = existsSync(h + '/long-architecture') ? '\\n\\n' + 'The orders module is long. '.repeat(2000) : ''
+  console.log('## Architecture\\n\\n1. Orders module, Strong: the total lives in two places.' + long)
+} else if (/^Describe the change/.test(kind)) {
+  writeFileSync(h + '/describe-prompt', prompt)
+  console.log(DESCRIPTION)
 } else if (/^Check every finding/.test(kind)) {
   writeFileSync(h + '/check-prompt', prompt)
   const findings = prompt.match(/\`([^\`]*findings\\.md)\`/)[1]
   writeFileSync(findings, '## Minor points\\n\\n1. The total is computed twice.\\n\\n## Not real\\n\\n1. "No receipt": the receipt is sent in orders.txt.\\n')
   console.log('<questions>\\n' + JSON.stringify([GAP]) + '\\n</questions>')
 }
-`.replace('GAP', JSON.stringify(STONE_GAP)))
+`.replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
   repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
   return repo
 }
 
+/**
+ * A fake `gh` that keeps what GitHub would hold in `$HOME/github.json`: the pull requests and their
+ * comments. Every call is logged to `$HOME/gh.jsonl`. With `$HOME/github.json` written before the
+ * run, the run finds a PR and comments a previous run left.
+ */
+const FAKE_GH = (h: string): string => `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(join(h, 'gh.jsonl'))}, JSON.stringify(args) + '\\n')
+const file = ${JSON.stringify(join(h, 'github.json'))}
+const github = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { prs: [], comments: [], nextComment: 1001 }
+const save = () => writeFileSync(file, JSON.stringify(github, null, 2))
+const flag = (name) => args[args.indexOf(name) + 1]
+const field = () => { const f = args[args.indexOf('-f') + 1]; return f.slice(f.indexOf('=') + 1) }
+if (args[0] === 'issue' && args[1] === 'view') console.log('A spec')
+if (args[0] === 'pr' && args[1] === 'list') {
+  console.log(JSON.stringify(github.prs.filter((pr) => pr.state === 'open' && pr.head === flag('--head')).map((pr) => ({ number: pr.number, url: 'https://github.com/example/stone/pull/' + pr.number }))))
+}
+if (args[0] === 'pr' && args[1] === 'create') {
+  github.prs.push({ number: 7, head: flag('--head'), base: flag('--base'), state: 'open', title: flag('--title'), body: flag('--body') })
+  save()
+  console.log('https://github.com/example/stone/pull/7')
+}
+if (args[0] === 'pr' && args[1] === 'edit') {
+  const pr = github.prs.find((p) => String(p.number) === args[2])
+  pr.title = flag('--title'); pr.body = flag('--body')
+  save()
+}
+if (args[0] === 'api') {
+  const method = args.includes('-X') ? flag('-X') : 'GET'
+  const path = args.find((a) => a.startsWith('repos/'))
+  const onPr = path.match(/issues\\/(\\d+)\\/comments$/)
+  const one = path.match(/issues\\/comments\\/(\\d+)$/)
+  if (method === 'GET' && onPr) for (const c of github.comments.filter((c) => c.pr === Number(onPr[1]))) console.log(JSON.stringify({ id: c.id, body: c.body }))
+  if (method === 'POST' && onPr) { github.comments.push({ id: github.nextComment++, pr: Number(onPr[1]), body: field() }); save() }
+  if (method === 'PATCH' && one) { github.comments.find((c) => c.id === Number(one[1])).body = field(); save() }
+  if (method === 'DELETE' && one) { github.comments = github.comments.filter((c) => c.id !== Number(one[1])); save() }
+}
+`
+
+/** What GitHub holds after a run, as the fake `gh` kept it. */
+interface GitHub { prs: { number: number, head: string, base: string, state: string, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number }
+const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
+
+const STONE_DESCRIPTION = [
+  '## Summary',
+  '',
+  'Customers can now place an order.',
+  '',
+  '```diff',
+  '- browse the menu',
+  '+ browse the menu, then order',
+  '```',
+  '',
+  '## Evidence',
+  '',
+  '- **Tests:** every check of the full gate passes.',
+  '',
+  '## Merge Danger',
+  '',
+  '**Door:** two-way. Undoing it is one revert.',
+  '',
+  '**Blast Radius:** small. Only the order screen changes.',
+].join('\n')
+
 const STONE_GAP = {
   title: 'Customers can be charged twice',
+  summary: 'A second tap on Order sends the order again.',
   question: '**Today:** a second tap sends the order again.\n\n**Why it matters:** the customer pays twice.\n\nWhat should happen?',
   options: [
     { label: 'Ignore the second tap', explanation: 'One order, however often they tap.', diagram: ['Tap', 'Tap is ignored', 'One charge'] },
@@ -136,8 +201,8 @@ test('the Stone example fixes names before the other final reviews, and one chec
   const state = JSON.parse(repo.runFile(RUN_ID, 'state.json'))
   assert.equal(state.status, 'finished')
   // The names were fixed first, and kept because the full gate stayed green.
-  const finals = readFileSync(join(h, 'sessions'), 'utf8').split('\n').filter(Boolean).slice(-4).map((l) => l.split(' ').slice(0, 3).join(' '))
-  assert.deepEqual(finals, ['Fix the names', 'Review the completed', 'Review the architecture', 'Check every finding'])
+  const finals = readFileSync(join(h, 'sessions'), 'utf8').split('\n').filter(Boolean).slice(-5).map((l) => l.split(' ').slice(0, 3).join(' '))
+  assert.deepEqual(finals, ['Fix the names', 'Review the completed', 'Review the architecture', 'Check every finding', 'Describe the change'])
   assert.equal(repo.git('show', 'claude/project-stone-412:renamed.txt'), 'orderNo became orderNumber')
   // The checking session sees every report, what the item's own review did not fix, and the names hard to change.
   const prompt = readFileSync(join(h, 'check-prompt'), 'utf8')
@@ -149,12 +214,10 @@ test('the Stone example fixes names before the other final reviews, and one chec
   assert.match(repo.runFile(RUN_ID, 'reviews/101.md'), /Not fixed: the order total is computed twice/)
   // Its output is the gap list; the minor points and the findings that weren't real reach the PR.
   assert.deepEqual(JSON.parse(state.nodes.check_findings.output), [STONE_GAP])
-  const calls = readFileSync(join(h, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
-  const create = calls.find((c) => c[0] === 'pr' && c[1] === 'create')!
-  const body = create[create.indexOf('--body') + 1]
-  assert.match(body, /- \[ \] Customers can be charged twice/)
-  assert.match(body, /The total is computed twice\./)
-  assert.match(body, /"No receipt": the receipt is sent in orders\.txt\./)
+  const { prs: [pr], comments: [first] } = github(repo)
+  assert.match(pr.body, /- \[ \] \*\*1\. Customers can be charged twice\.\*\*/)
+  assert.match(first.body, /The total is computed twice\./)
+  assert.match(first.body, /"No receipt": the receipt is sent in orders\.txt\./)
 })
 
 test('in the Stone example, a red full gate undoes the renames, and a review that failed reaches the check and the PR as failed', { timeout: 120_000 }, () => {
@@ -175,7 +238,123 @@ test('in the Stone example, a red full gate undoes the renames, and a review tha
   assert.match(prompt, /renames were undone/)
   assert.match(prompt, /### Spec review — failed/)
   assert.match(prompt, /failed to run/)
+  assert.match(github(repo).prs[0].body, /\*\*Failed to run:\*\* the spec review\./)
+})
+
+test('the Stone example\'s PR description has the parts of the approved format, in order, and no file names, line numbers or reports', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [pr] = github(repo).prs
+  const body = pr.body
+  const parts = [
+    '**Not ready to merge: 1 gap needs your decision.**',
+    '## Summary\n\nCustomers can now place an order.',
+    '## Evidence',
+    '## To do',
+    '<details><summary><b>Settle them with Claude</b>',
+    '## Merge Danger\n\n**Door:** two-way. Undoing it is one revert.',
+    '<sub>Closes #412',
+  ]
+  assert.ok(body.startsWith(parts[0]), body)
+  const at = parts.map((part) => body.indexOf(part))
+  assert.ok(at.every((i) => i >= 0), `every part is there: ${JSON.stringify(at)}\n${body}`)
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'the parts are in order')
+  assert.doesNotMatch(body, /orders\.txt|:\d+\b|Orders module, Strong|The spec asks for a receipt|orderNo/)
+})
+
+test('in the Stone example\'s PR, each gap is one unticked checkbox, and Evidence names what nobody saw working, the review that failed and the number of minor points', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  writeFileSync(join(repo.home, 'spec-review-fails'), '')
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const body = github(repo).prs[0].body
+  const toDo = body.slice(body.indexOf('## To do'), body.indexOf('<details>'))
+  assert.equal(toDo, '## To do\n\n**Fix before merging**\n\n- [ ] **1. Customers can be charged twice.** A second tap on Order sends the order again.\n\n')
+  const evidence = body.slice(body.indexOf('## Evidence'), body.indexOf('## To do'))
+  assert.match(evidence, /- \*\*Tests:\*\* every check of the full gate passes\./)
+  assert.match(evidence, /- \*\*Not seen working:\*\* nobody has used the app with this change\./)
+  assert.match(evidence, /- \*\*Failed to run:\*\* the spec review\./)
+  assert.match(evidence, /- \*\*Minor points:\*\* 1, in the first comment\./)
+})
+
+test('the Stone example\'s first comment is folded and holds each gap\'s evidence under its number, the minor points, the disproved findings and the full reports', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const { comments } = github(repo)
+  assert.equal(comments.length, 1)
+  const [first] = comments
+  assert.equal(first.pr, 7)
+  const folds = [...first.body.matchAll(/<details><summary>(.*?)<\/summary>([\s\S]*?)<\/details>/g)].map((m) => ({ summary: m[1], text: m[2] }))
+  assert.deepEqual(folds.map((f) => f.summary), [
+    'Evidence for gap 1',
+    '1 minor point',
+    '1 finding that wasn\'t real',
+    'Naming fix',
+    'Spec review',
+    'Architecture review',
+  ])
+  assert.match(folds[0].text, /\*\*1\. Customers can be charged twice\.\*\*/)
+  assert.match(folds[0].text, /`orders\.txt:1`/)
+  assert.match(folds[0].text, /> orders/)
+  assert.match(folds[1].text, /1\. The total is computed twice\./)
+  assert.match(folds[2].text, /1\. "No receipt": the receipt is sent in orders\.txt\./)
+  assert.match(folds[3].text, /Renamed orderNo to orderNumber\./)
+  assert.match(folds[4].text, /The spec asks for a receipt; nothing sends one\./)
+  assert.match(folds[5].text, /1\. Orders module, Strong: the total lives in two places\./)
+})
+
+test('the Stone example\'s first comment continues in a second one when it is too long for GitHub', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  writeFileSync(join(repo.home, 'long-architecture'), '')
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const { comments } = github(repo)
+  assert.equal(comments.length, 2)
+  for (const c of comments) assert.ok(c.body.length <= 65_536, `a comment holds at most 65,536 characters: ${c.body.length}`)
+  assert.match(comments[0].body, /Evidence for gap 1/)
+  assert.match(comments[0].body, /continues in the next comment/)
+  assert.match(comments[1].body, /<summary>Architecture review<\/summary>[\s\S]*Orders module, Strong[\s\S]*The orders module is long\./)
+})
+
+test('running the Stone example again updates the open PR and its first comment instead of adding new ones', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  const h = repo.home
+  writeFileSync(join(h, 'long-architecture'), '')
+  assert.equal(repo.cli('start', 'stone', '--spec', '412').code, 0)
+  const before = github(repo)
+  assert.equal(before.comments.length, 2)
+  // Someone answers on the PR; then the run is removed as `start` says, and run again with shorter reports.
+  before.comments.push({ id: before.nextComment++, pr: 7, body: 'Looks good to me.' })
+  writeFileSync(join(h, 'github.json'), JSON.stringify(before))
+  const earlier = JSON.parse(repo.runFile(RUN_ID, 'state.json'))
+  repo.git('worktree', 'remove', '--force', earlier.worktree)
+  repo.git('branch', '-D', 'claude/project-stone-412')
+  spawnSync('git', ['--git-dir', join(h, 'origin.git'), 'branch', '-D', 'claude/project-stone-412'])
+  rmSync(repo.runHome(RUN_ID), { recursive: true })
+  rmSync(join(h, 'long-architecture'))
+  writeFileSync(join(h, 'gh.jsonl'), '')
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const after = github(repo)
+  assert.equal(after.prs.length, 1)
+  assert.match(after.prs[0].body, /\*\*1\. Customers can be charged twice\.\*\*/)
+  assert.deepEqual(after.comments.map((c) => c.id), [before.comments[0].id, before.comments[2].id], 'the first comment is kept, its second part removed, and the person\'s comment untouched')
+  assert.notEqual(after.comments[0].body, before.comments[0].body)
+  assert.match(after.comments[0].body, /<summary>Architecture review<\/summary>[\s\S]*Orders module, Strong/)
+  assert.doesNotMatch(after.comments[0].body, /continues in the next comment|is long\./)
+  assert.equal(after.comments[1].body, 'Looks good to me.')
   const calls = readFileSync(join(h, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
-  const create = calls.find((c) => c[0] === 'pr' && c[1] === 'create')!
-  assert.match(create[create.indexOf('--body') + 1], /## Reviews that failed to run\n\n- Spec review: failed/)
+  assert.ok(!calls.some((c) => c[1] === 'create' || c.includes('POST')), 'nothing new is added')
 })

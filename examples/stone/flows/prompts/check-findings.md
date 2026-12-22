@@ -67,6 +67,8 @@ Write each gap for someone who will not read the code. Plain words, no file name
 **Never estimate effort or time.** In the question format:
 
 - `"title"`: a short title that names the consequence, such as "Customers can be charged twice".
+- `"summary"`: one plain sentence for the pull request's to-do list, beside the title: what goes
+  wrong, for whom. No file names.
 - `"question"`: `**Today:**` what happens today, `**Why it matters:**` who notices or what it can
   cost, then the question to decide.
 - `"options"`: two or three, each with what choosing it results in as its `"explanation"` and its
@@ -88,7 +90,10 @@ List the gaps that should be fixed before merging first. If no finding is a gap,
 
 Write `{{run.home}}/findings.md`, in Markdown, for the pull request's first comment:
 
-- `## Minor points` — numbered, each in one or two sentences with its files and lines.
-- `## Not real` — numbered, each finding you disproved, which review reported it, and the reason.
+- `## Minor points` — numbered `1.`, `2.` …, each in one or two sentences with its files and lines.
+- `## Not real` — numbered `1.`, `2.` …, each finding you disproved, which review reported it, and
+  the reason.
+
+The pull request counts the numbered lines under each heading.
 
 Write `None found.` under a heading with nothing in it.

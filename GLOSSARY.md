@@ -53,7 +53,7 @@ The user's answer to a gap: one of its options, or their own words. A skipped ga
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:
-The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and reads it back, so a decision made on GitHub counts too.
+The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and never reads it back.
 _Avoid_: To-do list, task list
 
 **Flow error**:

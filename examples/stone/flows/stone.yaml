@@ -240,7 +240,12 @@ nodes:
     writes_questions: true
     continue_on_error: true
 
-  - id: pr                                   # push, open or update the PR; never auto-merge
+  # The summary with its sketch, what shows that it works, and the merge danger, in plain words.
+  - id: describe
+    agent: prompts/describe.md
+    continue_on_error: true
+
+  - id: pr                                   # push, open or update the PR and its first comment; never auto-merge
     when: "{{inputs.pr}}"
     shell: "node .project-flow/scripts/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
     env:
@@ -254,3 +259,5 @@ nodes:
       GAPS: "{{check_findings.output}}"                       # the list of questions, or empty
       GAPS_STATUS: "{{check_findings.status}}"
       FINDINGS: "{{run.home}}/findings.md"                    # minor points and disproved findings
+      DESCRIPTION: "{{describe.output}}"                      # Summary, Evidence and Merge Danger
+      DESCRIPTION_STATUS: "{{describe.status}}"
