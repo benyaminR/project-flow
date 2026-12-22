@@ -24,6 +24,10 @@ _Avoid_: Test agent, QA, design reviewer
 A way through the app that the user approves during planning: plain steps, each with what should be seen. The tester walks it once per run and it is not kept as a test suite.
 _Avoid_: Path, test case, scenario, journey, end-to-end test
 
+**Test setup**:
+The text file in a repo that says how to start its app on the developer's Mac and which test logins to use; the AI writes it and the user approves it once.
+_Avoid_: Repo config, test environment, profile
+
 **Question**:
 Something a run asks the user, either fixed in the flow or thought of by an agent while it works; work that doesn't need the answer continues.
 _Avoid_: Prompt, dialog, request
