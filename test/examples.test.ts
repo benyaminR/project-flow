@@ -141,6 +141,11 @@ if (args[0] === 'issue' && args[1] === 'create') {
   save()
   console.log('https://github.com/example/stone/issues/' + number)
 }
+if (args[0] === 'issue' && args[1] === 'edit') {
+  if (args.includes('--title')) viewed.title = flag('--title')
+  viewed.body = flag('--body-file') === '-' ? readFileSync(0, 'utf8') : flag('--body')
+  save()
+}
 if (args[0] === 'pr' && args[1] === 'list') {
   console.log(JSON.stringify(github.prs.filter((pr) => pr.state === 'open' && pr.head === flag('--head')).map((pr) => ({ number: pr.number, url: 'https://github.com/example/stone/pull/' + pr.number }))))
 }
@@ -474,12 +479,20 @@ function copyInto(repo: TestRepo, from: string, to: string): void {
   }
 }
 
+const GUIDED_PLAN = {
+  summary: 'Customers can export their orders as a CSV file.',
+  issues: [
+    { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] as string[] },
+    { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
+  ],
+}
+
 /**
  * The guided flow as a repo uses it: its own copy, with its gates filled in (each check passes) and
  * committed, and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt; the plan has two new issues, the second waiting for the first.
  */
-function guidedRepo({ isFilledIn = true } = {}): TestRepo {
+function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN } = {}): TestRepo {
   const repo = new TestRepo()
   const h = repo.home
   copyInto(repo, join(GUIDED, 'flows'), NAMES.flowsFolder)
@@ -495,15 +508,9 @@ function guidedRepo({ isFilledIn = true } = {}): TestRepo {
     issues: [{ number: 40, title: 'Spec: export orders', body: 'Customers can export their orders as a CSV file.', state: 'OPEN' }],
     prs: [], comments: [], nextComment: 1001,
   }))
-  const plan = {
-    summary: 'Customers can export their orders as a CSV file.',
-    issues: [
-      { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] },
-      { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
-    ],
-  }
   writeFileSync(join(h, 'agent.mjs'), `
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 const h = ${JSON.stringify(h)}
 const prompt = process.env.FAKE_CLAUDE_PROMPT
 const kind = prompt.split('\\n')[0]
@@ -517,8 +524,22 @@ if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
   console.log('Two issues: the CSV, then the button.')
 } else if (/^Implement issue #(\\d+)/.test(kind)) {
   const n = kind.match(/#(\\d+)/)[1]
-  writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
-  console.log('implemented')
+  // An issue with a wrong-plan-<n> file finds that the plan can't work, and asks that round.
+  if (existsSync(h + '/wrong-plan-' + n)) {
+    writeFileSync(h + '/asking', n)
+    writeFileSync(h + '/correction-path', prompt.match(/\`([^\`]*plan-corrections[^\`]*\\.json)\`/)[1])
+    console.log(readFileSync(h + '/wrong-plan-' + n, 'utf8'))
+  } else {
+    writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
+    console.log('implemented\\n<finished/>')
+  }
+} else if (/answered your questions/.test(prompt)) {
+  // The answer corrects the plan: the session writes the correction it was given in correction-<n>.json.
+  const n = readFileSync(h + '/asking', 'utf8')
+  mkdirSync(dirname(readFileSync(h + '/correction-path', 'utf8')), { recursive: true })
+  writeFileSync(readFileSync(h + '/correction-path', 'utf8'), readFileSync(h + '/correction-' + n + '.json', 'utf8'))
+  writeFileSync('issue-' + n + '.txt', 'built after the answer\\n')
+  console.log('implemented after the answer\\n<finished/>')
 } else if (/^Make the changes/.test(kind)) {
   writeFileSync('charged-once.txt', 'one tap, one charge\\n')
   console.log('## 1. Customers can be charged twice\\n\\nA test taps Order twice.')
@@ -655,4 +676,97 @@ test('the guided flow loads with its own prompts and scripts, and its dry run wa
   assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
   assert.deepEqual(repo.claudeSessions(), [])
   assert.equal(github(repo).issues!.length, 1)
+})
+
+/** A plan in which the button finds the plan wrong after the CSV is merged; the docs need only the CSV, and the icon waits for the button. */
+const WRONG_PLAN = {
+  summary: 'Customers can export their orders as a CSV file.',
+  issues: [
+    { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] as string[] },
+    { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
+    { id: 'icon', title: 'Export icon', body: '## What to build\n\nAn icon on the button.', depends_on: ['button'] },
+    { id: 'docs', title: 'Export docs', body: '## What to build\n\nA help page.', depends_on: ['csv'] },
+  ],
+}
+
+const WRONG_PLAN_ROUND = `The plan can't work as written.
+<questions>
+[{ "title": "The CSV is too big to download", "question": "**Why:** the orders reach 2 GB, which no browser downloads from a button.\\n\\nWhat should the export be?",
+   "options": [{ "label": "A link sent by email", "explanation": "The file is made in the background." }, { "label": "Leave the plan as it is", "explanation": "Large exports fail." }],
+   "recommended": "A link sent by email", "why": "It works for any size." }]
+</questions>`
+
+/** The guided run built up to the button's question: the CSV is merged, the button asks. */
+function guidedRunAskingAboutThePlan(): TestRepo {
+  const repo = guidedRepo({ plan: WRONG_PLAN })
+  writeFileSync(join(repo.home, 'wrong-plan-42'), WRONG_PLAN_ROUND)
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  return repo
+}
+
+test('in the guided flow, an issue that finds the plan wrong asks why, and the issues that do not need the answer go on while it is open', { timeout: 180_000 }, () => {
+  const repo = guidedRunAskingAboutThePlan()
+
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.status, 'waiting')
+  assert.equal(state.reason, 'question')
+  const items = state.nodes.build.items
+  assert.equal(items['41'].status, 'done')
+  assert.equal(items['44'].status, 'done', 'the docs need only the CSV, and are built while the question is open')
+  assert.equal(items['43'].status, 'pending', 'the icon waits for the button')
+  const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/42/implement-1.1.json'))
+  assert.equal(asked.questions[0].title, 'The CSV is too big to download')
+  assert.match(asked.questions[0].question, /\*\*Why:\*\*/)
+  // The building agent may ask, and is told to ask only when the plan can't work as written.
+  const implement = repo.claudeSessions().find((s) => /^Implement issue #42/.test(s.prompt))!
+  assert.match(implement.argv[implement.argv.indexOf('--append-system-prompt') + 1], /<finished\/>/)
+  assert.match(implement.prompt, /can't work as written/)
+  assert.match(implement.prompt, /ordinary choices/)
+})
+
+test('in the guided flow, the answer to a wrong plan updates the spec and its issues: an issue not yet built uses the new text, and a merged one gets a new issue that the run builds', { timeout: 240_000 }, () => {
+  const repo = guidedRunAskingAboutThePlan()
+  const before = github(repo).issues!.find((i) => i.number === 41)!.body
+  writeFileSync(join(repo.home, 'correction-42.json'), JSON.stringify({
+    why: 'The orders are too big to download from a button: they are sent as a link by email.',
+    spec: 'Customers can export their orders, sent to them as a link by email.',
+    issues: [
+      { number: 41, title: 'Orders as a link by email', body: '## What to build\n\nThe CSV made in the background, and a link to it sent by email.' },
+      { number: 42, title: 'Export button', body: '## What to build\n\nA button that sends the link.' },
+      { number: 43, title: 'Export icon', body: '## What to build\n\nAn envelope icon on the button.' },
+    ],
+  }))
+
+  const answers = join(repo.runHome(GUIDED_RUN), 'answers', '42')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, 'implement-1.1.json'), JSON.stringify({ answers: ['A link sent by email'] }))
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const issues = github(repo).issues!
+  const issue = (n: number) => issues.find((i) => i.number === n)!
+  assert.equal(issue(40).body, 'Customers can export their orders, sent to them as a link by email.')
+  assert.match(issue(42).body, /^## What to build\n\nA button that sends the link\./)
+  assert.match(issue(43).body, /^## What to build\n\nAn envelope icon on the button\./)
+  assert.match(issue(43).body, /## Parent\n\n#40/, 'the issue keeps its parent')
+  assert.match(issue(43).body, /## Blocked by\n\n- #42/, 'and what it waits for')
+  assert.equal(issue(41).body, before, 'the merged issue is not rewound')
+  assert.equal(issue(44).title, 'Export docs', 'an issue the answer does not change stays as it is')
+  const added = issue(45)
+  assert.equal(added.title, 'Orders as a link by email')
+  assert.match(added.body, /The CSV made in the background, and a link to it sent by email\./)
+  assert.match(added.body, /#41/, 'the new issue names the merged issue it changes')
+  assert.match(added.body, /## Parent\n\n#40/)
+
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.nodes.build.items['45'].status, 'done', 'the run picks up the new issue and builds it')
+  assert.equal(state.nodes.build.items['43'].status, 'done')
+  const icon = repo.claudeSessions().find((s) => /^Implement issue #43/.test(s.prompt))!
+  assert.match(icon.prompt, /An envelope icon on the button\./, 'the issue not yet built is built from the new text')
+  assert.doesNotMatch(icon.prompt, /An icon on the button\./)
+  assert.ok(repo.claudeSessions().some((s) => /^Implement issue #45/.test(s.prompt)))
+  assert.equal(repo.git('show', 'project-flow/spec-40:issue-41.txt'), 'built', 'nothing is rewound')
 })

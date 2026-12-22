@@ -28,6 +28,41 @@ Do not invent a new seam, and do not add a test project or suite.
   your own code computes them.
 - **Do not refactor as part of the loop.** A review session runs on this branch after you exit.
 
+## When the plan can't work as written
+
+You may ask the user, but only when the plan can't work as written: the spec or an issue asks for
+something that can't be built, contradicts itself, or would break what an earlier issue built. Say
+why in the question, plainly, with what you found, and offer the ways forward you see. **Never ask
+about ordinary choices**: where the issue is only ambiguous, decide, and record the assumption.
+
+The answer comes back as your next message, and corrects the plan. Before you build on, write what
+changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
+
+```json
+{
+  "why": "One sentence: what was wrong with the plan, and what the user decided.",
+  "spec": "The spec's whole new body, if the spec changes; leave it out otherwise.",
+  "issues": [
+    { "number": 12, "title": "Its title, or a new one", "body": "The issue's whole new body." }
+  ]
+}
+```
+
+- List every issue of the spec the answer changes, this one too, with its whole new body. Leave
+  out `## Parent` and `## Blocked by`: the run keeps them.
+- An issue already merged into `{{run.branch}}` is never rewound: the run opens a new issue with the
+  title and body you give it, and builds it later. Write that body as the change still to make.
+- If the answer changes nothing, write no file.
+
+Then apply it at once, so that the issues that start while you build already get the new text:
+
+```sh
+node .project-flow/scripts/guided/correct-plan.mjs {{inputs.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
+```
+
+It updates the spec and its issues on GitHub, and the plan. Don't edit them yourself any other way.
+If it fails, say so in your report and build on: the run applies the file again after you.
+
 ## You are not alone on this machine
 
 Other issues of this spec build at the same time, each in its own worktree, each running its gate.

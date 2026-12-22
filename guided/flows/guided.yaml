@@ -83,18 +83,26 @@ nodes:
     label: Gates
     gate: full
 
+  # The list is read again after each issue, so that an issue a corrected plan adds is built too.
   - id: build
     label: Build
     for_each: "{{issues.output}}"
+    reread: true
     concurrency: 3
     item_branch: "project-flow/spec-{{inputs.spec}}-{{item.id}}"
     catch_up: true
     catch_up_on_failure: [conflict]
     nodes:
+      # It may ask, only when the plan can't work as written; the answer corrects the plan.
       - id: implement
         agent: guided/implement.md
+        can_ask: true
         max_runs: 3
         timeout: 90m
+      # What the answer to a wrong plan changed goes to the spec and its issues on GitHub, and to the
+      # plan: issues not yet built take the new text, a merged one gets a new issue.
+      - id: correct_plan
+        shell: 'node .project-flow/scripts/guided/correct-plan.mjs {{inputs.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"'
       - id: unit_gate
         gate: unit
         retry_from: implement
@@ -122,6 +130,8 @@ nodes:
             gate: full
             on_failure: [reset]
             retry_from: implement
+          - id: built                        # merged for good: a corrected plan never rewinds it
+            shell: 'echo {{item.id}} >> "{{run.home}}/built"'
 
   # ---- Review -----------------------------------------------------------------------------------
   # Names that break the repo's rules are fixed first, without asking; a red full gate undoes them.
