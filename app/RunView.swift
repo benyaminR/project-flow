@@ -22,6 +22,15 @@ struct Count: Decodable, Equatable { let done, total: Int }
 struct ItemNode: Decodable, Equatable, Identifiable { let id, label, status: String; let runs: Int; let time: String; let logs: [String] }
 struct GraphItem: Decodable, Equatable, Identifiable {
   let id, title, status, now: String; let x, y: Double; let nodes: [ItemNode]; let waitsFor, then, near: [String]
+  /** What kind of item it is, such as a planning session's, and once it is done what was decided. */
+  let kind, decided: String?
+
+  /** What the box says under its name: what was decided, else what kind of session it is and where it is. */
+  var small: String {
+    if let decided { return decided }
+    let kinds = ["grilling": "Questions", "prototype": "Something to try", "research": "The AI looks this up", "task": "Only you can do this"]
+    return [kind.map { kinds[$0] ?? $0 }, now.isEmpty ? nil : now].compactMap { $0 }.joined(separator: " · ")
+  }
 }
 struct GraphEdge: Decodable, Equatable { let from, to: String; let x1, y1, x2, y2: Double; let gaveUp: Bool }
 struct Focus: Decodable, Equatable { let x, y, width, height: Double }
@@ -111,6 +120,17 @@ struct RunViewScreen: View {
         PlanApprovalView(helper: helper, repo: repo, run: run, open: plan).id(plan.id)
       } else if let changes = r.changes {
         ChangesAtWorkView(changes: changes)
+      } else if let g = r.graph, !r.questions.isEmpty {
+        // A map stays in view while you answer in a panel beside it.
+        HStack(spacing: 0) {
+          VStack(alignment: .leading, spacing: 0) { strip(r); progress(g); canvas(r) }
+          Divider()
+          ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+              ForEach(r.questions) { q in QuestionsView(helper: helper, repo: repo, run: run, open: q).id(q.id) }
+            }.padding(.horizontal, 26).padding(.vertical, 20)
+          }.frame(width: 430).background(Color(nsColor: .controlBackgroundColor))
+        }
       } else {
         if !r.questions.isEmpty {
           ScrollView {
@@ -120,14 +140,8 @@ struct RunViewScreen: View {
           }.frame(maxHeight: 420)
         }
         strip(r)
-        ScrollView([.horizontal, .vertical]) {
-          Group { if let g = r.graph { graph(g) } else { chain(r.nodes) } }
-            .padding(.horizontal, 28).padding(.vertical, 22).frame(minWidth: room.width, minHeight: room.height, alignment: .topLeading)
-        }
-        .scrollPosition($scroll)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; arrive(r) }
-        .onChange(of: r.graph?.focus) { arrive(r) }
-        .gesture(MagnifyGesture().onChanged { g in let from = pinchFrom ?? zoom; pinchFrom = from; zoom = min(2, max(0.3, from * g.magnification)) }.onEnded { _ in pinchFrom = nil })
+        if let g = r.graph { progress(g) }
+        canvas(r)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -152,6 +166,29 @@ struct RunViewScreen: View {
     .alert("The run couldn't continue", isPresented: Binding(get: { helper.continueErrors?.run == Picked(repo: repo, run: run) }, set: { if !$0 { helper.continueErrors = nil } })) {
       Button("OK", role: .cancel) {}
     } message: { Text(helper.continueErrors?.errors.joined(separator: "\n") ?? "") }
+  }
+
+  /** The graph, or the chain of a flow without a for-each, scrolled to what is running. */
+  func canvas(_ r: RunView) -> some View {
+    ScrollView([.horizontal, .vertical]) {
+      Group { if let g = r.graph { graph(g) } else { chain(r.nodes) } }
+        .padding(.horizontal, 28).padding(.vertical, 22).frame(minWidth: room.width, minHeight: room.height, alignment: .topLeading)
+    }
+    .scrollPosition($scroll)
+    .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0; arrive(r) }
+    .onChange(of: r.graph?.focus) { arrive(r) }
+    .gesture(MagnifyGesture().onChanged { g in let from = pinchFrom ?? zoom; pinchFrom = from; zoom = min(2, max(0.3, from * g.magnification)) }.onEnded { _ in pinchFrom = nil })
+  }
+
+  /** How far the items are: one segment per item, green once it is done, blue while it is at work. */
+  func progress(_ g: ItemGraph) -> some View {
+    HStack(spacing: 4) {
+      ForEach(g.items) { i in
+        Capsule().fill(i.status == "done" ? Color.green : ["running", "asking"].contains(i.status) ? Color.accentColor : Color(nsColor: .separatorColor)).frame(height: 5)
+      }
+    }
+    .frame(maxWidth: 640).padding(.horizontal, 28).padding(.top, 14)
+    .accessibilityElement().accessibilityLabel("\(g.items.filter { $0.status == "done" }.count) of \(g.items.count) done")
   }
 
   /** The flow's top-level nodes; clicking one that ran shows what came out of it. */
@@ -198,7 +235,7 @@ struct RunViewScreen: View {
         }
       }
       ForEach(g.items) { i in
-        Button { pick(.item(i.id)) } label: { Box(name: i.title, status: i.status, small: i.now, selected: selected == i.id) }
+        Button { pick(.item(i.id)) } label: { Box(name: i.title, status: i.status, small: i.small, selected: selected == i.id) }
           .buttonStyle(.plain).opacity(near.map { $0.contains(i.id) } ?? true ? 1 : 0.25).offset(x: i.x, y: i.y)
       }
     }
@@ -251,6 +288,7 @@ struct ItemPanel: View {
       VStack(alignment: .leading, spacing: 14) {
         VStack(alignment: .leading, spacing: 2) {
           Text(item.title).font(.title3.weight(.semibold))
+          if let decided = item.decided { Text(decided) }
           if !item.now.isEmpty { Text(item.now).foregroundStyle(["running", "gaveUp"].contains(item.status) ? statusColor(item.status) : Color.secondary) }
         }
         VStack(spacing: 8) {

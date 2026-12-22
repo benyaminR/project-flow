@@ -19,6 +19,24 @@ the plan before anything is built.
 - `file`: a file the user gave, its path in `path` and its text in `text`. There is no spec yet: you
   write it, from the file.
 - `link`: a link, in `url`. Read what it leads to. There is no spec yet: you write it.
+- `map`: a map that existed before the run, as `map`, `title` and `body`. There is no spec yet: you
+  write it, from the map below.
+
+## How it was planned
+
+What a grilling session settled with the user, when there was one; empty otherwise:
+
+```
+{{grill.output}}
+```
+
+The map it was planned on, as last read from GitHub, when it was planned on one; empty otherwise. Its
+closed tickets hold what was decided: read the map issue (`map`) and its tickets' answers with
+`gh issue view`, and write the spec from them.
+
+```json
+{{tickets.output}}
+```
 
 ## Ask until nothing is open
 
@@ -28,7 +46,8 @@ never with a tool.
 
 - **Ask only what changes the product**: what the user gets, what they see, and what is hard to
   change once it is released.
-- **Never ask what is already decided**: by the spec, the file, the link, the code, the repo's
+- **Never ask what is already decided**: by the spec, the file, the link, the grilling or the map
+  above, the code, the repo's
   `GLOSSARY.md`, `CONTEXT.md` or ADRs, or an earlier answer. Look it up instead of asking.
 - Give every question your recommendation and why.
 - **Decide the small things yourself**, and list each one as `decided` in the round, in one short

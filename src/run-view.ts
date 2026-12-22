@@ -28,6 +28,10 @@ export interface ViewItemNode { id: string, label: string, status: ViewStatus, r
  */
 export interface ViewItem {
   id: string, title: string, status: ViewStatus, now: string, x: number, y: number
+  /** What kind of item it is, as its list says (`kind`), such as a planning session's; null when it doesn't say. */
+  kind: string | null
+  /** Once it is done, what was decided, as its list says (`decided`); null otherwise. */
+  decided: string | null
   nodes: ViewItemNode[]
   /** The titles of the items it waits for, and of the items that come after it. */
   waitsFor: string[], then: string[]
@@ -196,8 +200,10 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
       : status === 'gaveUp' ? (failed ? `gave up at ${failed.label}` : 'gave up')
       : status === 'held' ? `held back by ${waitsFor.map((d) => titleOf(d, items)).join(', ')}`
       : ''
+    const textField = (name: string): string | null => typeof item.fields[name] === 'string' && item.fields[name] !== '' ? item.fields[name] as string : null
     return {
       id, title: titleOf(id, items), status, now, ...at.get(id)!, nodes,
+      kind: textField('kind'), decided: item.status === 'done' ? textField('decided') : null,
       waitsFor: waitsFor.map((d) => titleOf(d, items)), then: next.map((n) => titleOf(n, items)),
       near: [id, ...item.dependsOn.filter((d) => items[d] !== undefined), ...next],
     }
@@ -259,6 +265,15 @@ function sumRunTime(events: ParsedRunEvent[], item: string, node: string, nodeSt
 /** The log folder of each run of a node that has one. */
 function listLogFolders(runHome: string, item: string, node: string, runs: number): string[] {
   return Array.from({ length: runs }, (_, i) => buildLogFolderPath(runHome, item, node, i + 1)).filter((dir) => existsSync(dir))
+}
+
+/**
+ * Whether the run waits for you inside a for-each that reads its list again, such as a map of planning
+ * sessions: then what changed in the list since it was last read shows only once it is read again.
+ */
+export function isWaitingInGrowingList({ runHome, state }: StoredRun): boolean {
+  if (state.status !== 'waiting' || state.reason !== 'question') return false
+  return readFlowNodes(runHome).some((n) => 'for_each' in n && n.reread === true && state.nodes[n.id]?.status === 'asking')
 }
 
 /** The for-each the graph shows: the one at work, else the last one that has items, else the first. */

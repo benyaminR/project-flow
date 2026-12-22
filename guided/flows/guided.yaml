@@ -1,7 +1,8 @@
-# The guided flow: one run takes an idea, a file, a link or a spec issue to a merged pull request, and
-# stops only where you have to decide something.
+# The guided flow: one run takes an idea, a file, a link, a map or a spec issue to a merged pull request,
+# and stops only where you have to decide something.
 #
-# Plan: the planning session asks you until nothing that changes the product is open, and fills in
+# Plan: without a spec, you choose to plan on a map or in plain grilling, with the AI's suggestion. On a
+# map, each ticket gets its own session, and you choose which comes next. Then the planning session asks you until nothing that changes the product is open, and fills in
 # what is missing: the spec, when you start without one, and its issues, with their dependencies. The
 # spec and its issues are put on GitHub, and you approve the plan: start now, start later, or ask for
 # a change, also to an earlier answer. Nothing is built before that. Build: the latest main is brought in and the gates run, then each issue is
@@ -15,7 +16,7 @@
 # script paths are relative to the repo root.
 
 inputs:
-  start: { type: string, description: "What do you want to build? An idea in your own words, a file, a link, or a spec issue: its link or its number" }
+  start: { type: string, description: "What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number" }
 
 defaults:
   timeout: 45m
@@ -49,6 +50,61 @@ nodes:
     env:
       START: "{{inputs.start}}"
     dry_run: run
+
+  # Anything but a spec issue or a map: the AI suggests a map or plain grilling, and you choose.
+  - id: is_new
+    shell: 'case "{{read_start.output.from}}" in spec|map) echo false ;; *) echo true ;; esac'
+  - id: suggest
+    agent: guided/suggest.md
+    writes_questions: true
+    when: "{{is_new.output}}"
+  - id: choose_planning
+    label: Map or grilling
+    ask: "{{suggest.output}}"
+    when: "{{is_new.output}}"
+  - id: is_grilling
+    shell: "node .project-flow/scripts/guided/planning.mjs grilling"
+    env:
+      FROM: "{{read_start.output.from}}"
+      CHOICE: "{{choose_planning.output}}"
+  - id: grill                                # plain grilling: asks until nothing is open, or suggests a map
+    label: Grilling
+    agent: guided/grill.md
+    can_ask: true
+    when: "{{is_grilling.output}}"
+
+  # On a map: one ticket per decision on GitHub, each with a new session. The tickets are read again
+  # after each session, the next one is suggested, and any open, unblocked one can be chosen. When no
+  # ticket is open, the plan writes the spec.
+  - id: on_map
+    shell: "node .project-flow/scripts/guided/planning.mjs map"
+    env: &planning
+      FROM: "{{read_start.output.from}}"
+      CHOICE: "{{choose_planning.output}}"
+      GRILL: "{{grill.output}}"
+  - id: to_chart
+    shell: "node .project-flow/scripts/guided/planning.mjs chart"
+    env: *planning
+  - id: chart
+    label: Chart the map
+    agent: guided/chart.md
+    can_ask: true
+    when: "{{to_chart.output}}"
+  - id: tickets
+    shell: "node .project-flow/scripts/guided/read-map.mjs {{read_start.output.map}} {{run.home}}/map.json"
+    when: "{{on_map.output}}"
+  - id: map
+    label: Map
+    for_each: "{{tickets.output.tickets}}"
+    when: "{{on_map.output}}"
+    reread: true
+    choose_next: true
+    item_branch: "{{run.branch}}-ticket-{{item.id}}"
+    nodes:
+      - id: session
+        agent: guided/session.md
+        can_ask: true
+        timeout: 90m
 
   - id: plan                                 # asks until nothing is open, fills in only what is missing; builds nothing
     label: Plan
