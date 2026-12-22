@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. The web version for "Native or web: which one feels right?" (issue 47). Served by helper.mjs. -->
+<meta charset="utf-8"><title>Potluck</title><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#fbfbfa;--card:#fff;--ink:#1c1c1e;--mut:#6d6d72;--faint:#a9a9ae;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#4b8a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--faint:#74747a;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91}}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,system-ui,sans-serif;overflow:hidden;cursor:default}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left}button:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1{font-size:22px;line-height:1.25;margin:0 0 4px;font-weight:650;text-wrap:balance}h2{font-size:18px;line-height:1.25;margin:0 0 2px;font-weight:650}.mut{color:var(--mut)}
+#app{flex:1;min-height:0;display:flex}main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;padding:24px 28px 0}
+.act{background:var(--you);color:var(--bg);font-weight:600;padding:7px 14px;border-radius:8px;white-space:nowrap}.act:hover{filter:brightness(1.08)}.act:disabled{opacity:.5}
+.strip{display:flex;flex-wrap:wrap;gap:6px 18px;padding:16px 28px 0;font-size:13px}.strip span{display:inline-flex;gap:6px;align-items:center;color:var(--mut)}.strip .running,.strip .asking,.strip .gaveup{color:var(--ink);font-weight:600}
+.ic{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;font-style:normal;flex:none;border:1.5px solid var(--faint)}
+.ic.done{border-color:transparent;color:var(--ok);font-size:14px}.ic.running{border-color:var(--run);border-right-color:transparent;animation:sp 1.4s linear infinite}.ic.gaveup,.ic.asking{background:var(--you);border-color:var(--you);color:var(--bg);font-weight:700}.ic.held{border-style:dashed}
+@keyframes sp{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.ic.running{animation:none}}
+.t-running{color:var(--run)}.t-gaveup,.t-asking{color:var(--you)}
+.scroll{flex:1;min-height:0;overflow:auto;padding:22px 28px;overscroll-behavior:none}.canvas{position:relative}.canvas svg{position:absolute;inset:0;overflow:visible;pointer-events:none}
+.gn{position:absolute;width:182px;height:48px;display:flex;gap:9px;align-items:center;padding:0 11px;border-radius:10px;background:var(--card);border:1px solid var(--line);line-height:1.25;font-size:13px;transition:opacity .15s}
+button.gn:hover{border-color:var(--mut)}.gn small{display:block;font-size:12px}.gn.done{background:var(--bg);color:var(--mut)}.gn.running{border-color:var(--run);background:var(--runbg)}.gn.gaveup,.gn.asking{border-color:var(--you);background:var(--youbg)}
+.gn.pending,.gn.held{color:var(--mut)}.gn.held{border-style:dashed;border-color:var(--you)}.gn.sel{box-shadow:0 0 0 2px var(--ink)}.dim{opacity:.25}path{transition:opacity .15s}
+aside{width:320px;border-left:1px solid var(--line);background:var(--card);padding:24px 22px;overflow:auto;user-select:text}
+aside ul{list-style:none;margin:14px 0;padding:0}aside li{display:grid;grid-template-columns:22px 1fr auto;gap:8px;align-items:center;padding:4px 0}aside li.pending{color:var(--faint)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px}dt{color:var(--mut)}dd{margin:0}.fail{background:var(--youbg);border-radius:8px;padding:10px 12px;margin:12px 0}code{font-size:12px;display:block;margin-top:6px}
+#bar{display:flex;gap:12px;align-items:center;padding:8px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--mut)}#bar input{flex:1;min-width:60px;accent-color:var(--mut)}#bar button{border:1px solid var(--line);border-radius:6px;padding:2px 9px}#bar select{font:inherit}
+#gone{padding:20vh 0;margin:auto;text-align:center}
+</style>
+<div id="app"></div>
+<div id="bar"><b>PROTOTYPE</b><select aria-label="Scene"></select><button id="play">Pause</button><input type="range" aria-label="Time in the run" min="0" step="0.1"><button id="fit" title="Pinch also zooms">Fit</button></div>
+<script>
+const $=q=>document.querySelector(q),q=new URLSearchParams(location.search),id=Math.random().toString(36).slice(2),at=p=>`${p}?token=${q.get('token')}&id=${id}`
+const cmd=c=>fetch(at('/do'),{method:'POST',body:JSON.stringify(c)})
+let S,sel=null,zoom=1,fresh=true,dragging=false
+const ic=s=>`<i class="ic ${s}">${{done:'✓',gaveup:'!',asking:'?'}[s]||''}</i>`
+const small=n=>n.small||(n.small==null&&/running|asking/.test(n.status)&&n.text)?`<small class="t-${n.status}">${n.small||n.text}</small>`:''
+function html(){
+ const it=S.items.find(i=>i.id===sel),near=it&&new Set(it.near)
+ const g=S.items.length?`<div class="canvas" style="zoom:${zoom};width:${S.w}px;height:${S.h}px"><svg width="${S.w}" height="${S.h}">${S.edges.map(e=>`<path d="M${e.x1} ${e.y1}C${(e.x1+e.x2)/2} ${e.y1} ${(e.x1+e.x2)/2} ${e.y2} ${e.x2} ${e.y2}" fill="none" stroke="var(--${e.bad?'you':'edge'})" stroke-width="1.5" class="${it&&e.from!==sel&&e.to!==sel?'dim':''}"/>`).join('')}</svg>${S.items.map(i=>`<button data-item="${i.id}" class="gn ${i.status} ${i===it?'sel':near&&!near.has(i.id)?'dim':''}" style="left:${i.x}px;top:${i.y}px">${ic(i.status)}<span>${i.title}${small(i)}</span></button>`).join('')}</div>`
+ :`<div class="canvas" style="zoom:${zoom};height:${S.chain.length*68}px"><svg>${S.chain.slice(1).map((_,k)=>`<path d="M110 ${k*68+48}V${k*68+68}" stroke="var(--edge)" stroke-width="1.5"/>`).join('')}</svg>${S.chain.map((n,k)=>`<div class="gn ${n.status}" style="top:${k*68}px;width:220px">${ic(n.status)}<span>${n.title}${small(n)}</span></div>`).join('')}</div>`
+ return `<main><div class="top"><div><h1>${S.say}</h1><div class="mut">${S.sub}</div></div>${S.button?`<button class="act" data-act="${S.buttonItem??''}">${S.button}</button>`:''}</div>${S.strip.length?`<div class="strip">${S.strip.map(n=>`<span class="${n.status}">${ic(n.status)}${n.title}</span>`).join('')}</div>`:''}<div class="scroll">${g}</div></main>${it?panel(it):''}`}
+const panel=i=>`<aside><button data-close class="mut" style="float:right">Close</button><h2>${i.title}</h2><div class="t-${i.status}">${i.text}</div>${i.status==='gaveup'?`<div class="fail">Tried 3 times. The last try failed <b>unit_tests</b>:<code>expected 1 notification, got 2 (invite accepted twice)</code></div>${S.state==='waiting'?'<button class="act" disabled title="Not part of this prototype">Fix this</button>':'<div class="mut">You can fix it once the run pauses.</div>'}`:''}<ul>${i.steps.map(s=>`<li class="${s.status}">${ic(s.status)}<span>${s.title}${s.runs>1?` <span class="mut">ran ${s.runs} times</span>`:''}</span><span class="mut">${s.time}</span></li>`).join('')}</ul><dl>${i.waitsFor?`<dt>Waits for</dt><dd>${i.waitsFor}</dd>`:''}${i.then?`<dt>Then</dt><dd>${i.then}</dd>`:''}</dl></aside>`
+// patch in place, so hover, focus, scroll and spinners survive each update
+function patch(a,b){if(a.nodeType!==b.nodeType||a.nodeName!==b.nodeName)return a.replaceWith(b.cloneNode(true))
+ if(a.nodeType===3){if(a.data!==b.data)a.data=b.data;return}
+ for(const x of [...a.attributes])if(!b.hasAttribute(x.name))a.removeAttribute(x.name);for(const x of b.attributes)if(a.getAttribute(x.name)!==x.value)a.setAttribute(x.name,x.value)
+ const A=[...a.childNodes],B=[...b.childNodes];B.forEach((n,k)=>A[k]?patch(A[k],n):a.append(n.cloneNode(true)));A.slice(B.length).forEach(n=>n.remove())}
+function draw(){if(!S)return;const t=document.createElement('div');t.id='app';t.innerHTML=html();patch($('#app'),t)
+ document.title=(S.state==='waiting'?'(1) ':'')+S.name
+ const s=$('select');if(!s.options.length)s.innerHTML=S.scenes.map((n,k)=>`<option value="${k}">${n}`).join('');s.value=S.scene
+ $('#play').textContent=S.playing?'Pause':'Play';const r=$('#bar input');r.max=S.end;if(!dragging)r.value=S.t
+ if(fresh){fresh=false;document.activeElement?.closest(".gn")?.blur();zoom=1;draw();showRunning()}}
+function showRunning(){const c=$('.scroll'),r=S.items.filter(i=>/running|gaveup/.test(i.status));if(!r.length)return c.scrollTo(0,0)
+ const m=k=>(Math.min(...r.map(i=>i[k]))+Math.max(...r.map(i=>i[k])))/2;c.scrollTo(m('x')+119-c.clientWidth/2,m('y')+46-c.clientHeight/2)}
+function setZoom(z,x,y){const c=$('.scroll'),b=c.getBoundingClientRect();x=(x??b.left+b.width/2)-b.left;y=(y??b.top+b.height/2)-b.top;const n=Math.max(.3,Math.min(2,z)),k=n/zoom,l=(c.scrollLeft+x-28)*k-x+28,t=(c.scrollTop+y-22)*k-y+22;zoom=n;draw();c.scrollTo(l,t)}
+addEventListener('click',e=>{const b=e.target.closest('[data-item],[data-close],[data-act]');if(!b)return;const d=b.dataset;sel='close'in d?null:'act'in d?+d.act||null:sel===+d.item?null:+d.item;draw();if(sel)$('.gn.sel')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})})
+addEventListener('keydown',e=>{if(e.key==='Escape'){sel=null;draw()}})
+$('select').onchange=e=>{sel=null;fresh=true;cmd({scene:+e.target.value})}
+$('#play').onclick=()=>cmd({playing:!S.playing});$('#bar input').oninput=e=>{dragging=true;cmd({t:+e.target.value})};$('#bar input').onchange=()=>{dragging=false}
+$('#fit').onclick=()=>{const c=$('.scroll');if(zoom!==1){zoom=1;draw();showRunning()}else if(S.w)setZoom(Math.min(1,(c.clientWidth-56)/S.w,(c.clientHeight-44)/S.h))}
+addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();if(e.target.closest('.scroll'))setZoom(zoom*Math.exp(-e.deltaY/100),e.clientX,e.clientY)},{passive:false})
+let z0;addEventListener('gesturestart',e=>{e.preventDefault();z0=zoom});addEventListener('gesturechange',e=>{e.preventDefault();setZoom(z0*e.scale,e.clientX,e.clientY)})
+const live=new EventSource(at('/live'));live.onmessage=e=>{const n=JSON.parse(e.data);if(S&&n.scene!==S.scene)fresh=true;S=n;draw()}
+live.onerror=()=>{S=null;$('#app').innerHTML='<div id="gone"><h1>project-flow is not running</h1><div class="mut">Open the app again to bring this page back.</div></div>'}
+</script>
