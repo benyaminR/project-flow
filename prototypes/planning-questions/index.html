@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway, round 2. Question: "How does the app ask planning questions?" (issue 48). Double-click to open.
+The map stays in view; you answer beside it. Only questions that change the product are asked, small ones get a default.
+A session can also hand you something to try, look things up without you, or need you to do something.
+Made-up idea (a potluck app). Claude is faked; nothing is saved or sent. Round 1: round-1-four-variants.html
+Verdict: picked. -->
+<html lang="en"><meta charset="utf-8"><title>PROTOTYPE · planning on the map</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--card:#fff;--ink:#1c1c1e;--mut:#6d6d72;--faint:#a9a9ae;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#4b8a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--faint:#74747a;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1,h2,h3,p,ul{margin:0}h1{font-size:22px;font-weight:650;line-height:1.25;letter-spacing:-.01em}h2{font-size:20px;line-height:1.3;margin:4px 0 6px;text-wrap:balance}
+.mut{color:var(--mut)}.sm{font-size:13px}.link{color:var(--run)}.link:hover{text-decoration:underline}
+.go{background:var(--ink);color:var(--bg);font-weight:600;padding:9px 18px;border-radius:9px}.go:disabled{opacity:.3;cursor:default}.alt{padding:8px 16px;border-radius:9px;border:1px solid var(--edge)}.alt:disabled{opacity:.4;cursor:default}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:10px 12px;resize:vertical;min-height:44px;display:block}
+.chip{background:var(--runbg);color:var(--run);border-radius:6px;padding:1px 8px;font-size:13px}
+.rec{color:var(--ok);font-size:13px;font-weight:600;white-space:nowrap}.more{border-left:3px solid var(--line);padding-left:14px;color:var(--mut);margin:12px 0}
+.note{background:var(--runbg);border-radius:10px;padding:10px 14px;margin:12px 0}
+.ic{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;flex:none;border:1.5px solid var(--faint)}
+.ic.done{border-color:transparent;color:var(--ok);font-size:14px}.ic.now{background:var(--run);border-color:var(--run)}.ic.blocked{border-style:dashed}.ic.ai{border-color:var(--run);border-right-color:transparent;animation:s 1.3s linear infinite}
+@keyframes s{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.ic.ai{animation:none}}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 430px;min-height:100vh}.main{padding:28px 32px 90px;min-width:0}aside{background:var(--card);border-left:1px solid var(--line);padding:28px 26px 100px}
+.track{display:flex;gap:4px;margin:14px 0 26px;max-width:640px}.track i{height:5px;flex:1;border-radius:3px;background:var(--line)}.track .done{background:var(--ok)}.track .now{background:var(--run)}
+.cv{position:relative}.cv svg{position:absolute;left:0;top:0;pointer-events:none}
+.n{position:absolute;width:204px;height:94px;display:flex;gap:9px;align-items:center;padding:0 11px;font-size:13px;line-height:1.25;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.n small{display:block;font-weight:400;font-size:12px;color:var(--mut);margin-top:3px}.n .out{color:var(--run)}
+.n.done{background:transparent}.n.now{border-color:var(--run);background:var(--runbg);box-shadow:0 0 0 1px var(--run);font-weight:600}.n.blocked{color:var(--mut);border-style:dashed}button.n:hover{border-color:var(--ink)}
+.op{display:block;width:100%;padding:11px 0;border-top:1px solid var(--line)}.op .r{display:flex;gap:10px;align-items:baseline}.op i{width:13px;height:13px;border:1.5px solid var(--faint);border-radius:50%;flex:none;transform:translateY(2px)}.op.on i{border:4px solid var(--run)}.op b{font-weight:600;flex:1}.op .d{display:block;padding-left:23px;font-size:14px;color:var(--mut)}
+.qq{padding:6px 0 20px}.qq h2{font-size:18px}.qq+.qq{border-top:1px solid var(--edge);padding-top:18px}.send{position:sticky;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:14px 0 54px}
+.sec{border-top:1px solid var(--line);padding:12px 0;margin-top:0}.sec summary{cursor:pointer;font-weight:600}.sec .in{padding-top:8px}
+.ans{display:grid;grid-template-columns:1fr auto;gap:0 12px;width:100%;padding:6px 0;font-size:14px}.ans span:first-child{min-width:0}.ans small{display:block;color:var(--mut);font-size:13px}
+.thumb{display:flex;gap:14px;align-items:center;width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:12px 0}.thumb:hover{border-color:var(--ink)}.thumb u{display:block;width:34px;height:56px;border:2px solid var(--edge);border-radius:6px;background:repeating-linear-gradient(var(--line) 0 5px,transparent 5px 11px) 4px 8px/22px 38px no-repeat}
+/* the thing to try */
+.tabs{display:flex;gap:6px;margin:16px 0 22px;flex-wrap:wrap}.tabs button{padding:6px 14px;border-radius:8px;border:1px solid var(--line)}.tabs .on{border-color:var(--run);background:var(--runbg);font-weight:600}
+.phone{width:320px;height:590px;margin:0 auto;border:9px solid #1c1c1e;border-radius:42px;background:#fff;color:#222;overflow:auto;padding:26px 18px;font-size:14px;box-shadow:0 10px 40px #0002}
+.phone h3{font-size:22px;line-height:1.2}.phone p{color:#6b6b6b}.phone .it{display:flex;justify-content:space-between;align-items:center;padding:11px 0;border-bottom:1px solid #ececec}.phone .it button{color:#fff;background:#c2512f;border-radius:14px;padding:3px 12px;font-size:13px;font-weight:600}.phone .it em{font-style:normal;color:#5e8c61}
+.ring{position:relative;height:270px;margin:26px 0 10px}.ring:before{content:"";position:absolute;inset:60px 65px;border-radius:50%;background:#f4e7d8}.ring button,.ring span{position:absolute;width:74px;text-align:center;font-size:12px;line-height:1.2;transform:translate(-50%,-50%)}.ring b{display:grid;place-items:center;width:38px;height:38px;margin:0 auto 3px;border-radius:50%;background:#5e8c61;color:#fff}.ring button b{background:#fff;color:#c2512f;border:2px dashed #c2512f}
+@media(max-width:900px){.app{grid-template-columns:1fr}aside{border-left:0;border-top:1px solid var(--line)}.cv{overflow-x:auto}}
+#bar{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);background:#111;color:#fff;border:1px solid #444;border-radius:12px;padding:5px 10px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:max-content;max-width:96vw}#bar button{padding:2px 8px;border-radius:7px;color:#fff}#bar .on{background:#fff;color:#111}
+</style>
+<div id="app"></div><div id="bar"></div><input type="file" id="file" hidden multiple>
+<script>
+const IDEA='Let friends plan a potluck together in the app: who comes, and who brings what.'
+const Q=(id,q,why,more,o,x={})=>({id,q,why,more,o,...x})
+// kind: ask = questions, try = something to look at, ai = the AI looks it up alone, you = something only the user can do
+const SESS=[
+{id:'links',kind:'ai',t:'Can an invite link open the app?',deps:[],gist:'Yes. Without the app, it opens a web page.',out:'Findings'},
+{id:'join',kind:'ask',t:'Who can join a potluck?',deps:['links'],defs:['An invite link works until the potluck is over.','Names are shown, never phone numbers.'],qs:[
+ Q('acc','Can someone join without an account?','This decides whether your friends need the app at all.','You send the link to ten people. Two have the app. Do the other eight have to sign up before they can say “I bring salad”?',[['Yes, a name is enough','They answer on a web page. That page has to be built too.'],['No, they sign up first','Less to build, but some friends will not bother.']]),
+ Q('edit','Who can change the date and the place?','A shared plan needs someone in charge, or nobody.','It rains and someone wants to move it indoors. Can they, or do they have to ask the host?',[['Only the host','Guests can write a comment.'],['Everyone who joined','Nobody has to wait, but plans can change under you.']]),
+ Q('plus','Can a guest bring someone along?','Partners and children need food too.','Ben joins and brings his two kids. Does the app know that twelve people are coming, or only ten?',[['Yes, they say how many','The list can say “for 12 people”.'],['No, everyone joins alone','Simpler, but small children do not have a phone.']])]},
+{id:'push',kind:'you',t:'Allow notifications at Apple',deps:[],gist:'Done. The key works.',steps:['Open your Apple developer account','Make a key for push notifications','Drop the key file here']},
+{id:'bring',kind:'ask',t:'How do people decide who brings what?',deps:['join'],defs:['Two people may bring the same dish.','Amounts are free text, such as “for 6”.'],qs:[
+ Q('list','Does the host make a list, or do guests add what they like?','This is the heart of the feature.','With a list, someone sees “dessert is still missing”. Without one, you may end up with five salads.',[['The host makes a list, guests can add to it','You see what is missing, and surprises are still welcome.'],['Only guests add things','Nothing to prepare, but nobody sees what is missing.'],['The app suggests a list','From the number of guests. The most work to build.']])]},
+{id:'page',kind:'try',t:'How does the potluck page look?',deps:['bring'],out:'Prototype'},
+{id:'cancel',kind:'ask',t:'What if someone cancels?',deps:['bring','push'],defs:['You can cancel until the potluck starts.'],qs:[
+ Q('gone','Someone cancels. What happens to their dish?','It may be the day before, and it may be the main course.','Anna was bringing the lasagna. She is ill. Who finds out, and how?',[['It is missing again, and everyone hears about it','Someone else can take it.'],['Only the host is told','Calmer, but the host has to fix it.']])]}]
+const TRY=[['By dish','See at once what is missing.'],['By person','See who comes, then what they bring.'],['The table','Everyone sits around it. Empty seats are missing dishes.']]
+const PLAN={get:['Make a potluck and share a link.','Friends join with just a name.','A list shows what is still missing.','If someone cancels, their dish is open again.'],
+ iss:[['a','Make a potluck',[]],['b','Invite with a link',['a']],['c','List of dishes',['a']],['d','Join on the web page',['b']],['e','Potluck page',['c']],['f','Cancel, and tell the others',['d','e']]],
+ paths:[['Plan one and invite','Make a potluck, add four dishes, share the link.'],['Bring something','Open the link, enter a name, take the dessert.'],['Cancel','Cancel, and see the dessert missing again.']]}
+let S,timers=[]
+const fresh=()=>({stage:'start',sid:null,ans:{},fin:new Set(),defs:{},edit:null,in:{},draft:'',files:[],tab:0,round:1,rounds:[''],pick:null,view:false,chg:null,rev:null,ticks:0})
+const by=id=>SESS.find(s=>s.id===id),e=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';')
+const ready=s=>s.deps.every(d=>S.fin.has(d))
+const st=s=>S.fin.has(s.id)?(S.sid===s.id?'done now':'done'):!ready(s)?'blocked':s.kind==='ai'?'ai':S.sid===s.id?'now':'open'
+const allQ=SESS.flatMap(s=>s.qs||[]),lab=q=>{const a=S.ans[q.id];return a.o!=null?q.o[a.o][0]+(a.text?' ('+e(a.text)+')':''):'“'+e(a.text||'see the file')+'”'}
+const round=()=>S.edit?[allQ.find(x=>x.id===S.edit)]:(by(S.sid)?.qs||[]).filter(x=>!S.ans[x.id])
+const has=x=>{const a=S.in[x.id];return a&&(a.o!=null||!!a.text?.trim())}
+const later=(f,ms=1500)=>timers.push(setTimeout(()=>{f();draw()},ms))
+const blank=()=>Object.assign(S,{in:{},draft:'',files:[],edit:null,chg:null})
+const open=()=>SESS.filter(s=>st(s)==='open')
+function finish(id){S.fin.add(id);if(S.fin.size===SESS.length)S.stage='plan'}
+function think(then){S.busy=true;draw();later(()=>{S.busy=false;then()})}
+const act={
+ start(){S.stage='map';S.sid='push';later(()=>{S.fin.add('links');S.toast=by('links')},3500);draw()},
+ go(id){if(S.busy)return;blank();S.sid=id;S.toast=null;const s=by(id);S.view=s.kind==='try'&&!S.fin.has(id);if(s.kind==='try')S.stage='map';draw();scrollTo(0,0)},
+ put(id,k,v){S.in[id]={...S.in[id],[k]:v};draw()},pick(id,i){act.put(id,'o',S.in[id]?.o===+i?null:+i)},more(id){act.put(id,'more',!S.in[id]?.more)},own(id){act.put(id,'own',true);document.querySelector(`[data-t="${id}"]`)?.focus()},rest(){round().forEach(x=>{if(!has(x))S.in[x.id]={...S.in[x.id],o:0}});draw()},file(){document.getElementById('file').click()},
+ send(){const l=round();if(!l.every(has))return;l.forEach(x=>{const a=S.in[x.id];S.ans[x.id]={o:a.o??null,text:(a.text||'').trim()}});blank();think(()=>{if(!S.fin.has(S.sid))finish(S.sid);else if(S.fin.size===SESS.length){S.stage='plan';S.rev='your changed answer'}})},
+ edit(id){S.stage='map';blank();S.edit=id;S.sid=SESS.find(s=>s.qs?.some(x=>x.id===id)).id;const a=S.ans[id];S.in[id]={o:a.o,text:a.text,own:!!a.text};draw()},
+ cancel(){blank();if(S.fin.size===SESS.length)S.stage='plan';draw()},
+ tick(){S.ticks++;if(S.ticks===3)finish('push');draw()},
+ tab(i){S.tab=+i;draw()},view(){S.view=!S.view;S.stage==='plan'&&(S.peek=!S.peek);draw()},
+ round(i){S.round=+i;draw()},
+ again(){if(!S.draft.trim())return;const t=S.draft.trim();S.draft='';think(()=>{S.rounds.push(t);S.round=S.rounds.length})},
+ use(){S.pick={tab:S.tab,round:S.round,note:S.draft.trim()};S.view=false;S.draft='';finish('page');draw()},
+ chg(k){S.chg=S.chg===k?null:k;S.draft='';draw();document.querySelector('textarea')?.focus()},
+ def(k){if(!S.draft.trim())return;S.defs[k]=S.draft.trim();blank();draw()},
+ revise(){if(!S.draft.trim())return;const r=`“${e(S.draft)}”`;blank();think(()=>S.rev=r)},
+ build(l){S.stage=l?'later':'built';draw()},plan(){S.stage='plan';draw()},
+ scene(i){timers.forEach(clearTimeout);timers=[];S=fresh();SC[i][1]();S.scene=+i;draw();scrollTo(0,0)}}
+const pre=(...f)=>{S.stage='map';f.forEach(id=>{S.fin.add(id);by(id).qs?.forEach(x=>S.ans[x.id]={o:0,text:''})});if(f.includes('page'))S.pick={tab:0,round:1,note:''}}
+const SC=[['Start',()=>{}],['A question',()=>{pre('links','push');S.sid='join'}],['Something to try',()=>{pre('links','push','join','bring');S.sid='page';S.view=true}],['After you picked',()=>{pre('links','push','join','bring','page');S.sid='page'}],['Approve the plan',()=>{pre(...SESS.map(s=>s.id));S.stage='plan'}]]
+// ---------- pieces ----------
+const box=(ph)=>`<textarea data-d placeholder="${ph}" aria-label="${ph}">${e(S.draft)}</textarea>`
+function graph(ns){
+ const m={};ns.forEach(n=>m[n.id]=n);const col=n=>n.c??=n.deps.length?1+Math.max(...n.deps.map(d=>col(m[d]))):0,rows=[];ns.forEach(n=>{col(n);n.y=rows[n.c]=(rows[n.c]??-1)+1})
+ const W=226,H=132,k=Math.max(...rows)+1,w=k*W-18,h=rows.length*H-38,x=n=>(n.y+(k-1-rows[n.c])/2)*W,y=n=>n.c*H
+ return`<div class="cv" style="height:${h+6}px"><svg width="${w}" height="${h}">${ns.flatMap(n=>n.deps.map(d=>{const a=m[d],x1=x(a)+102,y2=y(n),y0=y2-38,x2=x(n)+102;return`<path d="M${x1} ${y(a)+94}V${y0}C${x1} ${y0+19} ${x2} ${y0+19} ${x2} ${y2}" fill="none" stroke="var(--edge)" stroke-width="1.5"/>`})).join('')}</svg>${ns.map(n=>`<${n.a?`button data-a="${n.a}"`:'div'} class="n ${n.cls}" style="left:${x(n)}px;top:${y(n)}px">${n.html}</${n.a?'button':'div'}>`).join('')}</div>`}
+const gist=s=>s.kind==='ask'?s.qs.map(lab).join('. '):s.kind==='try'?`You picked “${TRY[S.pick.tab][0]}”`:s.gist
+const cut=t=>t.length>46?t.slice(0,44).replace(/\s\S*$/,'')+'…':t
+const what=s=>{const k=st(s);if(k.startsWith('done'))return`<small>${cut(gist(s))}</small>${s.out?`<small class="out">${s.out}</small>`:''}`
+ return`<small>${k==='blocked'?({ask:'Questions, later',try:'Something to try, later'})[s.kind]:({ask:s.qs?.length===1?'1 question':s.qs?.length+' questions',try:'3 versions to try',ai:'The AI is looking this up',you:'Something only you can do'})[s.kind]}</small>`}
+function map(){
+ const ns=SESS.map(s=>{const k=st(s);return{id:s.id,deps:s.deps,cls:k,a:k==='blocked'||k==='ai'?'':'go:'+s.id,html:`<span class="ic ${k}">${k.startsWith('done')?'✓':''}</span><span>${s.t}${what(s)}</span>`}})
+ ns.push({id:'plan',deps:['page','cancel'],cls:'blocked',html:'<span class="ic blocked"></span><span>Approve the plan</span>'})
+ const n=open().filter(s=>s.id!==S.sid).length
+ return`<h1>${S.fin.size} of ${SESS.length} decided</h1><div class="track">${SESS.map(s=>`<i class="${S.fin.has(s.id)?'done':st(s)==='now'?'now':''}"></i>`).join('')}</div>${graph(ns)}`}
+const phone=t=>{const D=[['Lasagna','Anna'],['Green salad','Ben'],['Bread',''],['Dessert',''],['Drinks','Mia']],b='<button data-a="noop">I bring it</button>',h='<h3>Summer potluck</h3><p>Saturday, 6 pm, at Ben’s</p>'
+ return`<div class="phone">${h}${t===0?`<p style="margin:16px 0 4px;color:#c2512f;font-weight:600">2 things are still missing</p>${[...D].sort((a,b)=>!!a[1]-!!b[1]).map(d=>`<div class="it"><span>${d[0]}</span>${d[1]?`<em>${d[1]}</em>`:b}</div>`).join('')}`:t===1?`<p style="margin:16px 0 4px">4 people are coming</p>${[['Anna','Lasagna'],['Ben','Green salad'],['Mia','Drinks'],['You','']].map(d=>`<div class="it"><b>${d[0]}</b>${d[1]?`<em>${d[1]}</em>`:'<button data-a="noop">Choose a dish</button>'}</div>`).join('')}<p style="margin-top:14px">Still missing: bread, dessert</p>`:`<div class="ring">${D.map((d,i)=>{const a=i/5*6.283-1.57,p=`left:${50+38*Math.cos(a)}%;top:${50+40*Math.sin(a)}%`;return d[1]?`<span style="${p}"><b>${d[1][0]}</b>${d[0]}</span>`:`<button data-a="noop" style="${p}"><b>+</b>${d[0]}</button>`}).join('')}</div><p style="text-align:center">Tap an empty seat to bring something</p>`}</div>`}
+const tryView=()=>`<div class="bar"><button class="link" data-a="view">‹ Back to the map</button><span class="sp"></span><button class="link sm" data-a="noop">Open in browser</button></div><div class="tabs" role="tablist">${TRY.map((t,i)=>`<button role="tab" aria-selected="${S.tab===i}" class="${S.tab===i?'on':''}" data-a="tab:${i}">${t[0]}</button>`).join('')}${S.rounds.length>1?`<span class="sp"></span>${S.rounds.map((r,i)=>`<button class="${S.round===i+1?'on':''}" data-a="round:${i+1}">Round ${i+1}</button>`).join('')}`:''}</div>${phone(S.tab)}`
+const defaults=(ids)=>{const l=ids.flatMap(id=>(by(id).defs||[]).map((d,i)=>[id+i,d]));return l.length?`<details class="sec" ${l.some(x=>x[0]===S.chg)?'open':''}><summary>${l.length} small ${l.length===1?'thing':'things'} I decided for you</summary><div class="in">${l.map(([k,d])=>`<button class="ans" data-a="chg:${k}"><span>${e(S.defs[k]||d)}</span><span class="link">Change</span></button>${S.chg===k?`${box('What should it be instead?')}<div class="bar" style="margin:8px 0"><button class="go" data-a="def:${k}">Save</button></div>`:''}`).join('')}</div></details>`:''}
+const answers=ids=>ids.flatMap(id=>by(id).qs||[]).filter(x=>S.ans[x.id]).map(x=>`<button class="ans" data-a="edit:${x.id}"><span><small>${x.q}</small>${lab(x)}</span><span class="link">Change</span></button>`).join('')
+const thumb=()=>`<button class="thumb" data-a="view"><u></u><span><b>${TRY[S.pick.tab][0]}</b><br><span class="mut sm">${S.pick.note?'With your note: “'+e(S.pick.note)+'”':'The version you picked'}. Click to open.</span></span></button>`
+const next=()=>{const n=open()[0],w=SESS.find(s=>st(s)==='ai');return n?`<button class="go" data-a="go:${n.id}">Next: ${n.t}</button>`:w?'<p class="mut">Nothing needs you right now. The AI is still looking something up.</p>':''}
+function panel(){
+ const s=by(S.sid)
+ if(S.busy)return`<div class="bar"><span class="ic ai"></span><h2 style="margin:0">${s?.kind==='try'&&!S.fin.has('page')?'Making new versions':'Working your answer in'}</h2></div><p class="mut" style="margin-top:8px">You can close the app and come back.</p>`
+ const toast=S.toast?`<div class="note sm"><b>${S.toast.t}</b> ${S.toast.gist} ${open().filter(x=>x.id!==S.sid).length?'The next session is ready on the map.':''}</div>`:''
+ if(s.kind==='you'&&!S.fin.has(s.id))return toast+`<p class="sm mut">Only you can do this</p><h2>${s.t}</h2><p class="mut">Apple only lets you do this yourself. Everything else goes on meanwhile.</p><div style="margin:14px 0">${s.steps.map((x,i)=>`<div class="ans" style="padding:9px 0;border-top:1px solid var(--line)"><span class="${i<S.ticks?'mut':''}">${i+1}. ${x}</span>${i<S.ticks?'<span class="rec">Done</span>':i===S.ticks?'<button class="link" data-a="tick">Done</button>':''}</div>`).join('')}</div>`+(open().length>1?`<p class="mut sm">No hurry. You can pick another session on the map.</p>`:'')
+ if(s.kind==='try'&&!S.fin.has(s.id))return`<p class="sm mut">${s.t}</p><h2>Which one feels right?</h2><p class="mut">These really work, so click around.</p>${S.round>1?`<div class="note sm">Round ${S.round}, after you said: “${e(S.rounds[S.round-1])}”</div>`:''}<div style="margin:14px 0 8px">${TRY.map((t,i)=>`<button class="op ${S.tab===i?'on':''}" data-a="tab:${i}"><span class="r"><i></i><b>${t[0]}</b></span><span class="d">${t[1]}</span></button>`).join('')}</div>${box('What would you change?')}<div class="bar" style="margin-top:12px"><button class="go" data-a="use">Use “${TRY[S.tab][0]}”</button><button class="alt" data-a="again" data-txt>Make new versions</button></div>${S.view?'':'<p style="margin-top:14px"><button class="link" data-a="view">Open the versions</button></p>'}`
+ const l=round()
+ if(l.length){const n=l.filter(has).length
+  return toast+`<p class="sm mut">${s.t}</p>${l.map((x,i)=>{const a=S.in[x.id]||{};return`<section class="qq"><h2>${l.length>1?i+1+'. ':''}${x.q}</h2><p class="mut sm">${a.more?x.more:x.why} <button class="link" data-a="more:${x.id}">${a.more?'Less':'Explain more'}</button></p><div style="margin:10px 0 0">${x.o.map((o,k)=>`<button class="op ${a.o===k?'on':''}" data-a="pick:${x.id}:${k}" aria-pressed="${a.o===k}"><span class="r"><i></i><b>${o[0]}</b>${k?'':'<span class="rec">Recommended</span>'}</span><span class="d">${o[1]}</span></button>`).join('')}</div>${a.own?`<textarea data-t="${x.id}" placeholder="In your own words" aria-label="In your own words">${e(a.text||'')}</textarea>`:`<button class="link sm" style="padding-left:23px" data-a="own:${x.id}">${a.o==null?'Answer in my own words':'Add something'}</button>`}</section>`}).join('')}
+  <div class="send"><div class="bar"><button class="go" data-a="send" data-need>${S.edit?'Save':l.length>1?'Send all '+l.length+' answers':'Send'}</button>${l.length>1?`<button class="link" data-a="rest" data-rest>Take your recommendation for the rest</button>`:''}${S.edit?'<button class="mut" data-a="cancel">Keep my old answer</button>':`<button class="link" data-a="file">Attach a file</button>`}</div>${S.files.map(f=>`<span class="chip">${e(f)}</span> `).join('')}</div>`}
+ return toast+`<p class="sm mut">Decided</p><h2>${s.t}</h2>${s.kind==='try'?thumb()+`<p class="mut sm">This is the design now. It goes into the plan, the build works towards it, and the tester compares with it.</p>`:s.kind==='ask'?answers([s.id]):`<p>${s.gist}</p>${s.out?`<button class="thumb" data-a="noop"><u></u><span><b>${s.out}</b><br><span class="mut sm">One page, with sources. Click to read.</span></span></button>`:''}`}<div style="margin:18px 0 24px">${next()}</div>${defaults([s.id])}`}
+function plan(){
+ const issue=S.chg?.startsWith('issue')?PLAN.iss[S.chg.slice(5)]:null,chg=k=>S.chg===k?`<div style="margin:10px 0">${box('What should be different?')}<div class="bar" style="margin-top:8px"><button class="go" data-a="revise">Send</button><button class="mut" data-a="chg:${k}">Cancel</button></div></div>`:''
+ const m=S.peek?`<div class="bar" style="margin-bottom:20px"><button class="link" data-a="view">‹ Back to the plan</button></div>${phone(S.pick.tab)}`:`<h1>Ready to build: 6 issues</h1><p class="mut" style="margin:4px 0 24px">In the order they can be built. Click one to change it.</p>${graph(PLAN.iss.map((s,i)=>({id:s[0],deps:s[2],cls:S.chg==='issue'+i?'now':'open',a:'chg:issue'+i,html:`<span>${s[1]}</span>`})))}`
+ if(S.busy)return[m,`<div class="bar"><span class="ic ai"></span><h2 style="margin:0">Changing the plan</h2></div>`]
+ return[m,`<h2>Potluck</h2><p class="mut">${IDEA}</p>${S.rev?`<div class="note sm">Updated after ${S.rev}</div>`:''}${issue?`<p style="margin-top:12px"><b>${issue[1]}</b></p>${chg(S.chg)}`:''}<div class="bar" style="margin:16px 0"><button class="go" data-a="build:">Approve and start the build</button><button class="alt" data-a="build:1">Start later</button><button class="link" data-a="chg:all">Ask for a change</button></div>${chg('all')}
+ <details class="sec" open><summary>What you get</summary><div class="in"><ul style="padding-left:20px">${PLAN.get.map(g=>`<li>${g}</li>`).join('')}</ul>${thumb()}</div></details>
+ <details class="sec"><summary>3 paths the tester will walk</summary><div class="in">${PLAN.paths.map(p=>`<p style="padding:4px 0">${p[0]}<br><span class="mut sm">${p[1]}</span></p>`).join('')}<p class="mut sm" style="padding-top:6px">You get a video of each.</p></div></details>
+ <details class="sec"><summary>Your answers</summary><div class="in">${answers(SESS.map(s=>s.id))}</div></details>${defaults(SESS.map(s=>s.id))}`]}
+function draw(){
+ let h
+ if(S.stage==='start')h=`<div style="max-width:560px;margin:14vh auto;padding:0 24px"><h1 style="font-size:28px">What do you want to build?</h1><textarea style="margin:16px 0;min-height:80px" aria-label="Your idea">${IDEA}</textarea><p style="margin-bottom:18px">This has a few decisions that depend on each other, so I suggest a map: short sessions you can do one at a time.</p><div class="bar"><button class="go" data-a="start">Make a map</button><button class="alt" data-a="start">Just ask me questions</button><button class="link" data-a="file">Attach a file</button></div></div>`
+ else if(S.stage==='built'||S.stage==='later')h=`<div style="max-width:560px;margin:18vh auto;padding:0 24px"><h1 style="font-size:28px">${S.stage==='built'?'The build has started':'The plan is approved'}</h1><p class="mut" style="margin:10px 0 20px">${S.stage==='built'?'Nothing needs you now. (Here the run view opens.)':'Nothing runs until you start it.'}</p><button class="alt" data-a="plan">Back to the plan</button></div>`
+ else{const[m,p]=S.stage==='plan'?plan():[S.sid==='page'&&S.view?(S.fin.has('page')?`<div class="bar" style="margin-bottom:20px"><button class="link" data-a="view">‹ Back to the map</button></div>${phone(S.pick.tab)}`:tryView()):map(),panel()];h=`<div class="app"><div class="main">${m}</div><aside>${p}</aside></div>`}
+ document.getElementById('app').innerHTML=h
+ document.getElementById('bar').innerHTML=SC.map((s,i)=>`<button class="${S.scene===i?'on':''}" data-a="scene:${i}">${s[0]}</button>`).join('');need()}
+function need(){const l=round(),b=document.querySelector('[data-need]'),n=l.filter(has).length;if(b){b.disabled=n<l.length;const z=document.querySelector('[data-rest]');if(z)z.hidden=n===l.length}const t=document.querySelector('[data-txt]');if(t)t.disabled=!S.draft.trim()}
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b)return;const[f,...a]=b.dataset.a.split(':');act[f]?.(...a)})
+document.addEventListener('input',ev=>{if('d'in ev.target.dataset){S.draft=ev.target.value;need()}const id=ev.target.dataset.t;if(id){S.in[id]={...S.in[id],text:ev.target.value};need()}})
+document.getElementById('file').onchange=ev=>{S.files.push(...[...ev.target.files].map(f=>f.name));ev.target.value='';draw()}
+act.scene(0)
+</script></html>

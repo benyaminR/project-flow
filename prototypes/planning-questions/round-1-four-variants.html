@@ -1,0 +1,256 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: "How does the app ask planning questions?" (issue 48). Double-click to open.
+Four variants via ?variant=: A one card at a time, B a plan that writes itself, C the map with a side panel, D draft answers you correct.
+Only questions the map (issue 38) has not settled yet. Claude is faked; nothing is saved or sent. -->
+<html lang="en"><meta charset="utf-8"><title>PROTOTYPE · planning questions</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--card:#fff;--ink:#1c1c1e;--mut:#6d6d72;--faint:#a9a9ae;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#4b8a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--faint:#74747a;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,system-ui,sans-serif;padding-bottom:100px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-weight:650;line-height:1.22;text-wrap:balance;letter-spacing:-.01em}
+.mut{color:var(--mut)}.sm{font-size:13px}.link{color:var(--run)}.link:hover{text-decoration:underline}
+.go{background:var(--ink);color:var(--bg);font-weight:600;padding:9px 18px;border-radius:9px}.go:disabled{opacity:.3;cursor:default}
+.alt{padding:8px 16px;border-radius:9px;border:1px solid var(--edge)}
+.bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:10px 12px;resize:vertical;min-height:44px;display:block}
+.chip{display:inline-block;background:var(--runbg);color:var(--run);border-radius:6px;padding:1px 8px;font-size:13px;margin-right:6px}
+.warn{background:var(--youbg);border-radius:10px;padding:12px 14px}.warn b{color:var(--you)}
+.more{border-left:3px solid var(--line);padding:2px 0 2px 14px;color:var(--mut)}
+.rec{color:var(--ok);font-size:13px;font-weight:600;white-space:nowrap}
+.ic{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;flex:none;border:1.5px solid var(--faint)}
+.ic.done{border-color:transparent;color:var(--ok);font-size:14px}.ic.now{background:var(--run);border-color:var(--run)}.ic.blocked{border-style:dashed}
+.spin{width:22px;height:22px;border-radius:50%;border:2.5px solid var(--run);border-right-color:transparent;animation:s 1.2s linear infinite;flex:none}@keyframes s{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+/* A */
+.A{max-width:640px;margin:0 auto;padding:22px 24px}.A .head{margin-bottom:9vh;font-size:13px;color:var(--mut)}.A h1{font-size:28px}
+.A .why{font-size:17px;color:var(--mut);margin:10px 0 26px}
+.A .op{display:grid;grid-template-columns:26px 1fr auto;gap:4px 10px;width:100%;padding:14px 16px;border:1px solid var(--line);background:var(--card);border-radius:12px;margin-bottom:10px}
+.A .op:hover{border-color:var(--edge)}.A .op.on{border-color:var(--run);background:var(--runbg)}.A .op .k{color:var(--faint)}.A .op b{font-weight:600}.A .op .d{grid-column:2/4;color:var(--mut);font-size:14px}
+.pop{position:fixed;inset:0 auto 0 0;width:min(400px,92vw);background:var(--card);border-right:1px solid var(--line);padding:24px;overflow:auto;z-index:5;box-shadow:0 0 60px #0003}
+.li{display:flex;gap:10px;width:100%;padding:8px 0;align-items:flex-start}.li .ic{margin-top:2px}.li small{display:block;color:var(--mut);font-size:13px}
+.sec{border-top:1px solid var(--line);padding:16px 0}.sec summary{cursor:pointer;font-weight:600;font-size:17px}.sec .in{padding:12px 0 0}
+.foot{position:sticky;bottom:70px;background:var(--bg);border-top:1px solid var(--line);padding:14px 0;margin-top:20px}
+.iss{padding:6px 0}.iss small{display:block;color:var(--mut);font-size:13px}
+/* B */
+.B{display:grid;grid-template-columns:230px minmax(0,660px);gap:56px;max-width:1010px;margin:0 auto;padding:44px 28px}
+.B nav{font-size:13px;position:sticky;top:44px;align-self:start}.B nav button,.B nav span{display:flex;gap:8px;padding:5px 0;color:var(--mut);width:100%}.B nav .cur{color:var(--ink);font-weight:600}
+.B .doc{font:18px/1.6 ui-serif,"New York",Georgia,serif}.B .doc h1{font:650 32px/1.2 -apple-system,system-ui,sans-serif;margin-bottom:12px}.B .doc h2{font:650 18px/1.3 -apple-system,system-ui,sans-serif;margin:34px 0 8px}
+.B .ln{display:block;width:100%;padding:3px 10px;margin:0 -10px;border-radius:7px}.B button.ln:hover{background:var(--runbg)}.B .ln .ed{font:13px -apple-system,sans-serif;color:var(--run);opacity:0;margin-left:8px}.B .ln:hover .ed,.B .ln:focus-visible .ed{opacity:1}
+.B .q{font:15px/1.5 -apple-system,system-ui,sans-serif;border-left:3px solid var(--run);padding:4px 0 4px 20px;margin:20px 0}.B .q h3{font-size:19px;line-height:1.3;margin-bottom:4px}
+.B .op{display:block;width:100%;padding:9px 12px;margin:0 -12px;border-radius:9px}.B .op:hover{background:var(--runbg)}.B .op b{font-weight:600}.B .op span{color:var(--mut)}.B .op.on{background:var(--runbg)}.B .op .rec{color:var(--ok)}
+.B .ghost{height:14px;border-radius:5px;background:var(--line);margin:12px 0;opacity:.6}
+/* C */
+.C{display:grid;grid-template-columns:minmax(0,1fr) 440px;min-height:calc(100vh - 100px)}.C .main{padding:28px 32px;min-width:0}.C .main h1{font-size:22px}
+.C aside{background:var(--card);border-left:1px solid var(--line);padding:28px 26px}
+.C .cv{position:relative;overflow:visible;margin-top:26px}.C .cv svg{position:absolute;left:0;top:0;pointer-events:none}
+.C .n{position:absolute;width:196px;height:66px;display:flex;gap:9px;align-items:center;padding:0 11px;font-size:13px;line-height:1.25;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.C .n.done{background:transparent;color:var(--mut)}.C .n.now{border-color:var(--run);background:var(--runbg);box-shadow:0 0 0 1px var(--run);font-weight:600}.C .n.blocked{color:var(--mut);border-style:dashed}.C .n.open:hover,.C .n.done:hover{border-color:var(--ink)}.C .n small{display:block;margin-top:2px;font-weight:400;font-size:12px;color:var(--mut)}
+.C h2{font-size:20px;line-height:1.3;margin:4px 0 6px}.C .op{display:block;width:100%;padding:11px 0;border-top:1px solid var(--line)}.C .op .r{display:flex;gap:10px;align-items:baseline}.C .op i{width:13px;height:13px;border:1.5px solid var(--faint);border-radius:50%;flex:none;transform:translateY(2px)}.C .op.on i{border:4px solid var(--run)}.C .op b{font-weight:600;flex:1}.C .op .d{padding-left:23px;font-size:14px;color:var(--mut)}
+.prev{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}.prev button{display:block;width:100%;padding:5px 0;font-size:13px}.prev b{font-weight:600}.prev button:hover b{color:var(--run)}
+/* D */
+.D{max-width:900px;margin:0 auto;padding:36px 28px}.D h1{font-size:26px}.D .row{display:grid;grid-template-columns:1fr 1.25fr;gap:32px;padding:20px 0;border-top:1px solid var(--line)}.D .row h3{font-size:16px;line-height:1.35}
+.D .a{display:grid;grid-template-columns:1fr auto;gap:2px 14px;align-items:start;width:100%}.D .a b{font-weight:600}.D .a.ch b{color:var(--run)}.D .op{display:block;width:100%;padding:8px 12px;border-radius:8px;border:1px solid transparent}.D .op:hover{background:var(--runbg)}.D .op.on{border-color:var(--run)}.D .op span{color:var(--mut);font-size:14px;display:block}
+.D .tabs{display:flex;gap:6px;overflow-x:auto;margin-bottom:34px;padding:2px}.D .tabs button,.D .tabs span{align-self:start;flex:1 1 0;min-width:74px;font-size:12px;line-height:1.3;border-top:4px solid var(--line);padding-top:7px;color:var(--mut)}.D .tabs .done{border-color:var(--ok)}.D .tabs .now{border-color:var(--run);color:var(--ink);font-weight:600}.D .tabs .blocked{border-top-style:dashed}
+.D .g3{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:30px;margin-top:24px}.D .g3 h2{font-size:15px;margin-bottom:10px}
+@media(max-width:860px){.B,.C,.D .row,.D .g3{grid-template-columns:1fr;gap:18px}.B nav{position:static}.C aside{border-left:0;border-top:1px solid var(--line)}}
+#bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#111;color:#fff;border:1px solid #444;border-radius:14px;padding:6px 12px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:max-content;max-width:96vw}
+#bar div{display:flex;gap:2px;justify-content:center;flex-wrap:wrap}#bar button{padding:2px 8px;border-radius:7px;color:#fff}#bar .on{background:#fff;color:#111}
+</style>
+<div id="app"></div><div id="bar"></div><input type="file" id="file" hidden multiple>
+<script>
+// ---------- questions: o = [label, what it means, the sentence it becomes in the plan]; first option is the recommendation ----------
+const Q=(id,q,why,more,o,x={})=>({id,q,why,more,o:o.map(([l,d,s])=>({l,d,s})),r:1,...x})
+const IDEA='Turn project-flow from a command line tool into an app I can double-click, that takes work from an idea to a merged pull request.'
+const START=[Q('mode','How should we plan this?','Your idea touches several screens and the engine behind them. Too many open decisions for one sitting.','A map splits planning into short sessions, each about one decision. You can do them on different days. Plain questions are one conversation from start to end.',[['Make a map','Several short sessions. You see what is decided, open and waiting.','Planning is a map of short sessions.'],['Just ask me questions','One conversation, all at once. Better for small changes.','Planning is one conversation.']])]
+const DESIGN=[Q('design','Do you have a design for this?','This changes what people see, so the look needs to come from somewhere.','The design is what the build works towards, and what the tester compares the result with.',[['Make some, I will pick one','You get a few versions to compare before the spec is written.','The flow makes a few designs and you pick one.'],['I have one','Attach images, a PDF or a link below.','You attached the design.'],['Not needed','Nothing to look at, or it does not matter.','No design. The agents invent the look.']])]
+const SESS=[
+{id:'show',n:'Run view',t:'How does the app show a running flow?',deps:[],gist:'As a graph with one box per issue.',fin:1,qs:[]},
+{id:'steps',n:'Steps',t:'What are the steps from idea to merged PR?',deps:[],gist:'One run in nine stages. You decide on every problem the final review finds.',fin:1,qs:[]},
+{id:'tester',n:'Tester',t:'What does the tester check?',deps:['steps'],gist:'It walks your paths and compares each screen with the design.',qs:[
+ Q('strict','How close must a screen be to the design?','The tester compares every screen it reaches with the design you picked.','Say the design has a blue button at the bottom. The app has it in the right place, but a slightly different blue. Do you want to hear about that?',[['Same layout and same words','Small differences in color and spacing are fine.','A screen must have the same layout and words as the design.'],['Nearly identical','Catches everything, and reports a lot that you will not mind.','A screen must look nearly identical to the design.'],['It only has to work','The design is not checked.','The tester checks that it works, not how it looks.']]),
+ Q('proof','What do you want to see as proof?','The tester goes through the app without you.','A path takes about a minute to walk. With a video you can jump to the moment something looks odd.',[['A video of each path','You can watch what really happened.','You get a video of each path.'],['A picture of each screen','Quick to skim, but you miss what happens in between.','You get a picture of each screen.'],['Only something when it fails','Least to look at. You trust the rest.','You only see proof when something fails.']]),
+ Q('login','How does the tester log in?','Most paths start behind a login.','A fixed account may still hold the recipes from the last test. A new one is always empty.',[['With a test account you set up','You do it once. Old data can pile up in it.','The tester uses a test account you set up.'],['With a new account each time','Always starts clean, but your app must allow sign-ups.','The tester makes a new account each time.']]),
+ Q('clean','What happens to the accounts it makes?','You chose a new account each time, so they add up.','Ten runs with three paths each leave thirty accounts in your test database.',[['Delete them after the run','Your app needs a way to delete an account.','Its accounts are deleted after the run.'],['Leave them','Nothing to build. Your test data slowly fills up.','Its accounts stay in the test data.']],{r:2,when:a=>a.login?.o===1}),
+ Q('begin','Where does each path begin?','It depends on how the tester logs in.','Starting logged in saves time, but then nobody checks the login screen.',[['Already logged in','Faster. The login gets a path of its own.','Each path starts logged in.'],['At the login screen','Every path also tests the login, over and over.','Each path starts at the login screen.']],{r:2,dep:['login']}),
+ Q('blocked','What if it cannot get through a path?','A button may be missing, or a screen never loads.','It taps “Save” and nothing happens. The other two paths may still work fine.',[['Report it and try the next path','You see everything that is wrong at once.','If a path is blocked, the tester reports it and goes on with the next.'],['Stop testing','Quicker, but you may miss other problems.','If a path is blocked, the tester stops.']],{r:2})]},
+{id:'shell',n:'Native or web',t:'Native or web: which one feels right?',deps:['show'],gist:'Decided by using both side by side.',qs:[
+ Q('tab','Would a browser tab be good enough?','It is the cheapest way to get an app you can double-click.','Double-click starts it in the background and opens a tab. It looks like any web page, next to your other forty tabs.',[['No, it needs its own window','Its own icon and window, easy to find again.','The app has its own window and icon.'],['Yes, a tab is fine','Least work.','The app opens in a browser tab.']]),
+ Q('feel','What matters more?','The two choices are good at different things.','Mac controls feel right without effort. Web makes diagrams and changes faster.',[['How quickly it can change','Web. Easier to try things and draw graphs.','Being quick to change matters most.'],['How much it feels like a Mac app','Native. More work for each screen.','Feeling like a Mac app matters most.']])]},
+{id:'block',n:'Asking',t:'How does a flow ask the user a question?',deps:['steps'],gist:'Any step may ask, and the run waits.',qs:[
+ Q('mid','Can the AI ask something halfway through a step?','Otherwise only fixed points in the flow can ask.','It is reading your code and finds two login systems. Can it ask which one, or must it guess until the step ends?',[['Yes, where the flow allows it','The developer switches it on per step.','A step may ask halfway, if the flow allows it.'],['No, only fixed points','Easy to predict, but it has to guess in between.','Only fixed points in the flow can ask.']]),
+ Q('others','Do other issues keep going while one waits for you?','You may be asleep when it asks.','Three issues run at once. One asks a question at 2 in the morning.',[['Yes, everything that can','Only what needs your answer waits.','Everything that does not need your answer keeps going.'],['No, all wait','Nothing happens until you answer.','Everything waits for your answer.']])]},
+{id:'gap',n:'What is a gap',t:'What counts as a gap?',deps:['tester'],gist:'The same problem in several places is one gap.',qs:[
+ Q('same','The same problem in five places: one gap or five?','You decide on every gap, so this sets how many you go through.','For example: five screens show no message when the network is down.',[['One gap that lists all five','You decide once.','The same problem in several places is one gap.'],['Five gaps','You can decide differently for each screen.','Each place is its own gap.']])]},
+{id:'engine',n:'App and engine',t:'How do the app and the engine work together?',deps:['shell','block'],gist:'A run lives on when the window closes.',qs:[
+ Q('close','What happens to a run when you close the app?','A build can take a night.','You close the laptop lid with the app open, or quit it by habit.',[['It keeps running','The app shows where it stands when you open it again.','A run continues when the app is closed.'],['It pauses','Nothing runs unseen. You resume it later.','Closing the app pauses its runs.']])]},
+{id:'resolve',n:'Resolving',t:'How do you resolve a gap in the app?',deps:['gap','block'],gist:'One at a time, then you check the result.',qs:[
+ Q('check','How do you check what the AI changed?','After you decided on all gaps, the AI makes the changes.','You approved six gaps. You want to be sure that those six were done, and nothing else.',[['One line per gap, with before and after','Quick to check. The code is one click away.','You see one line per gap, with before and after.'],['The code changes','Exact, but you have to read code.','You see the code changes.']])]}]
+const PLAN={title:'Planning in the app',sum:'You describe an idea and the app asks what it needs to know, one plain question at a time. At the end you approve one plan and the build starts.',
+ get:['Answer by picking an option or in your own words, with files.','Go back and change any answer.','See which planning sessions are done, open or waiting.','Close the app and carry on days later.'],not:['Splitting one plan into several specs.','Planning together with someone else.'],
+ iss:[['a','Pause a step when the AI asks something',[]],['b','Keep questions and answers with the run',['a']],['c','Show a question and send the answer',['b']],['d','Change an earlier answer',['c']],['e','List of planning sessions',['b']],['f','Approve the plan and start the build',['c','e']]],
+ paths:[['Answer and change your mind','Start an idea, answer three questions, go back to the first, change it, see what is asked again.'],['Come back later','Answer one question, close the app, open it, find the next question waiting.'],['Approve a plan','Ask for one change, see it in the plan, approve, see the build start.']]}
+// ---------- state ----------
+const P=new URLSearchParams(location.search),NAMES={A:'One card',B:'A plan that writes itself',C:'The map',D:'Draft answers'}
+let v=NAMES[P.get('variant')]?P.get('variant'):'A',S,timer
+const fresh=()=>({stage:'ask',sid:'start',ans:{},fin:new Set(['show','steps']),again:new Set(),edit:null,sel:null,draft:'',files:[],more:null,list:false,open:null,pick:{},chg:null,rev:null})
+const plain=()=>S.ans.mode?.o===1
+const sess=()=>plain()?[{...SESS.find(s=>s.id==='tester'),t:'Planning',deps:[]}]:SESS
+const cur=()=>sess().find(s=>s.id===S.sid)
+const qs=(sid=S.sid)=>(sid==='start'?START:sid==='design'?DESIGN:(SESS.find(s=>s.id===sid)||{qs:[]}).qs).filter(q=>!q.when||q.when(S.ans))
+const allQ=[...START,...DESIGN,...SESS.flatMap(s=>s.qs)],qOf=id=>allQ.find(q=>q.id===id)
+const st=s=>s.id===S.sid&&S.stage!=='done'&&S.stage!=='plan'?'now':S.fin.has(s.id)?'done':s.deps.every(d=>S.fin.has(d)||!sess().some(x=>x.id===d))?'open':'blocked'
+const q=()=>S.edit?qOf(S.edit):qs().find(q=>!S.ans[q.id])
+const e=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';')
+const say=(q,a=S.ans[q.id])=>a.o!=null?q.o[a.o].s+(a.text?' ('+e(a.text)+')':''):'“'+e(a.text||'See the attached file')+'”'
+const lab=(q,a=S.ans[q.id])=>a.o!=null?q.o[a.o].l:'“'+e(a.text||'Attached a file')+'”'
+const clip=a=>(a.files||[]).map(f=>`<span class="chip">${e(f)}</span>`).join('')
+function blank(){Object.assign(S,{sel:null,draft:'',files:[],more:null,open:null})}
+function put(id,a){
+ const old=S.ans[id];S.ans[id]=a;S.again.delete(id)
+ if(old&&(old.o!==a.o||old.text!==a.text))for(const x of allQ)if(x.dep?.includes(id)&&S.ans[x.id]){delete S.ans[x.id];S.again.add(x.id)}
+}
+function think(then,ms=1700){S.stage='think';draw();clearTimeout(timer);timer=setTimeout(()=>{then();draw()},ms)}
+function after(round){
+ const was=S.edit;S.edit=null;blank()
+ if(was){const home=SESS.find(s=>s.qs.some(x=>x.id===was));if(home&&qs(home.id).some(x=>!S.ans[x.id])){S.sid=home.id;S.fin.delete(home.id)}
+  if(S.back==='plan'){S.back=null;if(q())return think(()=>S.stage='ask');return think(()=>{S.stage='plan';S.rev={on:'your changed answer',text:lab(qOf(was))}})}}
+ const n=q()
+ if(n)return n.r!==round?think(()=>S.stage='ask'):(S.stage='ask',draw())
+ if(S.sid==='start')return think(()=>{S.stage='ask';S.sid='tester'})
+ if(S.sid==='design')return think(()=>S.stage='plan')
+ think(()=>{S.fin.add(S.sid);S.stage='done'})
+}
+const act={
+ pick(i){S.sel=S.sel===+i?null:+i;if(v==='B'&&!(q().id==='design'&&+i===2))return act.send();draw()},
+ send(){const x=q();S.draft=S.draft.trim();if(S.sel==null&&!S.draft&&!S.files.length)return;put(x.id,{o:S.sel,text:S.draft,files:S.files});after(x.r)},
+ back(){const l=qs(),i=S.edit?l.findIndex(x=>x.id===S.edit):l.findIndex(x=>!S.ans[x.id]);if(i>0)act.edit(l[i-1].id)},
+ edit(id){if(S.stage==='think')return;if(S.stage==='plan')S.back='plan';S.stage='ask';S.list=false;S.edit=id;const h=SESS.find(s=>s.qs.some(x=>x.id===id));if(h)S.sid=h.id;const a=S.ans[id];Object.assign(S,{sel:a.o,draft:a.text||'',files:[...(a.files||[])],more:null});draw()},
+ cancel(){S.edit=null;if(S.back){S.stage='plan';S.back=null}else if(!qs().some(x=>!S.ans[x.id]))S.stage='done';blank();draw()},
+ more(id){S.more=S.more===id?null:id;draw()},
+ list(){S.list=!S.list;draw()},
+ go(id){if(S.stage==='think')return;const s=sess().find(x=>x.id===id);S.list=false;S.edit=null;blank();if(s&&st(s)==='done'){const f=s.qs[0];return f&&S.ans[f.id]?act.edit(f.id):draw()}S.sid=id;S.stage='ask';draw()},
+ next(){const n=sess().find(s=>st(s)==='open');if(!n&&S.ans.design){S.stage='plan';S.sid='design';S.rev={on:'your changed answer',text:'the parts it touches are rewritten'};return draw()}act.go(n?n.id:'design')},
+ file(){document.getElementById('file').click()},
+ // D
+ open(id){S.open=S.open===id?null:id;draw()},
+ dpick(id,i){S.pick[id]={...S.pick[id],o:+i};if(!(id==='design'&&+i===2))S.open=null;draw()},
+ dsend(){const l=round();l.forEach(x=>put(x.id,dval(x)));after(l[0].r)},
+ // plan
+ chg(t){S.chg=S.chg===t?null:t;S.draft='';draw();const b=document.querySelector('textarea');b?.focus();b?.scrollIntoView({block:'center'})},
+ revise(){if(!S.draft.trim())return;const r={on:S.chg,text:S.draft};S.chg=null;S.draft='';think(()=>{S.stage='plan';S.rev=r})},
+ build(l){S.stage=l?'later':'built';draw()},
+ again(){S.stage='plan';draw()},
+ v(n){v=n;P.set('variant',n);try{history.replaceState(null,'','?'+P)}catch{}draw()},
+ scene(i){clearTimeout(timer);S=fresh();SCENES[i][1]();S.scene=+i;draw();scrollTo(0,0)}}
+const rec=(...ids)=>ids.forEach(i=>S.ans[i]={o:0,text:'',files:[]})
+const whole=()=>{SESS.forEach(s=>{s.qs.forEach(x=>{if(!x.when)rec(x.id)});S.fin.add(s.id)});rec('mode')}
+const SCENES=[['Start',()=>{}],['First question',()=>{rec('mode');S.sid='tester'}],['Halfway',()=>{rec('mode','strict','proof','login');S.ans.proof.text='but skip the parts where nothing happens';S.ans.strict.files=['brand-colors.pdf'];S.sid='tester'}],['Session done',()=>{rec('mode','strict','proof','login','begin','blocked');S.sid='tester';S.fin.add('tester');S.stage='done'}],['Design',()=>{whole();S.sid='design'}],['Approve the plan',()=>{whole();rec('design');S.sid='design';S.stage='plan'}]]
+// ---------- shared words ----------
+const noDesign=x=>x?.id==='design'&&(v==='D'?dval(x).o:S.sel)===2?`<div class="warn"><b>The agents will invent the look themselves.</b> You see it for the first time in the pull request, and the tester has nothing to compare it with.</div>`:''
+const box=(ph,min=44)=>`<textarea data-d placeholder="${ph}" aria-label="${ph}" style="min-height:${min}px">${e(S.draft)}</textarea>`
+const files=()=>`<button class="link" data-a="file">Attach a file</button> ${S.files.map(f=>`<span class="chip">${e(f)}</span>`).join('')}`
+const againNote=x=>S.again.has(x.id)?`<p class="sm" style="color:var(--you)">Asked again because you changed an earlier answer.</p>`:''
+const hits=x=>{const n=allQ.filter(y=>y.dep?.includes(x.id)&&S.ans[y.id]);return S.edit&&n.length?`<p class="sm mut">If you change this, I will ask again: “${n[0].q}”</p>`:''}
+const leave='This usually takes less than a minute. You can close the app and come back.'
+const left=()=>sess().filter(s=>!S.fin.has(s.id)).length
+const more=x=>S.more===x.id?`<p class="more" style="margin:12px 0">${x.more}</p>`:''
+const doneSay=()=>left()?'That is decided':'Nothing left to decide'
+const nextT=()=>sess().find(s=>st(s)==='open')?.t
+const chgBox=t=>S.chg===t?`<div style="margin:10px 0">${box('What should be different?')}<div class="bar" style="margin-top:8px"><button class="go" data-a="revise">Send</button><button class="mut" data-a="chg:${t}">Cancel</button></div></div>`:''
+const revNote=()=>S.rev?`<div class="warn" style="background:var(--runbg);margin:14px 0">Updated after ${S.rev.on==='your changed answer'?S.rev.on:'your comment on '+S.rev.on}: “${e(S.rev.text)}”</div>`:''
+const built=()=>`<div style="max-width:560px;margin:18vh auto;padding:0 24px"><h1 style="font-size:28px">${S.stage==='built'?'The build has started':'The plan is approved'}</h1><p class="mut" style="margin:10px 0 20px">${S.stage==='built'?'6 issues. Nothing needs you now. (Here the run view opens.)':'Nothing runs yet. Start the build whenever you like.'}</p>${S.stage==='later'?'<button class="go" data-a="build:">Start the build</button> ':''}<button class="alt" data-a="again">Back to the plan</button></div>`
+const approve=()=>`<div class="bar"><button class="go" data-a="build:">Approve and start the build</button><button class="alt" data-a="build:1">Approve, start later</button><button class="link" data-a="chg:the plan">Ask for a change</button></div>${chgBox('the plan')}`
+const why=d=>d.length?'after '+d.map(k=>PLAN.iss.find(i=>i[0]===k)[1]).join(', '):'can start right away'
+const answers=()=>allQ.filter(x=>S.ans[x.id]&&x.id!=='mode'&&(!x.when||x.when(S.ans)))
+// ---------- A: one card ----------
+function listA(){return S.list?`<div class="pop"><div class="bar"><h1 style="font-size:19px">Planning sessions</h1><span class="sp"></span><button class="link" data-a="list">Close</button></div><p class="sm mut" style="margin:4px 0 12px">${left()} left before the plan can be written</p>${sess().map(s=>{const k=st(s);return`<${k==='blocked'?'div':'button data-a="go:'+s.id+'"'} class="li"><span class="ic ${k}">${k==='done'?'✓':''}</span><span>${s.t}<small>${k==='done'?s.gist:k==='now'?'You are here':k==='open'?'Ready for you':'Waits for: '+s.deps.filter(d=>!S.fin.has(d)).map(d=>SESS.find(x=>x.id===d).t).join(' and ')}</small></span></${k==='blocked'?'div':'button'}>`}).join('')}
+ ${answers().length?`<h1 style="font-size:16px;margin:22px 0 6px">Your answers</h1>`+answers().map(x=>`<button class="li" data-a="edit:${x.id}"><span>${lab(x)}<small>${x.q}</small></span></button>`).join(''):''}</div>`:''}
+function A(){
+ const x=q(),c=cur(),l=qs(),i=x?l.indexOf(x):0
+ const head=`<div class="head bar">${S.stage==='ask'&&i>0?'<button class="link" data-a="back">‹ Back</button>':''}<span>${S.sid==='start'?'New':S.sid==='design'?'Design':c.t}</span><span class="sp"></span>${S.sid!=='start'?`<button class="link" data-a="list">${plain()?'Your answers':`Sessions, ${left()} left`}</button>`:''}</div>${listA()}`
+ if(S.stage==='think')return`<div class="A">${head}<div class="bar"><span class="spin"></span><h1 style="font-size:22px">Reading your answers</h1></div><p class="why">${leave}</p></div>`
+ if(S.stage==='done')return`<div class="A">${head}<h1>${doneSay()}</h1><p class="why">${c.gist}</p>${left()?`<p class="mut">Next: ${nextT()}</p><div class="bar" style="margin-top:20px"><button class="go" data-a="next">Continue</button><button class="alt" data-a="list">Pick another</button></div>`:'<button class="go" data-a="next">Continue</button>'}</div>`
+ if(S.stage==='plan')return`<div class="A">${head.replace('9vh','2vh')}<h1>${PLAN.title}</h1><p class="why" style="margin-bottom:14px">${PLAN.sum}</p>${revNote()}
+  <details class="sec" open><summary>What you get</summary><div class="in"><ul>${PLAN.get.map(g=>`<li>${g}</li>`).join('')}</ul><p class="mut" style="margin-top:8px">Not included: ${PLAN.not.join(' ')}</p></div></details>
+  <details class="sec"><summary>6 issues to build</summary><div class="in">${PLAN.iss.map(s=>`<div class="iss">${s[1]}<small>${why(s[2])}</small></div>`).join('')}</div></details>
+  <details class="sec"><summary>3 paths the tester will walk</summary><div class="in">${PLAN.paths.map(p=>`<div class="iss">${p[0]}<small>${p[1]}</small></div>`).join('')}</div></details>
+  <div class="foot">${approve()}</div></div>`
+ return`<div class="A">${head}${S.sid==='start'?`<p class="more" style="margin-bottom:24px">${IDEA}</p>`:''}${againNote(x)}<h1>${x.q}</h1><p class="why">${x.why} <button class="link" data-a="more:${x.id}">${S.more?'Less':'Explain more'}</button></p>${more(x)}
+  ${x.o.map((o,k)=>`<button class="op ${S.sel===k?'on':''}" data-a="pick:${k}" aria-pressed="${S.sel===k}"><span class="k">${k+1}</span><b>${o.l}</b>${k?'<span></span>':'<span class="rec">Recommended</span>'}<span class="d">${o.d}</span></button>`).join('')}
+  ${noDesign(x)}<div style="margin:14px 0">${box(S.sel==null?'Or answer in your own words':'Add something to this answer (optional)')}</div>${hits(x)}
+  <div class="bar" style="margin-top:14px"><button class="go" data-a="send" data-need>Continue</button>${files()}${S.edit?'<button class="mut" data-a="cancel">Keep my old answer</button>':''}</div></div>`
+}
+// ---------- B: a plan that writes itself ----------
+function qB(x){return`<div class="q" id="q">${againNote(x)}<h3>${x.q}</h3><p class="mut">${x.why} <button class="link" data-a="more:${x.id}">${S.more?'Less':'Explain more'}</button></p>${more(x)}<div style="margin:12px 0">${x.o.map((o,k)=>`<button class="op ${S.sel===k?'on':''}" data-a="pick:${k}"><b>${o.l}.</b> <span>${o.d}</span>${k?'':' <span class="rec">Recommended</span>'}</button>`).join('')}</div>${noDesign(x)?noDesign(x)+'<div class="bar" style="margin:10px 0"><button class="go" data-a="send">Go on without a design</button></div>':''}${box('Or write it your way')}${hits(x)}<div class="bar" style="margin-top:8px">${files()}<span class="sp"></span>${S.edit?'<button class="mut" data-a="cancel">Keep it as it was</button>':''}<button class="alt" data-a="send" data-need>Add to the plan</button></div></div>`}
+function B(){
+ const x=S.stage==='ask'?q():null,plan=S.stage==='plan'
+ const line=y=>S.edit===y.id&&x?qB(y):S.ans[y.id]?`<button class="ln" data-a="edit:${y.id}">${say(y)} ${clip(S.ans[y.id])}<span class="ed">Change</span></button>`:x===y?qB(y):''
+ const wait=`<div class="q bar"><span class="spin"></span><span>Reading your answers. <span class="mut">${leave}</span></span></div>`
+ const secs=(S.sid==='start'?[]:sess()).filter(s=>S.fin.has(s.id)||s.id===S.sid).map(s=>`<h2>${s.t}</h2>${s.qs.length?qs(s.id).map(line).join(''):`<p>${s.gist}</p>`}${s.id===S.sid&&S.stage==='think'?wait:''}${s.id===S.sid&&S.stage==='done'?`<div class="q"><h3>${doneSay()}</h3>${left()?`<p class="mut">Next: ${nextT()}</p>`:''}<button class="go" style="margin-top:12px" data-a="next">Continue</button></div>`:''}`).join('')
+ const nav=`<nav>${S.sid==='start'?'<span class="cur">The idea</span>':sess().map(s=>{const k=st(s);return k==='blocked'?`<span title="Waits for ${s.deps.map(d=>SESS.find(z=>z.id===d).t).join(', ')}"><i class="ic blocked"></i><span style="padding:0;display:block">${s.t}<br>waiting</span></span>`:`<button class="${k==='now'?'cur':''}" data-a="go:${s.id}"><i class="ic ${k}">${k==='done'?'✓':''}</i>${s.t}</button>`}).join('')+`<span class="${S.sid==='design'&&!plan?'cur':''}"><i class="ic ${S.ans.design?'done':'blocked'}">${S.ans.design?'✓':''}</i>Design</span><span class="${plan?'cur':''}"><i class="ic ${plan?'now':'blocked'}"></i>Approve</span>`}</nav>`
+ const t=(k,body)=>`<div class="ln" style="position:relative">${body}<button class="ed" style="opacity:1" data-a="chg:${k}">Change</button></div>${S.chg===k?`<div class="q">${chgBox(k)}</div>`:''}`
+ if(plan)return`<div class="B">${nav}<div class="doc"><h1>${PLAN.title}</h1><p>${PLAN.sum}</p><div style="font:15px/1.5 -apple-system,sans-serif">${revNote()}</div><h2>What you get</h2>${PLAN.get.map((g,i)=>t('point '+(i+1),g)).join('')}<h2>Not included</h2>${PLAN.not.map((g,i)=>t('what is left out',g)).slice(0,1).join('')}<p>${PLAN.not[1]}</p>
+  <h2>What gets built, in 6 issues</h2>${PLAN.iss.map((s,i)=>t('issue '+(i+1),`${i+1}. ${s[1]}`)).join('')}<h2>What the tester walks through</h2>${PLAN.paths.map(p=>t('“'+p[0]+'”',`<b>${p[0]}.</b> ${p[1]}`)).join('')}
+  <h2>Your decisions behind this</h2>${answers().map(y=>`<button class="ln" data-a="edit:${y.id}">${say(y)}<span class="ed">Change</span></button>`).join('')}<div class="foot" style="font:15px/1.5 -apple-system,sans-serif">${approve()}</div></div></div>`
+ return`<div class="B">${nav}<div class="doc"><h1>${S.sid==='start'?'A new plan':'project-flow as an app'}</h1><p>${IDEA}</p>${START.map(y=>S.sid==='start'||S.edit===y.id?line(y):'').join('')}${S.sid==='start'&&S.stage==='think'?wait:''}${secs}${S.sid==='design'?'<h2>Design</h2>'+DESIGN.map(line).join('')+(S.stage==='think'?wait:''):''}<div aria-hidden="true" style="margin-top:36px">${[92,78,85].map(w=>`<div class="ghost" style="width:${w}%"></div>`).join('')}</div></div></div>`
+}
+// ---------- C: the map ----------
+function graph(ns){ // ns: {id,deps,html,cls,a}
+ const by=Object.fromEntries(ns.map(n=>[n.id,n])),col=n=>n.c??=n.deps.length?1+Math.max(...n.deps.map(d=>col(by[d]))):0,rows=[];ns.forEach(n=>{col(n);n.y=rows[n.c]=(rows[n.c]??-1)+1})
+ const W=214,H=112,m=Math.max(...rows)+1,w=m*W-18,h=rows.length*H-46,x=n=>(n.y+(m-1-rows[n.c])/2)*W,y=n=>n.c*H
+ return`<div class="cv" style="height:${h+4}px"><svg width="${w}" height="${h}">${ns.flatMap(n=>n.deps.map(d=>{const a=by[d],x1=x(a)+98,y1=y(a)+66,x2=x(n)+98,y2=y(n),k=(y2-H+66+y2)/2;return`<path d="M${x1} ${y1}V${y2-46}C${x1} ${k} ${x2} ${k} ${x2} ${y2}" fill="none" stroke="var(--edge)" stroke-width="1.5"/>`})).join('')}</svg>${ns.map(n=>`<${n.a?`button data-a="${n.a}"`:'div'} class="n ${n.cls}" style="left:${x(n)+1}px;top:${y(n)+1}px">${n.html}</${n.a?'button':'div'}>`).join('')}</div>`}
+function C(){
+ const x=q(),c=cur(),plan=S.stage==='plan'
+ let main,side
+ if(plan){main=`<h1>${PLAN.title}</h1><p class="mut">6 issues, in the order they can be built. Click one to change it.</p>${graph(PLAN.iss.map((s,i)=>({id:s[0],deps:s[2],cls:S.chg==='issue '+(i+1)?'now':'open',a:'chg:issue '+(i+1),html:`<span>${s[1]}</span>`})))}`
+  side=`<h2>Ready to build?</h2><p>${PLAN.sum}</p>${revNote()}${S.chg?.startsWith('issue')?`<p style="margin-top:12px"><b>${PLAN.iss[S.chg.slice(6)-1][1]}</b></p>${chgBox(S.chg)}`:''}<details class="sec" style="margin-top:14px" open><summary>What you get</summary><div class="in"><ul style="padding-left:20px">${PLAN.get.map(g=>`<li>${g}</li>`).join('')}</ul><p class="mut sm" style="margin-top:8px">Not included: ${PLAN.not.join(' ')}</p></div></details><details class="sec"><summary>3 paths the tester will walk</summary><div class="in">${PLAN.paths.map(p=>`<div class="iss">${p[0]}<small>${p[1]}</small></div>`).join('')}</div></details><div style="border-top:1px solid var(--line);padding-top:16px">${approve()}</div>`
+ }else{
+  const ns=S.sid==='start'?[{id:'i',deps:[],cls:'now',html:'<span class="ic now"></span><span>Your idea</span>'}]:sess().map(s=>{const k=st(s);return{id:s.id,deps:s.deps.filter(d=>sess().some(z=>z.id===d)),cls:k,a:k==='open'||k==='done'?'go:'+s.id:'',html:`<span class="ic ${k}">${k==='done'?'✓':''}</span><span>${s.t}${k==='now'?`<small>question ${Math.max(1,qs().indexOf(x)+1)}</small>`:''}</span>`}})
+  if(S.sid!=='start'){const used=new Set(ns.flatMap(n=>n.deps));ns.push({id:'design',deps:ns.filter(n=>!used.has(n.id)).map(n=>n.id),cls:S.sid==='design'?'now':'blocked',html:`<span class="ic ${S.sid==='design'?'now':'blocked'}"></span><span>Design</span>`},{id:'plan',deps:['design'],cls:'blocked',html:'<span class="ic blocked"></span><span>Approve the plan</span>'})}
+  const op=sess().filter(s=>st(s)==='open').length
+  main=`<h1>${S.sid==='start'?'A new plan':S.sid==='design'?'Everything is decided. One thing left: the design.':plain()?'Planning':`${S.fin.size} of ${sess().length} sessions decided`}</h1><p class="mut">${S.sid==='start'?IDEA:S.sid==='design'||plain()?'':op?`${op} more ${op===1?'is':'are'} ready. The rest waits for an earlier decision.`:'The rest waits for an earlier decision.'}</p>${graph(ns)}`
+  const pr=qs().filter(y=>S.ans[y.id]&&y!==x)
+  side=S.stage==='think'?`<div class="bar"><span class="spin"></span><h2>Reading your answers</h2></div><p class="mut">${leave}</p>`:S.stage==='done'?`<h2>${doneSay()}</h2><p>${c.gist}</p><p class="mut" style="margin:12px 0">${left()?'Pick the next session on the map, or go on with: '+nextT():''}</p><button class="go" data-a="next">Continue</button>`:
+  `<p class="sm mut">${S.sid==='start'?'Your idea':S.sid==='design'?'Design':c.t}</p>${againNote(x)}<h2>${x.q}</h2><p class="mut">${x.why} <button class="link" data-a="more:${x.id}">${S.more?'Less':'Explain more'}</button></p>${more(x)}<div style="margin:16px 0 8px">${x.o.map((o,k)=>`<button class="op ${S.sel===k?'on':''}" data-a="pick:${k}" aria-pressed="${S.sel===k}"><span class="r"><i></i><b>${o.l}</b>${k?'':'<span class="rec">Recommended</span>'}</span><span class="d" style="display:block">${o.d}</span></button>`).join('')}</div>${noDesign(x)}<div style="margin:8px 0">${box(S.sel==null?'Or answer in your own words':'Add something (optional)')}</div>${hits(x)}<div class="bar" style="margin-top:12px"><button class="go" data-a="send" data-need>Continue</button>${files()}${S.edit?'<button class="mut" data-a="cancel">Keep my old answer</button>':''}</div>`
+  if(pr.length)side+=`<div class="prev"><p class="sm mut">Decided in this session. Click to change.</p>${pr.map(y=>`<button data-a="edit:${y.id}"><span class="mut">${y.q}</span><br><b>${lab(y)}</b></button>`).join('')}</div>`
+ }
+ return`<div class="C"><div class="main">${main}</div><aside>${side}</aside></div>`
+}
+// ---------- D: draft answers ----------
+const round=()=>{if(S.edit)return[qOf(S.edit)];const l=qs().filter(x=>!S.ans[x.id]);return l.filter(x=>x.r===l[0].r)}
+const dval=x=>{const p=S.pick[x.id]||{};return p.text?.trim()?{o:null,text:p.text.trim(),files:p.files||[]}:{o:p.o??S.ans[x.id]?.o??0,text:'',files:p.files||[]}}
+function D(){
+ const c=cur(),plan=S.stage==='plan'
+ const tabs=S.sid==='start'?'':`<div class="tabs">${plain()?'':sess().map(s=>{const k=st(s);return k==='blocked'?`<span class="blocked" title="${s.t}">${s.n}<br>waiting</span>`:`<button class="${k}" data-a="go:${s.id}" title="${s.t}">${s.n}</button>`}).join('')}<span class="${plan?'done':S.sid==='design'?'now':''}">Design</span><span class="${plan?'now':''}">Approve</span></div>`
+ let b
+ if(S.stage==='think')b=`<div class="bar"><span class="spin"></span><h1>Reading your answers</h1></div><p class="mut">${leave}</p>`
+ else if(S.stage==='done')b=`<h1>${doneSay()}</h1><p class="mut" style="margin:6px 0 20px">${c.gist}</p><button class="go" data-a="next">${left()?'Next: '+nextT():'Continue'}</button>`
+ else if(plan)b=`<h1>${PLAN.title}</h1><p class="mut" style="margin-top:6px">${PLAN.sum}</p>${revNote()}<div style="margin-top:18px">${approve()}</div><div class="g3"><div><h2>What you get</h2>${PLAN.get.map(g=>`<p class="iss">${g}</p>`).join('')}<p class="mut sm">Not included: ${PLAN.not.join(' ')}</p></div><div><h2>6 issues</h2>${PLAN.iss.map(s=>`<div class="iss">${s[1]}<small>${why(s[2])}</small></div>`).join('')}</div><div><h2>3 tester paths</h2>${PLAN.paths.map(p=>`<div class="iss">${p[0]}<small>${p[1]}</small></div>`).join('')}</div></div>`
+ else{const l=round(),n=l.filter(x=>{const a=dval(x);return a.o!==0}).length,pr=qs().filter(y=>S.ans[y.id]&&!l.includes(y))
+  b=`<h1>${S.sid==='start'?'How I would plan this':S.sid==='design'?'One thing about the design':'Here is what I would do. Change what you disagree with.'}</h1>${S.sid!=='start'&&S.sid!=='design'?`<p class="mut sm">${c.t}</p>`:''}<p class="mut" style="margin:6px 0 22px">${S.sid==='start'?IDEA:S.sid==='design'?'':l.length===1?'1 question':l.length+' questions'+', filled in with my recommendation.'}</p>
+  ${l.map(x=>{const a=dval(x),op=S.open===x.id||S.edit===x.id;return`<div class="row"><div>${againNote(x)}<h3>${x.q}</h3><p class="mut sm">${op?x.more:x.why}</p>${hits(x)}</div><div>${op?x.o.map((o,k)=>`<button class="op ${a.o===k?'on':''}" data-a="dpick:${x.id}:${k}"><b>${o.l}</b>${k?'':' <span class="rec" style="display:inline">Recommended</span>'}<span>${o.d}</span></button>`).join('')+`<textarea data-p="${x.id}" style="margin-top:8px" placeholder="Or answer in your own words" aria-label="Or answer in your own words">${e(S.pick[x.id]?.text||'')}</textarea><div class="bar sm" style="margin-top:8px"><button class="link" data-a="file">Attach a file</button>${(S.pick[x.id]?.files||[]).map(f=>`<span class="chip">${e(f)}</span>`).join('')}<span class="sp"></span>${S.edit?'':`<button class="link" data-a="open:${x.id}">Done</button>`}</div>`:`<button class="a ${a.o!==0?'ch':''}" data-a="open:${x.id}"><b>${lab(x,a)}</b><span class="link">Change</span><span class="mut sm">${a.o!=null?x.o[a.o].d:'Your own answer'} ${clip(a)}</span></button>`}${noDesign(x)}</div></div>`}).join('')}
+  <div class="foot bar"><button class="go" data-a="dsend">${S.edit?'Save':n?`Continue with ${n} ${n===1?'change':'changes'}`:l.length===1?'Agree':'Agree with all '+l.length}</button>${S.edit?'<button class="mut" data-a="cancel">Keep my old answer</button>':''}</div>
+  ${pr.length?`<div class="prev"><p class="sm mut">Already decided. Click to change.</p>${pr.map(y=>`<button data-a="edit:${y.id}"><span class="mut">${y.q}</span> <b>${lab(y)}</b></button>`).join('')}</div>`:''}`}
+ return`<div class="D">${tabs}${b}</div>`
+}
+// ---------- draw ----------
+function need(){const b=document.querySelector('[data-need]');if(b)b.disabled=S.sel==null&&!S.draft.trim()&&!S.files.length}
+let lastQ
+function draw(){
+ document.getElementById('app').innerHTML=S.stage==='built'||S.stage==='later'?built():{A,B,C,D}[v]()
+ document.getElementById('bar').innerHTML=`<div><button data-a="v:${nb(-1)}" aria-label="Previous variant">←</button>${Object.entries(NAMES).map(([k,n])=>`<button class="${k===v?'on':''}" data-a="v:${k}">${k} ${n}</button>`).join('')}<button data-a="v:${nb(1)}" aria-label="Next variant">→</button></div><div>${SCENES.map((s,i)=>`<button class="${S.scene===i?'on':''}" data-a="scene:${i}">${s[0]}</button>`).join('')}</div>`
+ need();const k=S.stage+q()?.id;if(v==='B'&&k!==lastQ)document.querySelector('.q')?.scrollIntoView({block:'center',behavior:'smooth'});lastQ=k
+}
+const nb=d=>{const k=Object.keys(NAMES);return k[(k.indexOf(v)+d+k.length)%k.length]}
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b)return;const[f,...a]=b.dataset.a.split(':');act[f](...a)})
+document.addEventListener('input',ev=>{const t=ev.target;if('d'in t.dataset){S.draft=t.value;need()}else if(t.dataset.p)S.pick[t.dataset.p]={...S.pick[t.dataset.p],text:t.value}})
+document.getElementById('file').onchange=ev=>{const f=[...ev.target.files].map(x=>x.name);if(v==='D'){const id=S.open||S.edit;S.pick[id]={...S.pick[id],files:[...(S.pick[id]?.files||[]),...f]}}else S.files.push(...f);ev.target.value='';draw()}
+document.addEventListener('keydown',ev=>{const typing=ev.target.matches('textarea,input');if(typing){if(ev.key==='Enter'&&(ev.metaKey||ev.ctrlKey)&&S.stage==='ask'&&v!=='D')act.send();return}
+ if(ev.metaKey||ev.ctrlKey||ev.altKey)return
+ if(ev.key==='ArrowLeft')act.v(nb(-1));else if(ev.key==='ArrowRight')act.v(nb(1))
+ else if((v==='A'||v==='C')&&S.stage==='ask'){if(/^[1-3]$/.test(ev.key)&&q().o[ev.key-1])act.pick(ev.key-1);else if(ev.key==='Enter'&&!ev.target.closest?.('button'))act.send()}})
+act.scene(P.get('scene')||0)
+</script></html>
