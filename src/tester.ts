@@ -78,6 +78,9 @@ const VIDEO_COMMAND = `${NAMES.product}-video`
 /** Where the video command is found: first on PATH, else where the app's install builds it in this clone. */
 const VIDEO_PATH = `${process.env.PATH ?? ''}:${fileURLToPath(new URL('../app/build', import.meta.url))}`
 
+/** How long the video command may take; a copy takes seconds, so a stuck one must not hold up the run. */
+const VIDEO_COPY_MS = 300_000
+
 /** Told to the start session after its own prompt: what to write, and where. */
 const START_APP_FORMAT = (dir: string, repo: string): string => `## What you hand over
 
@@ -346,7 +349,7 @@ export async function runTester(
       if (existsSync(video)) {
         report.video = video
         const prVideo = join(pathDir, 'video-pr.mp4')
-        const copied = await tool(VIDEO_COMMAND, [video, prVideo, String(recordLength)], { env: { PATH: VIDEO_PATH } })
+        const copied = await tool(VIDEO_COMMAND, [video, prVideo, String(recordLength)], { env: { PATH: VIDEO_PATH }, timeoutMs: VIDEO_COPY_MS })
         if (copied.exitCode === 0 && existsSync(prVideo)) report.pr_video = prVideo
         else report.tool_failures.push(`the video could not be copied for the pull request: ${readLastLines(copied.combined, 5)}`)
       } else if (notStarted === undefined) report.tool_failures.push('the video was not written')

@@ -110,8 +110,8 @@ function buildPathFolds() {
   const paths = JSON.parse(process.env.TEST_REPORT || '{"paths":[]}').paths
   return paths.map((path, i) => {
     const video = path.pr_video && existsSync(path.pr_video)
-      ? attach(path.pr_video, `path-${i + 1}.mp4`, path.title, '_The video is only in the app._')
-      : path.video ? '_The video is only in the app._' : '_There is no video: the path was not walked._'
+      ? attach(path.pr_video, `path-${i + 1}.mp4`, `Test path ${i + 1}`, '_The video is only in the app._')
+      : path.video ? '_The video is only in the app._' : '_There is no video: the test path was not walked._'
     const steps = (path.steps ?? []).map((step) => {
       const at = typeof step.video_at === 'number' ? `\`${clock(step.video_at)}\` ` : ''
       const how = step.result === 'not-tested' ? `, because ${(step.not_tested_because ?? 'no reason given').trim().replace(/\.$/, '')}` : step.retried ? ', on the second try' : ''
@@ -343,7 +343,7 @@ const open = findOpen()
 let number = open[0]?.number
 // A file too big for GitHub is never attached; the description says that it is only in the app.
 let files = attachments.filter((a) => existsSync(a.file) && statSync(a.file).size < ATTACH_LIMIT)
-// A failed upload never holds up the run: when \`gh\` posted nothing, it posts again without the files it
+// A failed upload never holds up the run: when gh posted nothing, it posts again without the files it
 // refused, or without any when it names none; when it posted the text, the files that didn't arrive are
 // said to be only in the app. Nothing is posted twice.
 for (;;) {

@@ -213,7 +213,7 @@ What the app shows with no run selected: "What do you want to build?", a repo, o
 _Avoid_: New run form, launcher, home screen
 
 **Tool problem**:
-One of `node`, `git`, `gh` or `claude` missing or logged out in the developer's shell, said in one sentence with a command to copy and "Check again"; it keeps new runs from starting, never the runs already there from being looked at. Not a finding.
+One of `node`, `git`, `gh` or `claude` missing, too old (`gh` before 2.99, which can't upload test videos) or logged out in the developer's shell, said in one sentence with a command to copy and "Check again"; it keeps new runs from starting, never the runs already there from being looked at. Not a finding.
 _Avoid_: Missing dependency, setup error
 
 **Needs you**:

@@ -373,7 +373,7 @@ test('each video gets a copy for the pull request, made by the video command at 
   assert.ok(Number(length) >= 1, `the copy keeps the recording's full length: ${call}`)
 })
 
-test('a video the video command can\'t copy stays only in the run home, and the path\'s result is unchanged', () => {
+test('a video the video command can\'t copy stays only in the run home, and the test path\'s result is unchanged', () => {
   const repo = newTesterRepo()
   writeFileSync(join(repo.claudeDir, 'video-fails'), '')
   writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
