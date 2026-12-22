@@ -3,8 +3,10 @@
 // sketch, evidence, one checkbox per gap, one folded prompt that walks through the gaps, merge
 // danger and a footer. Everything meant for an agent goes to the first comment.
 // Usage: node open-pr.mjs <spec> <run-branch> <base>
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { extname, join } from 'node:path'
 
 const [spec, runBranch, base] = process.argv.slice(2)
 if (!spec || !runBranch || !base) {
@@ -39,6 +41,20 @@ function sections(text) {
   return found
 }
 
+/** GitHub takes no file of 10 MB or more on every account; a file this big is never attached. */
+const ATTACH_LIMIT = 10 * 1000 * 1000
+
+/**
+ * The files the description shows, each named `./<name>` in it, which \`gh --attach\` uploads: per name its
+ * file, the reference as the description has it, and what the description says instead when it can't be uploaded.
+ */
+const attachments = []
+function attach(file, name, alt, instead) {
+  const ref = `![${alt}](./${name})`
+  attachments.push({ file, name, ref, instead })
+  return ref
+}
+
 const findings = sections(process.env.FINDINGS && existsSync(process.env.FINDINGS) ? readFileSync(process.env.FINDINGS, 'utf8') : '')
 const countNumbered = (text) => (text ?? '').split('\n').filter((line) => /^\d+\.\s/.test(line)).length
 const minorPoints = countNumbered(findings['Minor points'])
@@ -62,7 +78,7 @@ function buildEvidence() {
   lines.push(...buildTested())
   if (failedReviews.length) lines.push(`- **Failed to run:** the ${failedReviews.join(', the ')}. What it would have checked is unchecked, so a short list here is not a clean result.`)
   lines.push(`- **Minor points:** ${minorPoints}, in the first comment. They need no decision.`)
-  return lines.join('\n')
+  return [lines.join('\n'), ...buildPathFolds()].join('\n\n')
 }
 
 /** What the tester saw working, and every test path and step it could not test, which are never gaps. */
@@ -83,12 +99,56 @@ function buildTested() {
   return [`- **Seen working in the app:** ${passed} of ${plural(paths.length, 'test path', 'test paths')} passed on an iPhone simulator, on video.`, ...notTested]
 }
 
+const RESULTS = { passed: 'passed', mismatch: 'a mismatch', 'not-tested': 'not tested' }
+
+/** Seconds into a video as m:ss. */
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+
+/** Each test path the tester walked, folded: its result, and unfolded its video and the time and result of each step. */
+function buildPathFolds() {
+  if (process.env.TEST_STATUS !== 'done') return []
+  const paths = JSON.parse(process.env.TEST_REPORT || '{"paths":[]}').paths
+  return paths.map((path, i) => {
+    const video = path.pr_video && existsSync(path.pr_video)
+      ? attach(path.pr_video, `path-${i + 1}.mp4`, `Test path ${i + 1}`, '_The video is only in the app._')
+      : path.video ? '_The video is only in the app._' : '_There is no video: the test path was not walked._'
+    const steps = (path.steps ?? []).map((step) => {
+      const at = typeof step.video_at === 'number' ? `\`${clock(step.video_at)}\` ` : ''
+      const how = step.result === 'not-tested' ? `, because ${(step.not_tested_because ?? 'no reason given').trim().replace(/\.$/, '')}` : step.retried ? ', on the second try' : ''
+      return `${step.step}. ${at}${step.do}: ${RESULTS[step.result] ?? step.result}${how}`
+    })
+    return `<details><summary>${path.title}: ${RESULTS[path.result] ?? path.result}</summary>\n\n${video}\n\n${steps.join('\n')}\n\n</details>`
+  })
+}
+
 /** One plain sentence for a gap's checkbox: its own summary, or what happens today. */
 function gapSentence(gap) {
   if (gap.summary) return gap.summary.trim()
   const today = (gap.question ?? '').match(/\*\*Today:\*\*\s*([^\n]*)/)
   const text = (today ? today[1] : (gap.question ?? '').split('\n')[0]).trim()
   return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** The tester's mismatches that differ from their design, from its report. */
+function readDesignMismatches() {
+  if (process.env.TEST_STATUS !== 'done') return []
+  return JSON.parse(process.env.TEST_REPORT || '{"paths":[]}').paths.flatMap((path) => path.mismatches ?? [])
+    .filter((m) => m.kind === 'differs-from-design' && m.screenshot && existsSync(m.screenshot))
+}
+
+/**
+ * Under a gap that looks wrong, the app next to its design: the screenshot of the tester's mismatch its
+ * evidence names, and the tester's picture of the design beside it when there is one.
+ */
+function buildGapPictures(gap) {
+  const files = (gap.evidence ?? []).map((e) => String(e.file ?? ''))
+  const mismatch = readDesignMismatches().find((m) => files.some((file) => file && (m.screenshot === file || m.screenshot.endsWith(`/${file}`))))
+  if (!mismatch) return []
+  const instead = '_The picture is only in the app._'
+  const app = attach(mismatch.screenshot, `gap-${gap.number}-app${extname(mismatch.screenshot)}`, 'The app', instead)
+  if (!mismatch.design_screenshot || !existsSync(mismatch.design_screenshot)) return ['', `  ${app}`, '']
+  const design = attach(mismatch.design_screenshot, `gap-${gap.number}-design${extname(mismatch.design_screenshot)}`, 'The design', instead)
+  return ['', '  | The app | The design |', '  | - | - |', `  | ${app} | ${design} |`, '']
 }
 
 const gapTitle = (gap) => `${gap.number}. ${(gap.title ?? '').trim().replace(/\.$/, '')}.`
@@ -101,7 +161,7 @@ function buildChecklist() {
   for (const [label, heading] of [...groups, [undefined, 'Decide']]) {
     const inGroup = gaps.filter((gap) => label === undefined ? !groups.some(([l]) => l === gap.label) : gap.label === label)
     if (!inGroup.length) continue
-    lines.push(`**${heading}**`, '', ...inGroup.map((gap) => `- [ ] **${gapTitle(gap)}** ${gapSentence(gap)}`), '')
+    lines.push(`**${heading}**`, '', ...inGroup.flatMap((gap) => [`- [ ] **${gapTitle(gap)}** ${gapSentence(gap)}`, ...buildGapPictures(gap)]), '')
   }
   return lines.join('\n').trim()
 }
@@ -253,20 +313,64 @@ const body = [
   buildFooter(),
 ].join('\n\n')
 
+/**
+ * Posts the description with \`gh\` itself uploading its files: the description and the files go in one
+ * folder, where \`gh\` runs, so that each \`./<name>\` in it is the file attached. \`args\` are the
+ * command's own, such as \`pr create\`; returns what \`gh\` printed, and the files it was given.
+ */
+function postDescription(args, text, files) {
+  const folder = mkdtempSync(join(tmpdir(), 'project-flow-pr-'))
+  try {
+    for (const a of files) copyFileSync(a.file, join(folder, a.name))
+    let shown = text
+    for (const a of attachments.filter((a) => !files.includes(a))) shown = shown.replace(a.ref, a.instead)
+    writeFileSync(join(folder, 'description.md'), shown)
+    const posted = spawnSync('gh', [...args, '--repo', repoName, '--title', title, '--body-file', join(folder, 'description.md'), ...files.flatMap((a) => ['--attach', `./${a.name}`])], { cwd: folder, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    return { ok: posted.status === 0, stdout: (posted.stdout ?? '').trim(), stderr: (posted.stderr ?? '').trim() }
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+/** The marker that tells this posting of the description from any earlier one; GitHub doesn't show it. */
+const POSTING = `<!-- project-flow: description ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)} -->`
+const text = `${body}\n\n${POSTING}`
+
 run('git', ['push', '-q', '-u', 'origin', `${runBranch}:${runBranch}`])
-const open = JSON.parse(run('gh', ['pr', 'list', '--head', runBranch, '--base', base, '--state', 'open', '--json', 'number,url']))
-let number
-if (open.length) {
-  number = open[0].number
-  run('gh', ['pr', 'edit', String(number), '--title', title, '--body', body])
-  console.log(`updated ${open[0].url}`)
-} else {
-  // A draft until the changes for its gaps are made and pass the gate.
-  const url = run('gh', ['pr', 'create', '--draft', '--head', runBranch, '--base', base, '--title', title, '--body', body])
-  const created = url.match(/\/pull\/(\d+)/)
-  if (!created) throw new Error(`gh pr create printed no pull request URL: ${url}`)
-  number = Number(created[1])
-  console.log(`opened ${url}`)
+const repoName = run('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'])
+const findOpen = () => JSON.parse(run('gh', ['pr', 'list', '--head', runBranch, '--base', base, '--state', 'open', '--json', 'number,url']))
+const open = findOpen()
+let number = open[0]?.number
+// A file too big for GitHub is never attached; the description says that it is only in the app.
+let files = attachments.filter((a) => existsSync(a.file) && statSync(a.file).size < ATTACH_LIMIT)
+// A failed upload never holds up the run: when gh posted nothing, it posts again without the files it
+// refused, or without any when it names none; when it posted the text, the files that didn't arrive are
+// said to be only in the app. Nothing is posted twice.
+for (;;) {
+  const posted = number === undefined
+    // A draft until the changes for its gaps are made and pass the gate.
+    ? postDescription(['pr', 'create', '--draft', '--head', runBranch, '--base', base], text, files)
+    : postDescription(['pr', 'edit', String(number)], text, files)
+  if (posted.ok) {
+    number ??= Number(posted.stdout.match(/\/pull\/(\d+)/)?.[1] ?? NaN)
+    if (Number.isNaN(number)) throw new Error(`gh pr create printed no pull request URL: ${posted.stdout}`)
+    console.log(`${open.length ? 'updated' : 'opened'} ${open[0]?.url ?? posted.stdout}`)
+    break
+  }
+  if (!files.length) throw new Error(`gh could not post the pull request's description: ${posted.stderr}`)
+  number ??= findOpen()[0]?.number
+  const onGitHub = number === undefined ? '' : run('gh', ['pr', 'view', String(number), '--json', 'body', '--jq', '.body'])
+  if (onGitHub.includes(POSTING)) {
+    const left = files.filter((a) => onGitHub.includes(a.ref))
+    console.log(`posted, but ${left.map((a) => a.name).join(', ') || 'a file'} did not upload: ${posted.stderr}`)
+    // Without files, each one's reference is said to be only in the app; the uploaded ones are links by now.
+    const fixed = left.length ? postDescription(['pr', 'edit', String(number)], onGitHub, []) : { ok: true }
+    if (!fixed.ok) console.error(`the description still names files that did not upload: ${fixed.stderr}`)
+    break
+  }
+  const refused = files.filter((a) => posted.stderr.includes(a.name))
+  console.log(`gh posted nothing, as it refused ${refused.map((a) => a.name).join(', ') || 'a file'}: ${posted.stderr}`)
+  files = refused.length ? files.filter((a) => !refused.includes(a)) : []
 }
 
 // A run that comes again edits the comments an earlier run left, in order, and removes the parts it no longer needs.

@@ -27,7 +27,8 @@ Run `agent-device --help` and `agent-device help workflow` first.
   layout and words**: the same parts in the same places, with the same words. Small differences in
   colour and spacing are fine, and so are different pictures, fonts and icon drawings. To see a design
   page as a picture, make a screenshot of it at the iPhone's size, such as with a headless browser,
-  and save it beside the app's.
+  and save it beside the app's: the report gives it as `design_screenshot`, and the pull request
+  shows it next to the app's.
 - Where a screen has no design, check only whether things work.
 - Also report anything **clearly broken** on the way, even if the path does not mention it: a crash,
   an error message, text cut off.

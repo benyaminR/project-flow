@@ -280,12 +280,20 @@ function runTool(path: string, args: string[], env: Record<string, string>): Pro
   })
 }
 
-/** The first of `node`, `git`, `gh` and `claude` that is missing or logged out in the shell's environment. */
+/** The oldest `gh` that uploads files with `--attach`, as the pull request's test videos need. */
+const GH_MIN_VERSION = [2, 99]
+
+/** The first of `node`, `git`, `gh` and `claude` that is missing, too old or logged out in the shell's environment. */
 async function checkTools(env: Record<string, string>): Promise<ToolProblem | null> {
   if (!findTool('node', env)) return { sentence: 'Node isn\'t installed in your shell.', command: 'brew install node' }
   if (!findTool('git', env)) return { sentence: 'git isn\'t installed in your shell.', command: 'xcode-select --install' }
   const gh = findTool('gh', env)
   if (!gh) return { sentence: 'The GitHub CLI, gh, isn\'t installed in your shell.', command: 'brew install gh' }
+  const version = (await runTool(gh, ['--version'], env)).stdout.match(/gh version (\d+)\.(\d+)(?:\.\d+)?/)
+  if (!version || Number(version[1]) * 1000 + Number(version[2]) < GH_MIN_VERSION[0] * 1000 + GH_MIN_VERSION[1]) {
+    const named = version ? `is ${version[0].slice('gh version '.length)}` : 'doesn\'t say its version'
+    return { sentence: `The GitHub CLI, gh, ${named}: it needs ${GH_MIN_VERSION.join('.')} or newer to upload test videos.`, command: 'brew upgrade gh' }
+  }
   if ((await runTool(gh, ['auth', 'status'], env)).code !== 0) return { sentence: 'The GitHub CLI, gh, isn\'t logged in.', command: 'gh auth login' }
   const claude = findTool('claude', env)
   if (!claude) return { sentence: 'Claude Code isn\'t installed in your shell.', command: 'npm install -g @anthropic-ai/claude-code' }

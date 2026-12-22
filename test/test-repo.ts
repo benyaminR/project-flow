@@ -102,7 +102,7 @@ export class TestRepo {
   /**
    * A fake `gh`, first on PATH for the CLI and in the login shell: it keeps one pull request's
    * description in `pr-body.md`, which `pr view --json body` prints and `pr edit --body-file -` replaces;
-   * `pr view --json url` prints the pull request's address,
+   * `pr view --json url` prints the pull request's address, `--version` says 2.108.0 or what `gh-version` holds,
    * and logs every call to `gh-calls.log`. Everything but `auth status` fails while GitHub is cut off.
    */
   private writeFakeGh(): void {
@@ -110,6 +110,9 @@ export class TestRepo {
     const gh = join(d, 'bin', 'gh')
     writeFileSync(gh, `#!/bin/sh
 echo "$*" >> '${join(d, 'gh-calls.log')}'
+if [ "$1" = "--version" ]; then
+  echo "gh version $(cat '${join(d, 'gh-version')}' 2>/dev/null || echo 2.108.0) (2026-12-16)"; echo 'https://github.com/cli/cli/releases/latest'; exit 0
+fi
 if [ "$1 $2" = "auth status" ]; then
   if [ -f '${join(d, 'gh-logged-out')}' ]; then echo 'You are not logged into any GitHub hosts.' >&2; exit 1; fi
   exit 0
@@ -138,6 +141,8 @@ exit 0
    * `xcrun-calls.log` and `agent-device-calls.log`, the second with its state folder first. The
    * simulator has iOS 26.5 and 27.3, and the newest runtime of all is a watchOS one. `record start`
    * writes the video and the second it started, to `record-started`; a tap fails while `taps-lost` is there.
+   * A fake video command, `project-flow-video`, logs its calls to `video-calls.log` and writes the copy as
+   * `copy of <original>`; it fails while `video-fails` is there.
    */
   fakeSimulator(): void {
     const d = this.claudeDir
@@ -172,6 +177,20 @@ esac
 exit 0
 `)
     chmodSync(agentDevice, 0o755)
+    const video = join(d, 'bin', 'project-flow-video')
+    writeFileSync(video, `#!/bin/sh
+echo "$*" >> '${join(d, 'video-calls.log')}'
+if [ -f '${join(d, 'video-fails')}' ]; then echo 'Cannot decode' >&2; exit 1; fi
+echo "copy of $1" > "$2"
+exit 0
+`)
+    chmodSync(video, 0o755)
+  }
+
+  /** Every call to the fake video command so far, one line of arguments each. */
+  videoCalls(): string[] {
+    const path = join(this.claudeDir, 'video-calls.log')
+    return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : []
   }
 
   /** Every call to the fake `xcrun` or `agent-device` so far, one line each. */
@@ -265,6 +284,11 @@ exit 0
   /** Takes a tool out of the login shell's PATH, as if it were not installed. */
   removeShellTool(name: string): void {
     rmSync(join(this.claudeDir, 'tools', name))
+  }
+
+  /** `gh --version` says this version. */
+  setGhVersion(version: string): void {
+    writeFileSync(join(this.claudeDir, 'gh-version'), version)
   }
 
   /** `gh auth status` in the login shell says that nobody is logged in. */

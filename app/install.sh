@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the project-flow app from this clone, signs it with the developer's own certificate,
 # replaces it in /Applications and reopens it. Without a certificate it still builds, with a warning.
-# The app runs the helper from this clone, so the clone must stay where it is.
+# The app runs the helper from this clone, so the clone must stay where it is. With it, the video
+# command the tester uses for the pull request's copies is built into build/, where runs find it.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 clone=$(dirname "$here")
@@ -20,6 +21,7 @@ cat > "$app/Contents/Info.plist" <<P
 P
 printf '%s\n' "$clone" > "$app/Contents/Resources/clone-path"
 swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx26.0" "$here"/*.swift -o "$app/Contents/MacOS/project-flow"
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx26.0" "$here/video/main.swift" -o "$here/build/project-flow-video"
 
 # The first valid code-signing certificate; a revoked one is left out.
 identity=$(security find-identity -v -p codesigning 2>/dev/null | grep -v CSSMERR | awk '/"(Apple Development|Developer ID Application|Mac Developer)/ { print $2; exit }')

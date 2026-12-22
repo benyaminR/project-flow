@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, normalize } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { AgentResult } from './agent.ts'
 import { runGit } from './git.ts'
 import { NAMES } from './names.ts'
@@ -39,6 +40,8 @@ export interface Mismatch {
   step: number, kind: 'does-not-work' | 'differs-from-design' | 'broken-on-the-way', expected: string, seen: string
   /** The screenshot of the app, and the design it was compared with, if any. */
   screenshot?: string, design?: string
+  /** The session's picture of that design, at the iPhone's size. */
+  design_screenshot?: string
   /** Where the difference is, as a box in each picture. */
   where?: { app?: Box, design?: Box }
 }
@@ -48,6 +51,8 @@ export interface Box { x: number, y: number, width: number, height: number }
 /** One test path as the tester walked it; it passes only if every step passed and it has no mismatch. */
 export interface PathReport {
   id: string, title: string, result: StepResult, not_tested_because?: string, video?: string
+  /** The video's copy for the pull request, made by the video command; the original stays in `video`. */
+  pr_video?: string
   steps: StepReport[], mismatches: Mismatch[], tool_failures: string[]
 }
 
@@ -66,6 +71,15 @@ const BACKEND_READY_MS = 120_000
 const READY_CHECK_MS = 10_000
 
 const TEST_DIR_ENV = `${NAMES.envPrefix}TEST_DIR`
+
+/** The command, built with the app, that makes a video's copy for the pull request: `<original> <copy> <seconds>`. */
+const VIDEO_COMMAND = `${NAMES.product}-video`
+
+/** Where the video command is found: first on PATH, else where the app's install builds it in this clone. */
+const VIDEO_PATH = `${process.env.PATH ?? ''}:${fileURLToPath(new URL('../app/build', import.meta.url))}`
+
+/** How long the video command may take; a copy takes seconds, so a stuck one must not hold up the run. */
+const VIDEO_COPY_MS = 300_000
 
 /** Told to the start session after its own prompt: what to write, and where. */
 const START_APP_FORMAT = (dir: string, repo: string): string => `## What you hand over
@@ -106,6 +120,7 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
               "not_tested_because": "only for not-tested", "started_at": <unix seconds, from \`date +%s\`, when you began the step> }],
   "mismatches": [{ "step": 1, "kind": "does-not-work" | "differs-from-design" | "broken-on-the-way",
                    "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the design file, if any",
+                   "design_screenshot": "your picture of that design, in ${dir}, if any",
                    "where": { "app": { "x": 0, "y": 0, "width": 0, "height": 0 }, "design": { "x": 0, "y": 0, "width": 0, "height": 0 } } }],
   "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"]
 }`
@@ -326,11 +341,18 @@ export async function runTester(
         cleanUp('agent-device', ['record', 'stop'], env)
         closeAgentDevice(env)
       }
+      // The recorder writes nothing while the screen is still, so the file alone may end early.
+      const recordLength = recordStart > 0 ? Math.round((Date.now() / 1000 - recordStart) * 10) / 10 : 0
       if (run.stopSignal.aborted) return interrupt()
       const report = notStarted === undefined ? readPathReport(path, pathDir, session, recordStart) : notTested(path, notStarted)
       // A video that was never written can't be played, so the report names none.
-      if (existsSync(video)) report.video = video
-      else if (notStarted === undefined) report.tool_failures.push('the video was not written')
+      if (existsSync(video)) {
+        report.video = video
+        const prVideo = join(pathDir, 'video-pr.mp4')
+        const copied = await tool(VIDEO_COMMAND, [video, prVideo, String(recordLength)], { env: { PATH: VIDEO_PATH }, timeoutMs: VIDEO_COPY_MS })
+        if (copied.exitCode === 0 && existsSync(prVideo)) report.pr_video = prVideo
+        else report.tool_failures.push(`the video could not be copied for the pull request: ${readLastLines(copied.combined, 5)}`)
+      } else if (notStarted === undefined) report.tool_failures.push('the video was not written')
       reports.push(report)
       event(report.result === 'passed' ? 'ok' : 'fail', `test path ${i + 1} · ${path.title} · ${report.result}`)
     }
@@ -468,13 +490,16 @@ function readPathReport(path: TestPath, pathDir: string, session: AgentResult | 
     }
   })
   const mismatches = (raw.mismatches ?? []).map((m): Mismatch => {
-    const screenshot = typeof m.screenshot === 'string' && m.screenshot ? (isAbsolute(m.screenshot) ? m.screenshot : join(pathDir, m.screenshot)) : undefined
+    const inPathDir = (file: unknown): string | undefined => typeof file === 'string' && file ? (isAbsolute(file) ? file : join(pathDir, file)) : undefined
+    const screenshot = inPathDir(m.screenshot)
+    const designScreenshot = inPathDir(m.design_screenshot)
     const where = (m.where ?? {}) as { app?: unknown, design?: unknown }
     return {
       step: Number(m.step), kind: MISMATCH_KINDS.includes(m.kind as Mismatch['kind']) ? m.kind as Mismatch['kind'] : 'does-not-work',
       expected: String(m.expected ?? ''), seen: String(m.seen ?? ''),
       ...screenshot !== undefined && existsSync(screenshot) && { screenshot },
       ...typeof m.design === 'string' && m.design && { design: m.design },
+      ...designScreenshot !== undefined && existsSync(designScreenshot) && { design_screenshot: designScreenshot },
       ...(isBox(where.app) || isBox(where.design)) && { where: { ...isBox(where.app) && { app: where.app }, ...isBox(where.design) && { design: where.design } } },
     }
   })
