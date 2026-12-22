@@ -172,6 +172,8 @@ private final class Lines: @unchecked Sendable {
   var usageLimit: UsageLimit?
   /** A run whose flow file changed since it started, after a Continue: it goes on only once the user says so. */
   var flowChanged: Picked?
+  /** The run the user last continued, so that a tool problem its Continue found is said in its view only. */
+  var continued: Picked?
   /** Why the last Continue was refused, by the run it was for. */
   var continueErrors: (run: Picked, errors: [String])?
   /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
@@ -264,7 +266,7 @@ private final class Lines: @unchecked Sendable {
   func stopRun(repo: String, run: String) { send(["type": "stop", "repo": repo, "run": run]) }
   /** Continues a run as `resume` does; the helper reads the shell again and checks the tools first. */
   func continueRun(repo: String, run: String, acceptFlowChanges: Bool = false) {
-    continueErrors = nil; flowChanged = nil
+    continueErrors = nil; flowChanged = nil; continued = Picked(repo: repo, run: run)
     send(["type": "continue", "repo": repo, "run": run, "acceptFlowChanges": acceptFlowChanges])
   }
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }

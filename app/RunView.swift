@@ -95,7 +95,7 @@ struct RunViewScreen: View {
         }
         Text(r.detail).foregroundStyle(.secondary)
         // A Continue that found a tool problem says so here; the run stays as it is.
-        if status != "running", let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
+        if status != "running", helper.continued == Picked(repo: repo, run: run), let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
       }.padding(.horizontal, 28).padding(.top, 20)
       strip(r)
       ScrollView([.horizontal, .vertical]) {

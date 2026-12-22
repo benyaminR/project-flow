@@ -12,7 +12,7 @@ import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { buildRunView } from './run-view.ts'
-import { EXIT_CODES } from './views.ts'
+import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import type { RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
@@ -49,7 +49,7 @@ function describeRun(state: RunState): string {
   if (state.status === 'stopped' && state.reason === 'crashed') return 'Stopped unexpectedly'
   if (state.status === 'stopped' && state.reason === 'user') return 'Stopped by you'
   // The reset time is said once, under the runs: see `buildUsageLimit`.
-  if (state.status === 'stopped' && state.reason === 'usage-limit') return 'Usage limit'
+  if (isStoppedByUsageLimit(state)) return 'Usage limit'
   return 'Finished'
 }
 
@@ -61,9 +61,14 @@ function buildUsageLimit(runs: StoredRun[]): UsageLimit | null {
   const limited = runs.filter((r) => isStoppedByUsageLimit(r.state))
   if (!limited.length) return null
   const resetsAt = limited.map((r) => r.state.resetsAt).filter((t) => t !== undefined).sort().at(-1) ?? null
-  const at = resetsAt === null ? null : new Date(resetsAt)
-  const line = at === null ? 'Usage limit, reset time unknown' : `Usage limit, resets at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  const line = resetsAt === null ? 'Usage limit, reset time unknown' : `Usage limit, resets ${formatResetTime(new Date(resetsAt))}`
   return { line, resetsAt, isContinuedAfterReset: readSettings().isContinuedAfterReset }
+}
+
+/** A reset later today is said by its time alone; a later one, such as a weekly limit's, with its date too. */
+function formatResetTime(at: Date): string {
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  return at.toDateString() === new Date().toDateString() ? `at ${time}` : formatLocalDateTime(at)
 }
 
 function isStoppedByUsageLimit(state: RunState): boolean {
@@ -393,7 +398,9 @@ async function continueRun(repo: string, id: string, isFlowChangeAccepted: boole
   try {
     const env = await readCheckedEnvironment()
     if (!env) return
-    const spawned = await spawnOrchestrator(path, env, ['resume', id, ...(isFlowChangeAccepted ? ['--accept-flow-changes'] : [])], () => readLiveOrchestratorPid(run.runHome, run.state) !== null)
+    // Under way once `resume` wrote the run as running: its claim alone comes before its refusals.
+    const isUnderway = (): boolean => findRun(repo, id)?.state.status === 'running'
+    const spawned = await spawnOrchestrator(path, env, ['resume', id, ...(isFlowChangeAccepted ? ['--accept-flow-changes'] : [])], isUnderway)
     if (!spawned.ok) send({ type: 'continue-refused', repo, run: id, errors: spawned.errors })
   } finally {
     continuing.delete(key)

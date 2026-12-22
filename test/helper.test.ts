@@ -186,7 +186,7 @@ nodes:
   const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
   assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'stopped', reason: 'usage-limit', needsYou: false, line: 'Usage limit' }])
-  assert.deepEqual(runs.usageLimit, { line: 'Usage limit, resets at 01:00', resetsAt: '2100-01-01T00:00:00.000Z', isContinuedAfterReset: true })
+  assert.deepEqual(runs.usageLimit, { line: 'Usage limit, resets 2100-01-01 01:00', resetsAt: '2100-01-01T00:00:00.000Z', isContinuedAfterReset: true })
   await endHelper(helper)
 })
 
@@ -799,6 +799,23 @@ test('Continue in the app continues a stopped run, as resume does', { timeout: 6
   const runs = await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
 
   assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'hello', status: 'finished', reason: null, needsYou: false, line: 'Finished' }])
+  await endHelper(helper)
+})
+
+test('a Continue that resume refuses says why, and the run stays stopped', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', HANGS_UNTIL_GO)
+  await startAndStop(repo)
+  const { worktree } = JSON.parse(repo.runFile('hello', 'state.json')) as { worktree: string }
+  rmSync(worktree, { recursive: true, force: true })
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'continue-refused')
+
+  assert.match((refused.errors as string[]).join('\n'), /worktree .* is gone/)
+  assert.equal((JSON.parse(repo.runFile('hello', 'state.json')) as { status: string }).status, 'stopped')
   await endHelper(helper)
 })
 

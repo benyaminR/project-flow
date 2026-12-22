@@ -122,11 +122,6 @@ async function startClaimedRun(
 }
 
 /**
- * Drives a run to its end, from wherever its state says it is: done nodes are skipped (their
- * outputs stay cached), everything from the first node that isn't done runs. `prepare` readies
- * the run home once Ctrl-C and `stop` are already being listened for.
- */
-/**
  * Keeps the Mac from sleeping while this orchestrator works: `caffeinate` waits for its pid, so the
  * Mac may sleep again once the run finishes, stops or waits, since the orchestrator then ends. Where
  * there is no `caffeinate`, nothing is kept awake.
@@ -137,6 +132,11 @@ function keepAwake(): void {
   child.unref()
 }
 
+/**
+ * Drives a run to its end, from wherever its state says it is: done nodes are skipped (their
+ * outputs stay cached), everything from the first node that isn't done runs. `prepare` readies
+ * the run home once Ctrl-C and `stop` are already being listened for.
+ */
 async function drive(
   flow: Flow, repo: string, runHome: string, state: RunState, sessionLauncher: SessionLauncher,
   onLinePrinted: (line: string) => void, started: number, isDryRun: boolean, prepare: (store: Store) => void,

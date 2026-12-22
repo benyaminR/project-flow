@@ -137,7 +137,7 @@ What a dry run shows, in the terminal or in the app, instead of writing a run ho
 _Avoid_: Plan, preview
 
 **Orchestrator**:
-The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts.
+The project-flow engine that executes a run; it alone sequences nodes, commits, and acts on gate verdicts. While it works it keeps the Mac awake (`caffeinate` tied to its pid), so the Mac may sleep again once the run waits, stops or finishes.
 _Avoid_: Runner, engine, harness
 
 **Helper**:
@@ -305,7 +305,7 @@ Why a run is not running (`question`, `needs-you`, `user`, `usage-limit`, `crash
 _Avoid_: Cause, status message
 
 **Usage limit**:
-The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. The app says it once, under the runs, with its reset time; after the reset the helper continues those runs while the app is open, or when it next opens, unless that is turned off. An overage status alone is not a usage limit.
+The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. The app says it once, under the runs, with its reset time; after the reset the helper continues those runs while the app is open, or when it next opens, unless that is turned off in `~/.project-flow/settings.json` (the checkbox "Continue after the reset"). An overage status alone is not a usage limit.
 _Avoid_: Rate limit, quota, overage
 
 **Interrupted**:
@@ -330,6 +330,10 @@ _Avoid_: Orphan, zombie, leftover
 
 **Resume**:
 Continuing an unfinished run from where it left off, reusing everything that already completed.
+_Avoid_: Restart, retry, rerun
+
+**Continue**:
+The app's button for a resume: it does what `resume` does, after reading the shell environment again and running the tool check. It says first if the flow file changed since the run started.
 _Avoid_: Restart, retry, rerun
 
 **Continue hint**:
