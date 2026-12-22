@@ -69,7 +69,7 @@ export function buildRunId(flow: Flow, inputs: Record<string, InputValue>): { ok
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => shortenInputValue(String(inputs[i.name])))].join('-')
   // The run id names the run home and the default run branch, so it must be one safe path segment.
   if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
-    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
+    return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the flow's name)`] }
   }
   return { ok: true, runId }
 }
@@ -939,20 +939,27 @@ async function awaitAnswer(run: RunContext, caller: Caller, id: string, question
  */
 function changeEarlierAnswers(nodeState: NodeState, changes: ChangedAnswer[]): { ok: true, text: string } | { ok: false, error: string } {
   const rounds = nodeState.rounds ?? []
-  const lines: string[] = []
+  // Every change is found before any is made, so that an answer naming an unknown title changes nothing.
+  const found: Array<{ apply: () => string }> = []
   for (const { title, answer } of changes) {
     const round = rounds.findLast((r) => r.questions.some((q) => q.title === title))
     if (round !== undefined) {
       const i = round.questions.findLastIndex((q) => q.title === title)
-      lines.push(`- "${title}": ${round.questions[i].question} was answered "${formatAnswer(round.answers[i])}", and is now "${formatAnswer(answer)}"`)
-      round.answers[i] = answer
+      found.push({ apply: () => {
+        const line = `- "${title}": ${round.questions[i].question} was answered "${formatAnswer(round.answers[i])}", and is now "${formatAnswer(answer)}"`
+        round.answers[i] = answer
+        return line
+      } })
       continue
     }
     const decided = rounds.flatMap((r) => r.decided ?? []).findLast((d) => d.decided === title || d.answer === title)
     if (decided === undefined) return { ok: false, error: `"changed" names "${title}", which is no earlier question or small thing decided` }
-    lines.push(`- "${title}" is now "${formatAnswer(answer)}"`)
-    decided.answer = formatAnswer(answer)
+    found.push({ apply: () => {
+      decided.answer = formatAnswer(answer)
+      return `- "${title}" is now "${formatAnswer(answer)}"`
+    } })
   }
+  const lines = found.map((change) => change.apply())
   return { ok: true, text: ['The user changed earlier answers. Work each change into everything it touches:', ...lines].join('\n') }
 }
 

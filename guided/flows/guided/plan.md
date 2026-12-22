@@ -31,9 +31,9 @@ never with a tool.
 - **Never ask what is already decided**: by the spec, the file, the link, the code, the repo's
   `GLOSSARY.md`, `CONTEXT.md` or ADRs, or an earlier answer. Look it up instead of asking.
 - Give every question your recommendation and why.
-- **Make the small choices yourself**, and list each one as `decided` in the round, in one short
+- **Decide the small things yourself**, and list each one as `decided` in the round, in one short
   sentence, so that the user sees it and can change it.
-- The user can change an earlier answer, or a small choice, in a later round's answer or on the
+- The user can change an earlier answer, or a small thing decided, in a later round's answer or on the
   plan screen. Work the change into everything it touches.
 
 Read `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words.
@@ -56,9 +56,9 @@ Write `{{run.home}}/plan.json`, as JSON:
 
 ```json
 {
-  "spec": { "number": 40, "title": "Spec: what it is", "body": "The whole spec, in Markdown." },
+  "spec": { "title": "Spec: what it is", "body": "The whole spec, in Markdown." },
   "summary": "What the user gets once this is merged, in two or three plain sentences.",
-  "decided": ["A small choice you made after your last round, in one sentence"],
+  "decided": ["A small thing you decided after your last round, in one sentence"],
   "issues": [
     { "id": "12", "number": 12, "title": "An issue that exists", "body": "...", "depends_on": [] },
     { "id": "export", "title": "A new issue", "body": "...", "depends_on": ["12"] }
@@ -66,19 +66,21 @@ Write `{{run.home}}/plan.json`, as JSON:
 }
 ```
 
-- `spec` has the spec's `number` when it exists. Once the run created the spec, keep its number, and
-  change its `title` and `body` when the plan changes it.
+- `spec` has the spec's `title` and `body` when there is no spec yet; the run creates it and writes
+  its `number` back. Once it exists, change its `title` and `body` when the plan changes it. Never
+  write a `number` of your own: the run takes the spec's number only from where the run started or
+  from the spec it created.
 - An issue that exists has its number as `number`, and its number as text as `id`. Keep the number
   of an issue the run created; leave out an issue that no longer belongs to the plan, and the run
   closes it.
 - A new issue has no `number`, and a short `id` of your own, such as `export`.
 - `depends_on` lists the `id`s of the issues it waits for.
-- `decided` lists only the small choices you made without listing them in a round.
+- `decided` lists only the small things you decided without listing them in a round.
 
 ## When the user asks for a change
 
 If the text below is not empty, the user saw your plan and asked for a change: to one issue, to the
-whole plan, or to an earlier answer or small choice. Work it in, ask if the change opens something
+whole plan, or to an earlier answer or a small thing decided. Work it in, ask if the change opens something
 new, write the plan file again, and say what changed.
 
 ```

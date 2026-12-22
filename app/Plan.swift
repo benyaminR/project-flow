@@ -59,7 +59,7 @@ struct PlanApprovalView: View {
           if let planning {
             EarlierAnswersView(planning: planning, changes: $changes)
             if !changedAnswers(changes, of: planning).isEmpty {
-              Button("Work these changes into the plan") { sendChanges(planning) }
+              Button("Work these changes into the plan") { sendNo() }
             }
           }
         } else {
@@ -110,25 +110,26 @@ struct PlanApprovalView: View {
       Text(issue.isEmpty ? "What should change in the plan?" : "What should change in \u{201C}\(issue)\u{201D}?").foregroundStyle(.secondary)
       TextField("Your words", text: $words, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
       HStack {
-        Button("Send") {
-          let comment = issue.isEmpty ? words : "\(issue): \(words)"
-          helper.answer(repo: repo, run: run, question: open.id, answers: ["No"], comment: comment)
-          changing = nil
-        }.disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button("Send") { sendNo() }.disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         Button("Cancel") { changing = nil }
       }
     }
   }
 
-  /** Earlier answers changed here go back to the planning session, which works them into the plan; a small thing
-   * the planning agent decided after its last round goes back in words. */
-  private func sendChanges(_ planning: Planning) {
+  /** The No that sends the plan back, with everything asked for on this screen at once: what to change in an issue
+   * or the whole plan, and earlier answers changed here, which go back to the planning session; a small thing the
+   * planning agent decided after its last round goes back in words. */
+  private func sendNo() {
     let late = Set(plan?.decided ?? [])
-    let all = changedAnswers(changes, of: planning)
+    let all = planning.map { changedAnswers(changes, of: $0) } ?? []
     let inRounds = all.filter { !late.contains($0["title"] as? String ?? "") }
-    let words = all.filter { late.contains($0["title"] as? String ?? "") }.map { "Change \u{201C}\($0["title"] ?? "")\u{201D} to \u{201C}\($0["answer"] ?? "")\u{201D}." }
-    helper.answer(repo: repo, run: run, question: open.id, answers: ["No"], comment: words.isEmpty ? nil : words.joined(separator: "\n"), changed: inRounds)
+    var lines = all.filter { late.contains($0["title"] as? String ?? "") }.map { "Change \u{201C}\($0["title"] ?? "")\u{201D} to \u{201C}\($0["answer"] ?? "")\u{201D}." }
+    if let changing, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      lines.insert(changing.isEmpty ? words : "\(changing): \(words)", at: 0)
+    }
+    helper.answer(repo: repo, run: run, question: open.id, answers: ["No"], comment: lines.isEmpty ? nil : lines.joined(separator: "\n"), changed: inRounds)
     changes = [:]
+    changing = nil
   }
 
   private func answer(_ label: String) { helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil) }

@@ -37,10 +37,11 @@ const readNumber = (url) => {
 }
 
 try {
-  // The spec: the one the run started from, or the one it created, or a new one.
+  // The spec: the one the run started from, or the one it created, or a new one. A number the
+  // planning agent wrote itself is not trusted, so that a run started from an idea never takes over
+  // an issue that existed before it.
   plan.spec ??= {}
-  if (/^\d+$/.test(String(specArg ?? ''))) plan.spec.number = Number(specArg)
-  else plan.spec.number ??= published.spec ?? undefined
+  plan.spec.number = /^\d+$/.test(String(specArg ?? '')) ? Number(specArg) : published.spec ?? undefined
   if (plan.spec.number === undefined) {
     if (!plan.spec.title || !plan.spec.body) throw new Error('the plan has no spec issue, and no "spec" with a "title" and a "body" to create one')
     plan.spec.number = readNumber(gh('issue', 'create', '--title', plan.spec.title, '--body', plan.spec.body))
@@ -93,10 +94,15 @@ try {
   for (const { number } of published.issues.filter((p) => !kept.has(p.number))) {
     gh('issue', 'close', String(number), '--reason', 'not planned', '--comment', 'Taken out of the plan.')
     published.issues = published.issues.filter((p) => p.number !== number)
+    save()
   }
   save()
 
-  const numberOf = (id) => byId.get(String(id)).number
+  const numberOf = (id) => {
+    const blocker = byId.get(String(id))
+    if (!blocker) throw new Error(`an issue waits for "${id}", which is not in the plan`)
+    return blocker.number
+  }
   console.log(JSON.stringify({
     spec,
     issues: plan.issues.map((issue) => ({ id: issue.number, title: issue.title, body: issue.body, depends_on: (issue.depends_on ?? []).map(numberOf) })),

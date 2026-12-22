@@ -502,7 +502,8 @@ function guidedRepo({ isFilledIn = true } = {}): TestRepo {
     prs: [], comments: [], nextComment: 1001,
   }))
   const plan = {
-    spec: { title: 'Spec: export orders', body: '## Problem Statement\n\nCustomers can\'t take their orders with them.' },
+    // The planning agent writes a spec number of its own; a run that starts without a spec ignores it.
+    spec: { number: 40, title: 'Spec: export orders', body: '## Problem Statement\n\nCustomers can\'t take their orders with them.' },
     summary: 'Customers can export their orders as a CSV file.',
     issues: [
       { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] },
@@ -755,7 +756,7 @@ test('a change at the plan updates the issues the run created: one taken out of 
   assert.deepEqual(closing?.slice(0, 5), ['issue', 'close', '42', '--reason', 'not planned'])
 })
 
-test('an earlier answer and a small choice changed on the plan screen go back to the planning session, and the plan is shown again with them', { timeout: 120_000 }, () => {
+test('an earlier answer and a small thing decided changed on the plan screen go back to the planning session, and the plan is shown again with them', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'asks-first'), '')
   assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
