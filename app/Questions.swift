@@ -33,6 +33,8 @@ struct AskedQuestion: Decodable, Equatable {
   let diagram: [String]?; let explain_more: String?; let label: String?; let can_skip: Bool?
   /** The merge approval's question carries the changes it shows. */
   let changes: CheckedChanges?
+  /** A merge approval that merges: its pull request, why the last Merge failed, and why Merge is off. */
+  let merge: MergeStatus?
 }
 
 /** An open question of the run, as an ask node or an agent's round wrote it: answered by its `id`. A round

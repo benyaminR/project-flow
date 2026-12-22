@@ -116,6 +116,7 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
     if (state.reason === 'crashed') return { sentence: 'Needs you: the run stopped unexpectedly.', detail: 'Continue it to go on from where it stopped.' }
     // The reset time is said once, under the runs, not again here.
     if (state.reason === 'usage-limit') return { sentence: 'Stopped at the usage limit.', detail: 'Nothing needs you.' }
+    if (state.reason === 'pr-closed') return { sentence: 'Stopped: the pull request was closed on GitHub.', detail: 'Nothing was deleted. Continue it to ask about the merge again.' }
     return { sentence: 'Stopped by you.', detail: 'Nothing needs you.' }
   }
   const running = flow.find((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')

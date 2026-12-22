@@ -57,8 +57,12 @@ What the run makes for the decisions that need work, after "Make these changes":
 _Avoid_: Fixes, resolution, follow-up
 
 **Merge approval**:
-The approval after the changes, an ask node with `kind: changes` that names its gaps' ask (`gaps:`): each change with its diagram before and after, how it was checked (what the session wrote under the gap's `## <number>.` heading) and a link to the pull request's code, then the gaps left as they are and those without a decision. Asking it marks the changed gaps Fixed on the PR checklist; a gap whose decision changes there says its new decision instead, until it is asked again. "This isn't right" is its No; a gap decided or a decision changed there is a No too, with the new decisions in its answer (`decisions`), which become the gaps' decisions. Either goes to the same session as any approval's No, without using up its tries, and the gate runs again.
+The approval after the changes, an ask node with `kind: changes` that names its gaps' ask (`gaps:`): each change with its diagram before and after, how it was checked (what the session wrote under the gap's `## <number>.` heading) and a link to the pull request's code, then the gaps left as they are and those without a decision. Asking it marks the changed gaps Fixed on the PR checklist; a gap whose decision changes there says its new decision instead, until it is asked again. "This isn't right" is its No; a gap decided or a decision changed there is a No too, with the new decisions in its answer (`decisions`), which become the gaps' decisions. Either goes to the same session as any approval's No, without using up its tries, and the gate runs again. With `pr_merge: <gate>` its Yes is **Merge**.
 _Avoid_: Check, review, verification
+
+**Merge**:
+The Yes of a merge approval with `pr_merge`: in the run worktree it takes in what was pushed to the pull request's branch, brings in the latest base from `origin`, runs the named gate again, pushes, and calls `gh pr merge` with a merge commit, or a squash or rebase when the repo allows only those; never with admin rights, never with an AI resolving a conflict, and never reading or waiting for GitHub's checks. If a step fails, the half-done merge is undone and the merge approval is asked again (`<node>-<n+1>`) with the error and a link to the pull request (`merge`); when the gate was red it also says why Merge is off (`blockedBy`), and the helper refuses a Merge until "This isn't right" has had it fixed. Gaps never block it; the app warns once about gaps without a decision. While the run waits there, the helper looks at the pull request every 30 seconds: merged on GitHub goes on as if merged, closed there stops the run with the reason `pr-closed` and deletes nothing.
+_Avoid_: Land, ship, finish
 
 **PR checklist**:
 The list of gaps in the pull request's description, one box per gap with its decision under it, which says **Fixed** once the change is on the pull request. An ask node with `kind: gaps` and `pr_checklist: true` keeps it: plain code, without AI, ticks a decided gap on the run branch's pull request with its decision under it as soon as the decision is made, also while it is only a draft, changes the text when the decision changes, and leaves a skipped gap unticked. Only the gaps' own lines are touched; every other edit to the description stays. It is only ever written, never read back: what the run home holds is written over whatever a gap's lines say on GitHub. A decision GitHub can't take yet waits in the run home as `checklists/<item>/<node>-<n>.json` and is written later, by the helper; the run never waits for GitHub. A dry run never touches a pull request.
@@ -313,11 +317,11 @@ A run that can't go further until a human acts, such as answering a question (th
 _Avoid_: Paused, blocked, stopped
 
 **Stopped**:
-A run that was interrupted (by the user, a usage limit or a crash) with nothing for a human to fix; resuming it is enough.
+A run that was interrupted (by the user, a usage limit, a crash, or its pull request closed on GitHub while it waited at the merge) with nothing for a human to fix; resuming it is enough.
 _Avoid_: Cancelled, aborted, paused
 
 **Reason**:
-Why a run is not running (`question`, `needs-you`, `user`, `usage-limit`, `crashed`), or why an item is quarantined (its failed node, `budget used up`, a quarantined dependency, a missing dependency, a deadlock).
+Why a run is not running (`question`, `needs-you`, `user`, `usage-limit`, `crashed`, `pr-closed`), or why an item is quarantined (its failed node, `budget used up`, a quarantined dependency, a missing dependency, a deadlock).
 _Avoid_: Cause, status message
 
 **Usage limit**:

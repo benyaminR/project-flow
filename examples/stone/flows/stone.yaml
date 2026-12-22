@@ -6,7 +6,7 @@
 # spec review and the architecture review, then one session checks every finding and writes the
 # gaps as a list of questions, then the PR, as a draft. You decide on the gaps, one session makes
 # the changes, and once the full gate passed they are pushed, the PR leaves draft, and you approve
-# them before the merge.
+# them before the merge. Merge merges the PR and closes the spec and its issues.
 #
 # In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
 # then run
@@ -288,11 +288,20 @@ nodes:
     shell: "node .project-flow/scripts/push-changes.mjs {{run.branch}}"
 
   # The merge approval: "This isn't right", a gap decided now or a decision changed goes back to
-  # the same session, and the gate runs again.
+  # the same session, and the gate runs again. Merge takes in what was pushed to the PR's branch,
+  # brings in the latest master, runs the full gate again, pushes and merges the PR; if anything
+  # fails, the merge is undone and you are asked again, with the error. A PR merged on GitHub
+  # meanwhile goes on from here; one closed there stops the run.
   - id: merge_approval
     label: Merge approval
     kind: changes
     gaps: decide
+    pr_merge: full
     ask:
       question: Merge these changes?
     retry_from: changes
+
+  - id: close_spec                           # the spec and its issues are done
+    shell: "node .project-flow/scripts/close-spec.mjs {{inputs.spec}}"
+    env:
+      UNITS: "{{discover.output}}"

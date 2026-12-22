@@ -1496,3 +1496,97 @@ test('while the AI makes the changes, the run view lists your decisions and says
     await endHelper(helper)
   }
 })
+
+const MERGES = `
+run_branch: pf/gaps
+gates:
+  full:
+    checks:
+      - { id: tests, run: "test ! -f broken.txt" }
+nodes:
+  - id: check_findings
+    agent: Write the gaps as questions.
+    writes_questions: true
+  - id: decide
+    label: Gaps
+    kind: gaps
+    ask: "{{check_findings.output}}"
+  - id: changes
+    agent: "Make these changes: {{decide.work}}"
+    when: "{{decide.needs_work}}"
+  - id: merge_approval
+    label: Merge approval
+    kind: changes
+    gaps: decide
+    pr_merge: full
+    ask:
+      question: Merge these changes?
+    retry_from: changes
+`
+
+/** A run waiting at its merge approval, with one gap left without a decision and its PR's branch on the remote. */
+function reachMerge(repo: TestRepo): void {
+  repo.addRemote()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP])}\n</questions>` }] })
+  repo.writeFlow('merges', MERGES)
+  assert.equal(repo.cli('start', 'merges').code, 4)
+  writeAnswer(repo, 'merges', 'run/decide-1', { answers: [null] })
+  assert.equal(repo.cli('resume', 'merges').code, 4)
+  repo.git('push', '-q', 'origin', 'pf/gaps')
+}
+
+test('Merge from the app merges with a gap left without a decision: gaps never block it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  reachMerge(repo)
+  const helper = startHelper(repo)
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'merges', question: 'run/merge_approval-1', answers: ['Yes'] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.ok(repo.ghCalls().includes('pr merge pf/gaps --merge'))
+  await endHelper(helper)
+})
+
+test('while the gates are red, Merge is refused with the reason, and nothing is saved', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  reachMerge(repo)
+  repo.pushToRemote('main', 'broken.txt', 'broken\n')
+  writeAnswer(repo, 'merges', 'run/merge_approval-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', 'merges').code, 4)
+  const helper = startHelper(repo)
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'merges', question: 'run/merge_approval-2', answers: ['Yes'] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+
+  assert.deepEqual(refused.errors, ['Merge is off while the gates are red: check tests failed.'])
+  assert.equal(repo.runFileExists('merges', 'answers/run/merge_approval-2.json'), false)
+  await endHelper(helper)
+})
+
+test('a PR merged on GitHub while the run waits at the merge finishes the run', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  reachMerge(repo)
+  repo.setPrState('MERGED')
+
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.ok(!repo.ghCalls().some((c) => c.startsWith('pr merge')))
+  await endHelper(helper)
+})
+
+test('a PR closed on GitHub while the run waits at the merge stops the run, which no longer needs you', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  reachMerge(repo)
+  repo.setPrState('CLOSED')
+
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the stopped run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'stopped')
+
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'merges', status: 'stopped', reason: 'pr-closed', needsYou: false, line: 'Stopped: the pull request was closed on GitHub' }])
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'merges' })
+  const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+  assert.equal(view.sentence, 'Stopped: the pull request was closed on GitHub.')
+  assert.ok(repo.exists('README.md'))
+  await endHelper(helper)
+})

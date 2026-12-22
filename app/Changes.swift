@@ -2,6 +2,7 @@
 // you; then the merge approval, with each change, its diagram before and after, how it was checked
 // and a link to the code, and below it the gaps left as they are and those without a decision.
 // "This isn't right", deciding a gap here or changing a decision sends it all back to the same session.
+// Merge is off while the gates are red; a Merge that failed comes back here with its error.
 import AppKit
 import SwiftUI
 
@@ -22,6 +23,9 @@ struct CheckedChanges: Decodable, Equatable {
   /** Every gap as it was asked, with its decision now: null for one without a decision. */
   let gaps: [AskedQuestion]; let decisions: [Recommended?]
 }
+
+/** How Merge stands: the pull request's address, the error of the last Merge, and why Merge is off while the gates are red. */
+struct MergeStatus: Decodable, Equatable { let pr: String?; let error: String?; let blockedBy: String? }
 
 struct ChangesAtWorkView: View {
   let changes: ChangesAtWork
@@ -50,17 +54,28 @@ struct MergeApprovalView: View {
   @State private var deciding: Int?
   @State private var picked: String?
   @State private var ownWords = ""
+  /** Gaps without a decision get one warning before Merge. */
+  @State private var isWarningUndecided = false
 
   private var changes: CheckedChanges? { open.questions.first?.changes }
+  private var merge: MergeStatus? { open.questions.first?.merge }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         if let changes {
+          if let error = merge?.error { mergeError(error) }
           HStack(spacing: 12) {
-            Button("These are right") { helper.answer(repo: repo, run: run, question: open.id, answers: ["Yes"], comment: nil) }.buttonStyle(.borderedProminent)
+            if merge != nil {
+              Button("Merge") { changes.undecided.isEmpty ? approve() : (isWarningUndecided = true) }
+                .buttonStyle(.borderedProminent).disabled(merge?.blockedBy != nil)
+            } else {
+              Button("These are right") { approve() }.buttonStyle(.borderedProminent)
+            }
             Button("Something else isn't right") { wrong = ""; words = "" }
           }
+          if let blockedBy = merge?.blockedBy { Text("Merge is off while the gates are red: \(blockedBy).").font(.callout).foregroundStyle(.orange) }
+          if isWarningUndecided { undecidedWarning(changes.undecided) }
           if wrong == "" { sendBack(placeholder: "What is wrong?") }
           if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
           Text("What changed").font(.title3.weight(.semibold))
@@ -76,6 +91,32 @@ struct MergeApprovalView: View {
           }
         }
       }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 16).frame(maxWidth: .infinity)
+    }
+  }
+
+  private func approve() {
+    isWarningUndecided = false
+    helper.answer(repo: repo, run: run, question: open.id, answers: ["Yes"], comment: nil)
+  }
+
+  /** Why the last Merge failed, with the pull request to fix it on; Merge again repeats it. */
+  @ViewBuilder private func mergeError(_ error: String) -> some View {
+    card {
+      Text("The merge didn't go through").fontWeight(.semibold)
+      Text(error).font(.callout).textSelection(.enabled)
+      if let pr = merge?.pr, let url = URL(string: pr) { Link("Open the pull request", destination: url).font(.callout) }
+    }
+  }
+
+  /** The one warning before merging gaps that have no decision; gaps left as they are get none. */
+  @ViewBuilder private func undecidedWarning(_ undecided: [CheckedChanges.Undecided]) -> some View {
+    card {
+      Text(undecided.count == 1 ? "This gap has no decision:" : "These \(undecided.count) gaps have no decision:").fontWeight(.semibold)
+      ForEach(Array(undecided.enumerated()), id: \.offset) { _, u in Text("• \(u.title)") }
+      HStack(spacing: 12) {
+        Button("Merge anyway") { approve() }.buttonStyle(.borderedProminent)
+        Button("Cancel") { isWarningUndecided = false }
+      }
     }
   }
 

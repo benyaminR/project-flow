@@ -53,6 +53,7 @@ function describeRun({ state, runHome }: StoredRun): string {
   }
   if (state.status === 'stopped' && state.reason === 'crashed') return 'Stopped unexpectedly'
   if (state.status === 'stopped' && state.reason === 'user') return 'Stopped by you'
+  if (state.status === 'stopped' && state.reason === 'pr-closed') return 'Stopped: the pull request was closed on GitHub'
   // The reset time is said once, under the runs: see `buildUsageLimit`.
   if (isStoppedByUsageLimit(state)) return 'Usage limit'
   return 'Finished'
@@ -433,6 +434,8 @@ async function saveAnswer(
     const unskippable = gaps.find((g, i) => decisions[i] === null && g.can_skip !== true)
     if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   }
+  const merge = (open.questions[0].merge ?? null) as { blockedBy?: string | null } | null
+  if (answers[0] === 'Yes' && merge?.blockedBy) return refuse(`Merge is off while the gates are red: ${merge.blockedBy}.`)
   if (open.isApproval && answers[0] === 'No' && decisions === undefined && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
   const decidedCount = open.decided?.length ?? 0
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)
@@ -507,6 +510,49 @@ function writeUnwrittenChecklists(runs: StoredRun[]): void {
   }
 }
 
+/** How often the pull request of a run that waits at its merge is looked at on GitHub. */
+const PR_CHECK_MS = 30_000
+
+/** When each waiting merge's pull request was last looked at, by run home and question id. */
+const prChecked = new Map<string, number>()
+
+/**
+ * While a run waits at a merge approval that merges, its pull request is looked at on GitHub: merged
+ * there finishes the run, closed there stops it. Either is saved as the answer, and the run continued.
+ */
+function watchMergingPrs(runs: (StoredRun & { repoKey: string })[]): void {
+  for (const run of runs) {
+    const { runHome, state } = run
+    if (state.status !== 'waiting' || state.reason !== 'question') continue
+    for (const open of readOpenQuestions(runHome, state)) {
+      if (open.kind !== 'changes' || open.questions[0]?.merge === undefined || existsSync(buildAnswerPath(runHome, open.id))) continue
+      const key = JSON.stringify([runHome, open.id])
+      if (Date.now() - (prChecked.get(key) ?? 0) < PR_CHECK_MS) continue
+      prChecked.set(key, Date.now())
+      void readPrState(buildPrTarget(state).repo, state.branch).then((prState) => {
+        if (prState !== 'MERGED' && prState !== 'CLOSED') return
+        // Answered meanwhile: the user's own answer wins.
+        if (existsSync(buildAnswerPath(runHome, open.id))) return
+        const body = prState === 'MERGED'
+          ? { answers: ['Yes'], onGitHub: 'merged' }
+          : { answers: ['No'], comment: 'The pull request was closed on GitHub.', onGitHub: 'closed' }
+        writeFileAtomically(buildAnswerPath(runHome, open.id), JSON.stringify(body, null, 2) + '\n')
+        continueAnswered(state.repo ?? run.repoKey, run, true)
+      }).catch(() => { /* looked at again later */ })
+    }
+  }
+}
+
+/** The state of a branch's pull request on GitHub (OPEN, MERGED or CLOSED), or null when GitHub can't say. */
+async function readPrState(repo: string, branch: string): Promise<string | null> {
+  const env = await readGhEnvironment()
+  return new Promise((resolve) => {
+    execFile('gh', ['pr', 'view', branch, '--json', 'state', '--jq', '.state'], { cwd: repo, env, timeout: 30_000, encoding: 'utf8' }, (err, stdout) => {
+      resolve(err ? null : stdout.trim() || null)
+    })
+  })
+}
+
 /** Writes a file whole, as it is read at any moment. */
 function writeFileAtomically(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true })
@@ -579,6 +625,7 @@ function sendRuns(): void {
   const runs = listAllRuns()
   continueAfterReset(runs)
   writeUnwrittenChecklists(runs)
+  watchMergingPrs(runs)
   // An answer saved just as its run decided to wait is not lost: the run is continued with it.
   for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)

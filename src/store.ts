@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
-export type RunReason = 'question' | 'needs-you' | 'user' | 'crashed' | 'usage-limit'
+export type RunReason = 'question' | 'needs-you' | 'user' | 'crashed' | 'usage-limit' | 'pr-closed'
 /** `asking`: an ask node whose question is open, until its answer is in the run home. */
 export type NodeStatus = 'pending' | 'running' | 'asking' | 'done' | 'failed' | 'skipped' | 'interrupted'
 

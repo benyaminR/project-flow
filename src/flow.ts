@@ -62,6 +62,11 @@ export interface AskNode extends NodeCommon {
   pr_checklist?: boolean
   /** For `kind: changes`: the earlier top-level ask of gaps whose decisions the changes made. */
   gaps?: string
+  /**
+   * For `kind: changes`: Merge merges the run branch's pull request. It takes in what was pushed to the PR's
+   * branch, brings in the latest base, runs this gate again, pushes and calls `gh pr merge`.
+   */
+  pr_merge?: string
 }
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
@@ -126,7 +131,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -304,6 +309,11 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a merge approval is an approval: one fixed question with retry_from naming the node that makes the changes`)
     if (type === 'ask' && node.kind === 'changes' && typeof node.gaps !== 'string') errors.push(`${label}: an ask with kind changes needs gaps, naming the ask whose decisions the changes made`)
     else if (type === 'ask' && node.gaps !== undefined && node.kind !== 'changes') errors.push(`${label}: only an ask with kind changes has gaps`)
+    if (type === 'ask' && node.pr_merge !== undefined) {
+      if (node.kind !== 'changes') errors.push(`${label}: only a merge approval (an ask with kind changes) has pr_merge`)
+      else if (typeof node.pr_merge !== 'string') errors.push(`${label}: pr_merge must be a gate name`)
+      else if (!isMap(doc.gates) || !Object.hasOwn(doc.gates, node.pr_merge)) errors.push(`${label}: pr_merge: no gate named "${node.pr_merge}"`)
+    }
     if (type === 'ask' && node.pr_checklist !== undefined && typeof node.pr_checklist !== 'boolean') errors.push(`${label}: pr_checklist must be true or false`)
     else if (type === 'ask' && node.pr_checklist === true && node.kind !== 'gaps') errors.push(`${label}: only an ask with kind gaps keeps the PR checklist`)
     // An approval is answered Yes or No, so its options are fixed.
