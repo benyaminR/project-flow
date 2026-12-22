@@ -1,5 +1,6 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -125,6 +126,17 @@ async function startClaimedRun(
  * outputs stay cached), everything from the first node that isn't done runs. `prepare` readies
  * the run home once Ctrl-C and `stop` are already being listened for.
  */
+/**
+ * Keeps the Mac from sleeping while this orchestrator works: `caffeinate` waits for its pid, so the
+ * Mac may sleep again once the run finishes, stops or waits, since the orchestrator then ends. Where
+ * there is no `caffeinate`, nothing is kept awake.
+ */
+function keepAwake(): void {
+  const child = spawn('caffeinate', ['-i', '-w', String(process.pid)], { detached: true, stdio: 'ignore' })
+  child.on('error', () => { /* no caffeinate here */ })
+  child.unref()
+}
+
 async function drive(
   flow: Flow, repo: string, runHome: string, state: RunState, sessionLauncher: SessionLauncher,
   onLinePrinted: (line: string) => void, started: number, isDryRun: boolean, prepare: (store: Store) => void,
@@ -146,6 +158,7 @@ async function drive(
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
   prepare(store)
+  if (!isDryRun) keepAwake()
 
   const finish = (): StartResult => {
     process.off('SIGINT', onSignal)

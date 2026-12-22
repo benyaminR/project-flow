@@ -305,7 +305,7 @@ Why a run is not running (`question`, `needs-you`, `user`, `usage-limit`, `crash
 _Avoid_: Cause, status message
 
 **Usage limit**:
-The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. An overage status alone is not a usage limit.
+The cap on the developer's Claude subscription, refusing sessions until a reset time; hitting it commits the worktree, stops every running session and the run (exit 75) until the limit resets, and never uses up a retry target's budget. The app says it once, under the runs, with its reset time; after the reset the helper continues those runs while the app is open, or when it next opens, unless that is turned off. An overage status alone is not a usage limit.
 _Avoid_: Rate limit, quota, overage
 
 **Interrupted**:

@@ -10,8 +10,9 @@ import { buildSessionEnv } from './agent.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
-import { buildRunId, buildRunsRoot, listAllRuns, listRuns, type StoredRun } from './orchestrator.ts'
+import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { buildRunView } from './run-view.ts'
+import { EXIT_CODES } from './views.ts'
 import type { RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
@@ -47,12 +48,47 @@ function describeRun(state: RunState): string {
   }
   if (state.status === 'stopped' && state.reason === 'crashed') return 'Stopped unexpectedly'
   if (state.status === 'stopped' && state.reason === 'user') return 'Stopped by you'
-  if (state.status === 'stopped' && state.reason === 'usage-limit') {
-    if (state.resetsAt === undefined) return 'Usage limit'
-    const at = new Date(state.resetsAt)
-    return `Usage limit, resets at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-  }
+  // The reset time is said once, under the runs: see `buildUsageLimit`.
+  if (state.status === 'stopped' && state.reason === 'usage-limit') return 'Usage limit'
   return 'Finished'
+}
+
+/** The usage limit, said once under the runs: when it resets, and whether its runs continue by themselves then. */
+export interface UsageLimit { line: string, resetsAt: string | null, isContinuedAfterReset: boolean }
+
+/** Every run a usage limit stopped waits for the same subscription, so the latest reset time is the one to say. */
+function buildUsageLimit(runs: StoredRun[]): UsageLimit | null {
+  const limited = runs.filter((r) => isStoppedByUsageLimit(r.state))
+  if (!limited.length) return null
+  const resetsAt = limited.map((r) => r.state.resetsAt).filter((t) => t !== undefined).sort().at(-1) ?? null
+  const at = resetsAt === null ? null : new Date(resetsAt)
+  const line = at === null ? 'Usage limit, reset time unknown' : `Usage limit, resets at ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  return { line, resetsAt, isContinuedAfterReset: readSettings().isContinuedAfterReset }
+}
+
+function isStoppedByUsageLimit(state: RunState): boolean {
+  return state.status === 'stopped' && state.reason === 'usage-limit'
+}
+
+/** The app's settings, kept beside the run homes. */
+interface Settings { isContinuedAfterReset: boolean }
+
+function buildSettingsPath(): string {
+  return join(homedir(), NAMES.homeFolder, 'settings.json')
+}
+
+function readSettings(): Settings {
+  const path = buildSettingsPath()
+  const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Partial<Settings> : {}
+  return { isContinuedAfterReset: saved.isContinuedAfterReset !== false }
+}
+
+function writeSettings(settings: Settings): void {
+  const path = buildSettingsPath()
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n')
+  renameSync(tmp, path)
 }
 
 /** The repos the user added in the app, by their full path, kept beside the run homes. */
@@ -281,25 +317,87 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   if (listRuns(repo).some((r) => r.state.id === runId.runId)) return send({ type: 'opened', repo, run: runId.runId })
   const env = await readCheckedEnvironment()
   if (!env) return
-  const node = findTool('node', env)!
   const runHome = join(buildRunsRoot(repo), runId.runId)
+  const spawned = await spawnOrchestrator(repo, env, ['start', flowName, '--plain', ...buildInputFlags(inputs)], () => existsSync(join(runHome, 'state.json')))
+  if (spawned.ok) send({ type: 'opened', repo, run: runId.runId })
+  else refuse(spawned.errors)
+}
+
+/**
+ * Runs the debug command as an orchestrator of its own: detached, so that it goes on when the helper
+ * and the app end, and writing nothing to the helper's pipes. Resolves once `isUnderway` holds, or the
+ * run ended by itself; with what the debug command said if it was refused or crashed before that.
+ */
+async function spawnOrchestrator(repo: string, env: Record<string, string>, args: string[], isUnderway: () => boolean): Promise<{ ok: true } | { ok: false, errors: string[] }> {
+  const node = findTool('node', env)!
   const errorsFolder = mkdtempSync(join(tmpdir(), 'pf-start-'))
   const errorsPath = join(errorsFolder, 'stderr.txt')
   const stderr = openSync(errorsPath, 'w')
-  const child = spawn(node, ['--no-warnings', DEBUG_COMMAND, 'start', flowName, '--plain', ...buildInputFlags(inputs)], {
+  const child = spawn(node, ['--no-warnings', DEBUG_COMMAND, ...args], {
     cwd: repo, env, detached: true, stdio: ['ignore', 'ignore', stderr],
   })
   closeSync(stderr)
   let exitCode: number | null = null
   child.on('exit', (code) => { exitCode = code ?? 1 })
-  // A run that could not be spawned at all says why on the start screen, and the helper goes on.
+  // A run that could not be spawned at all says why, and the helper goes on.
   let spawnError: string | null = null
   child.on('error', (error) => { spawnError = error.message; exitCode = 1 })
   child.unref()
-  while (!existsSync(join(runHome, 'state.json')) && exitCode === null) await new Promise((r) => setTimeout(r, 50))
-  if (existsSync(join(runHome, 'state.json'))) send({ type: 'opened', repo, run: runId.runId })
-  else refuse([...(spawnError ? [spawnError] : []), ...readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean)])
+  while (!isUnderway() && exitCode === null) await new Promise((r) => setTimeout(r, 50))
+  const result: { ok: true } | { ok: false, errors: string[] } = isUnderway() || (spawnError === null && exitCode !== EXIT_CODES.refused && exitCode !== EXIT_CODES.crashed)
+    ? { ok: true }
+    : { ok: false, errors: [...(spawnError ? [spawnError] : []), ...readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean)] }
   rmSync(errorsFolder, { recursive: true, force: true })
+  return result
+}
+
+/** A run of the list, by the repo group it is listed under and its id. */
+function findRun(repo: string, id: string): (StoredRun & { repoKey: string }) | undefined {
+  return listAllRuns().find((r) => (r.state.repo ?? r.repoKey) === repo && r.state.id === id)
+}
+
+/** Stop: asks the run's orchestrator to stop, as `stop` does; the run list shows it once it has. */
+function stopRun(repo: string, id: string): void {
+  const run = findRun(repo, id)
+  const pid = run ? readLiveOrchestratorPid(run.runHome, run.state) : null
+  if (pid === null) return send({ type: 'error', text: `The run ${id} is not running.` })
+  try { process.kill(pid, 'SIGTERM') } catch { /* it ended on its own meanwhile */ }
+}
+
+/** Whether the run's flow file is no longer the flow snapshot it started with; a flow file that is gone
+ * is left for `resume` to refuse. */
+function isFlowChanged(repo: string, { runHome, state }: StoredRun): boolean {
+  const flowPath = state.flowPath ?? join(repo, NAMES.flowsFolder, `${state.flowName}.yaml`)
+  const snapshotPath = join(runHome, 'flow.yaml')
+  return existsSync(flowPath) && existsSync(snapshotPath) && readFileSync(flowPath, 'utf8') !== readFileSync(snapshotPath, 'utf8')
+}
+
+/** The runs a Continue is under way for, by repo and id, so that a second click starts nothing. */
+const continuing = new Set<string>()
+
+/**
+ * Continue: resumes the run as `resume` does, with the shell's environment read again and the tools
+ * checked. A run that is live already, or being continued, is left as it is. A flow file that changed
+ * since the run started is said first, and Continue goes on with it only once told to.
+ */
+async function continueRun(repo: string, id: string, isFlowChangeAccepted: boolean): Promise<void> {
+  const key = JSON.stringify([repo, id])
+  if (continuing.has(key)) return
+  const run = findRun(repo, id)
+  if (!run) return send({ type: 'error', text: `There is no run ${id}.` })
+  if (readLiveOrchestratorPid(run.runHome, run.state) !== null) return
+  const path = run.state.repo
+  if (!path) return send({ type: 'continue-refused', repo, run: id, errors: ['This run doesn\'t say which repo it is from; continue it with resume in the terminal.'] })
+  if (!isFlowChangeAccepted && isFlowChanged(path, run)) return send({ type: 'flow-changed', repo, run: id })
+  continuing.add(key)
+  try {
+    const env = await readCheckedEnvironment()
+    if (!env) return
+    const spawned = await spawnOrchestrator(path, env, ['resume', id, ...(isFlowChangeAccepted ? ['--accept-flow-changes'] : [])], () => readLiveOrchestratorPid(run.runHome, run.state) !== null)
+    if (!spawned.ok) send({ type: 'continue-refused', repo, run: id, errors: spawned.errors })
+  } finally {
+    continuing.delete(key)
+  }
 }
 
 function send(message: unknown): void {
@@ -329,12 +427,31 @@ function sendNeedsYou(groups: RepoGroup[]): void {
   neededYou = now
 }
 
+/** The usage limits already continued after their reset, by repo, id and reset time, so that each is
+ * continued once; a run that hits the limit again has a new reset time. */
+const continuedAfterReset = new Set<string>()
+
+/** Continues each run a usage limit stopped once its reset time has passed, unless that is turned off.
+ * A run whose reset time is unknown is left for the user. */
+function continueAfterReset(runs: (StoredRun & { repoKey: string })[]): void {
+  if (!readSettings().isContinuedAfterReset) return
+  for (const { state, repoKey } of runs) {
+    if (!isStoppedByUsageLimit(state) || state.resetsAt === undefined || Date.parse(state.resetsAt) > Date.now()) continue
+    const repo = state.repo ?? repoKey
+    const key = JSON.stringify([repo, state.id, state.resetsAt])
+    if (continuedAfterReset.has(key)) continue
+    continuedAfterReset.add(key)
+    void continueRun(repo, state.id, false)
+  }
+}
+
 /** Sends the run list, and the view of the run the app shows, each when it changed since it was last sent. */
 function sendRuns(): void {
   const runs = listAllRuns()
+  continueAfterReset(runs)
   const groups = buildRepoGroups(runs)
   sendNeedsYou(groups)
-  const message = JSON.stringify({ type: 'runs', repos: groups })
+  const message = JSON.stringify({ type: 'runs', repos: groups, usageLimit: buildUsageLimit(runs) })
   if (message !== lastSent) {
     lastSent = message
     process.stdout.write(message + '\n')
@@ -348,7 +465,7 @@ function sendRuns(): void {
 }
 
 function receive(line: string): void {
-  let message: { type?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown } | null
+  let message: { type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown } | null
   try {
     message = JSON.parse(line) as typeof message
   } catch {
@@ -366,6 +483,12 @@ function receive(line: string): void {
   }
   if (message?.type === 'start' && typeof message.repo === 'string' && typeof message.flow === 'string') {
     void startFlow(message.repo, message.flow, (message.inputs ?? {}) as Record<string, unknown>)
+  }
+  if (message?.type === 'stop' && typeof message.repo === 'string' && typeof message.run === 'string') stopRun(message.repo, message.run)
+  if (message?.type === 'continue' && typeof message.repo === 'string' && typeof message.run === 'string') void continueRun(message.repo, message.run, message.acceptFlowChanges === true)
+  if (message?.type === 'set-continue-after-reset' && typeof message.isOn === 'boolean') {
+    writeSettings({ ...readSettings(), isContinuedAfterReset: message.isOn })
+    sendRuns()
   }
   if (message?.type === 'check-tools') void readCheckedEnvironment()
   if (message?.type === 'list-flows' && typeof message.repo === 'string') send({ type: 'flows', repo: message.repo, flows: listFlows(message.repo) })

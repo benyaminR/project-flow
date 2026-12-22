@@ -58,15 +58,17 @@ struct MainView: View {
           .controlSize(.large).keyboardShortcut("n").padding(.horizontal, 12).padding(.bottom, 4)
       }
       .safeAreaInset(edge: .bottom) {
-        Button("Add a repo…", systemImage: "folder.badge.plus") { choosing = true }.buttonStyle(.borderless)
-          .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        VStack(alignment: .leading, spacing: 10) {
+          if let limit = helper.usageLimit { UsageLimitView(helper: helper, limit: limit) }
+          Button("Add a repo…", systemImage: "folder.badge.plus") { choosing = true }.buttonStyle(.borderless)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
       }
       .navigationSplitViewColumnWidth(min: 220, ideal: 260)
     } detail: {
       if let failure = helper.failure { HelperFailureView(helper: helper, failure: failure) }
       else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }
       else if let picked, let repo = helper.repos.first(where: { $0.id == picked.repo }), let run = repo.runs.first(where: { $0.id == picked.run }) {
-        RunViewScreen(helper: helper, repo: repo.id, run: run.id).id(Picked(repo: repo.id, run: run.id)).navigationTitle(run.id).navigationSubtitle(repo.name)
+        RunViewScreen(helper: helper, repo: repo.id, run: run.id, status: run.status).id(Picked(repo: repo.id, run: run.id)).navigationTitle(run.id).navigationSubtitle(repo.name)
       } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }
@@ -96,6 +98,18 @@ struct RunRowView: View {
         Text(run.line).font(.caption).foregroundStyle(run.needsYou ? .orange : .secondary).lineLimit(1)
       }
     }.padding(.vertical, 3)
+  }
+}
+
+/** The usage limit, said once for every run it stopped, and the checkbox that keeps them from continuing by themselves. */
+struct UsageLimitView: View {
+  let helper: Helper; let limit: UsageLimit
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Label(limit.line, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary)
+      Toggle("Continue after the reset", isOn: Binding(get: { limit.isContinuedAfterReset }, set: { helper.setContinueAfterReset($0) }))
+        .toggleStyle(.checkbox).font(.caption)
+    }
   }
 }
 
