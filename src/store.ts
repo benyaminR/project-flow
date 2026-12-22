@@ -159,10 +159,10 @@ export interface OpenQuestion {
   id: string, item: string, node: string, label: string
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
-  /** What kind of result the questions are, so that the app picks the screen for them. */
-  result?: 'gaps'
+  /** What kind of questions they are, so that the app picks the screen for them. */
+  kind?: 'gaps'
   questions: Record<string, unknown>[]
-  /** The app's half-made answers, as it last saved them; there until the answer is sent. */
+  /** The app's half-made answers, as it last saved them; a new ask of the question removes them. */
   draft?: unknown
 }
 
@@ -172,9 +172,9 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, result, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      const { item, node, label, isApproval, kind, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
       const draft = readDraft(runHome, id)
-      return [{ id, item, node, label, isApproval, ...result && { result }, questions, ...draft !== undefined && { draft } }]
+      return [{ id, item, node, label, isApproval, ...kind && { kind }, questions, ...draft !== undefined && { draft } }]
     } catch {
       return []
     }

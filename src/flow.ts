@@ -51,8 +51,8 @@ export interface AskQuestion {
  */
 export interface AskNode extends NodeCommon {
   ask: AskQuestion | string
-  /** What kind of result its questions are, so that the app picks the screen for them: `gaps` are decided one at a time. */
-  result?: 'gaps'
+  /** What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a time. */
+  kind?: 'gaps'
 }
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
@@ -113,7 +113,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'result'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -286,7 +286,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'ask') checkAsk(node.ask, label)
-    if (type === 'ask' && node.result !== undefined && node.result !== 'gaps') errors.push(`${label}: result must be gaps`)
+    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps') errors.push(`${label}: kind must be gaps`)
+    else if (type === 'ask' && node.kind !== undefined && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question`)
     // An approval is answered Yes or No, so its options are fixed.
     if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
       for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)

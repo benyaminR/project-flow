@@ -232,7 +232,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
     if m.type == "continue-refused", let repo = m.repo, let run = m.run { continueErrors = (Picked(repo: repo, run: run), m.errors ?? []) }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
-    if m.type == "answer-refused", let question = m.question { answerErrors = (question, m.errors ?? []) }
+    if m.type == "answer-refused" || m.type == "draft-refused", let question = m.question { answerErrors = (question, m.errors ?? []) }
   }
 
   /** The one notification for a run that started to need you; clicking it opens the app on that run. */
@@ -279,7 +279,7 @@ private final class Lines: @unchecked Sendable {
     if let comment { message["comment"] = comment }
     send(message)
   }
-  /** Keeps half-made decisions in the run home, so that they survive quitting the app; nothing is sent on to the run. */
+  /** Keeps half-made answers in the run home, so that they survive quitting the app; nothing is sent on to the run. */
   func draft(repo: String, run: String, question: String, draft: [Any]) {
     send(["type": "draft", "repo": repo, "run": run, "question": question, "draft": draft])
   }

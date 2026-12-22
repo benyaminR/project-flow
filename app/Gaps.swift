@@ -189,10 +189,11 @@ struct GapsView: View {
   }
 
   private func restore() {
-    guard decisions.count != gaps.count else { return }
+    guard decisions.count != gaps.count || gaps.isEmpty else { return }
     let draft = open.draft ?? []
     decisions = gaps.indices.map { draft.indices.contains($0) ? draft[$0] : nil }
-    if let first = decisions.firstIndex(where: { $0 == nil }) { show(first) } else { show(0); isOnSummary = true }
+    // An empty list has nothing to decide: its page sends it on.
+    if let first = decisions.firstIndex(where: { $0 == nil }) { show(first) } else if gaps.isEmpty { isOnSummary = true } else { show(0); isOnSummary = true }
   }
 
   private func save() { helper.draft(repo: repo, run: run, question: open.id, draft: decisions.map { $0?.json ?? NSNull() }) }
@@ -200,9 +201,5 @@ struct GapsView: View {
   private func send() {
     let answers: [Any] = gaps.indices.map { k in decisions[k]?.answer?.labels.first.map { $0 as Any } ?? NSNull() }
     helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: nil)
-  }
-
-  private func markdown(_ text: String) -> AttributedString {
-    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
   }
 }

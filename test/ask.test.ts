@@ -312,7 +312,7 @@ nodes:
     writes_questions: true
   - id: decide
     label: Gaps
-    result: gaps
+    kind: gaps
     ask: "{{check_findings.output}}"
 `
 
@@ -325,7 +325,7 @@ test('an ask of gaps shows each gap with the recommended option first and "Leave
   assert.equal(repo.cli('start', 'gaps').code, 4)
 
   const asked = JSON.parse(repo.runFile('gaps', 'questions/run/decide-1.json'))
-  assert.equal(asked.result, 'gaps')
+  assert.equal(asked.kind, 'gaps')
   const labels = asked.questions.map((q: { options: { label: string }[] }) => q.options.map((o) => o.label))
   assert.deepEqual(labels, [
     ['Stop Claude after a crash', 'Only warn me', 'Leave it as it is'],
@@ -378,7 +378,7 @@ nodes:
     shell: cat gaps.json
     dry_run: run
   - id: decide
-    result: gaps
+    kind: gaps
     ask: "{{check_findings.output}}"
 `)
 

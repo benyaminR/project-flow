@@ -49,7 +49,7 @@ A finding that is real but not worth a decision; it is written down with the pul
 _Avoid_: Nitpick, small gap, warning
 
 **Decision**:
-The user's answer to a gap: one of its options, or their own words. A skipped gap has no decision and stays open. An ask node with `result: gaps` shows its gaps one at a time, each with its recommended option first and "Leave it as it is" always there, then every decision on one page; only "Make these changes" sends them on.
+The user's answer to a gap: one of its options, or their own words. A skipped gap has no decision and stays open. An ask node with `kind: gaps` shows its gaps one at a time, each with its recommended option first and "Leave it as it is" always there, then every decision on one page; only "Make these changes" sends them on.
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:

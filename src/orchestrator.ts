@@ -697,7 +697,7 @@ function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree:
       if (typeof q !== 'object' || q === null || typeof q.title !== 'string' || typeof q.question !== 'string') return { ok: false, error: `question ${i + 1} needs a "title" and a "question"` }
     }
     const questions = (list as Question[]).map((q) => Array.isArray(q.attachments) ? { ...q, attachments: q.attachments.map((a) => locate(String(a))) } : q)
-    return { ok: true, questions: node.result === 'gaps' ? questions.map(buildGap) : questions }
+    return { ok: true, questions: node.kind === 'gaps' ? questions.map(buildGap) : questions }
   }
   const { question, title, show, ...rest } = node.ask
   const texts: string[] = []
@@ -781,7 +781,7 @@ async function runAsk(
       return fail(`not rendered · ${built.error}`, built.error)
     }
     mkdirSync(dirname(questionPath), { recursive: true })
-    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.result && { result: node.result }, askedAt: new Date().toISOString(), questions: built.questions }
+    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, askedAt: new Date().toISOString(), questions: built.questions }
     // Written whole, as the helper reads it at any moment; an answer left at this id from an earlier
     // pass through the node, as after a for-each starts over, answers another question.
     const tmp = `${questionPath}.${process.pid}.tmp`

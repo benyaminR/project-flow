@@ -3,6 +3,11 @@
 import AppKit
 import SwiftUI
 
+/** Text that may hold inline Markdown, as an agent writes it; plain text if it can't be read. */
+func markdown(_ text: String) -> AttributedString {
+  (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+}
+
 /** One option of a question. */
 struct AskedOption: Decodable, Equatable {
   let label: String; let explanation: String?
@@ -32,7 +37,7 @@ struct AskedQuestion: Decodable, Equatable {
 struct OpenQuestion: Decodable, Equatable, Identifiable {
   let id, item, node, label: String; let isApproval: Bool; let questions: [AskedQuestion]
   /** `gaps` are decided one at a time, on a screen of their own. */
-  let result: String?
+  let kind: String?
   /** Half-made decisions, as the app last saved them in the run home. */
   let draft: [GapDraft?]?
 }
@@ -65,7 +70,7 @@ struct QuestionsView: View {
     let draft = Binding(get: { k < drafts.count ? drafts[k] : Draft() }, set: { if k < drafts.count { drafts[k] = $0 } })
     VStack(alignment: .leading, spacing: 8) {
       Text(q.title).font(.headline)
-      Text((try? AttributedString(markdown: q.question, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(q.question))
+      Text(markdown(q.question))
       if let files = q.attachments, !files.isEmpty {
         HStack { ForEach(files, id: \.self) { f in Button(URL(string: f)?.scheme?.hasPrefix("http") == true ? f : URL(filePath: f).lastPathComponent, systemImage: "paperclip") { openAttachment(f) } } }
       }

@@ -1117,7 +1117,7 @@ nodes:
     writes_questions: true
   - id: decide
     label: Gaps
-    result: gaps
+    kind: gaps
     ask: "{{check_findings.output}}"
 `
 
@@ -1152,6 +1152,11 @@ test('half-made decisions are kept in the run home, and the next helper shows th
   const helper = startHelper(repo)
   helper.send({ type: 'show-run', repo: repo.dir, run: 'gaps' })
   await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+  helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft: [{ answer: 7 }, null] })
+  const refused = await helper.waitForMessage('the refused draft', (m) => m.type === 'draft-refused')
+  assert.deepEqual(refused.errors, ['A draft has one entry for each of the 2 questions: null, an answer or skipped.'])
+  assert.equal(repo.runFileExists('gaps', 'drafts/run/decide-1.json'), false)
 
   const draft = [{ answer: 'Stop Claude after a crash' }, null]
   helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft })
