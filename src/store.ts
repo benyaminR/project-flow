@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
 export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
-export type RunReason = 'needs-you' | 'user' | 'crashed' | 'usage-limit'
-export type NodeStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped' | 'interrupted'
+export type RunReason = 'question' | 'needs-you' | 'user' | 'crashed' | 'usage-limit'
+/** `asking`: an ask node whose question is open, until its answer is in the run home. */
+export type NodeStatus = 'pending' | 'running' | 'asking' | 'done' | 'failed' | 'skipped' | 'interrupted'
 
 /** One agent session: the `run`th run of its node. */
 export interface SessionRecord { run: number, turns: number | null, durationMs: number }
@@ -25,6 +26,12 @@ export interface NodeState {
   /** As a retry target: the failure that last sent the work back to it, for `{{last_failure}}`. */
   lastFailure?: string
   sessions?: SessionRecord[]
+  /** An agent node's latest session, which an approval's No continues. */
+  sessionId?: string
+  /** An agent node sent back by an approval's No: the comment its next run gets, which costs no budget. */
+  sentBack?: { question: string, comment: string }
+  /** Every No an approval sent back to this agent node, for a fresh session when its own is gone. */
+  earlierAnswers?: { question: string, comment: string }[]
   /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
   preSha?: string
   mergedSha?: string

@@ -3,8 +3,8 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
-import { flattenLockBlocks, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
+import { basename, dirname, join, resolve } from 'node:path'
+import { flattenLockBlocks, listSections, loadFlow, parseDuration, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
@@ -175,6 +175,14 @@ async function drive(
     return finish()
   }
 
+  /** Nothing else can run until the user answers: the run waits, and an answer resumes it. */
+  const waitForAnswers = (): StartResult => {
+    state.status = 'waiting'
+    state.reason = 'question'
+    store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · question · ${listOpenQuestions(state).join(', ')}` })
+    return finish()
+  }
+
   /** Why the run must stop now, if it must: a user stop or a usage limit, from any node or item. */
   const finishIfStopping = (): StartResult | null => {
     if (run.usageLimit !== undefined) {
@@ -208,6 +216,7 @@ async function drive(
         const isDone = await runForEach(run, node)
         const stopped = finishIfStopping()
         if (stopped) return stopped
+        if (state.nodes[node.id].status === 'asking') return waitForAnswers()
         if (!isDone && !node.continue_on_error) {
           const failure = state.nodes[node.id].failure ?? `${node.id} failed`
           if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
@@ -226,6 +235,8 @@ async function drive(
         return undefined
       })
       if (outcome === 'interrupted') return finishIfStopping() ?? stop()
+      // An open question at top level stops the run there: nothing after it can run without the answer.
+      if (outcome === 'asking') return finishIfStopping() ?? waitForAnswers()
       if (outcome === 'failed' && !node.continue_on_error) {
         const failure = state.nodes[node.id].failure ?? ''
         if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
@@ -385,12 +396,12 @@ async function acquireLock(run: RunContext, name: string, item: string, node: st
 }
 
 /** Hands the lock `name` to the item that has waited longest, if any. */
-function releaseLock(run: RunContext, name: string): void {
+function releaseLock(run: RunContext, name: string, isKeptOnRecord = false): void {
   const lock = run.locks.get(name)!
   const next = lock.behind.shift()
   lock.holder = next?.item
   // A stopping run keeps who held each lock on record: the grid of the stopped run still shows it.
-  if (!isStopping(run)) {
+  if (!isStopping(run) && !isKeptOnRecord) {
     const locks = { ...run.state.locks }
     if (next === undefined) delete locks[name]
     else locks[name] = next.item
@@ -419,6 +430,10 @@ interface Caller {
    * filter takes the item's own changes from here, not other items' merges into the run branch.
    */
   itemWorktree?: string
+  /** Fires when nothing else in the for-each can run: an open question stops waiting, and the run waits for its answer. */
+  park?: AbortSignal
+  /** Called when the item starts and stops waiting for an answer: while it waits, it gives up its place. */
+  onAsking?: (isAsking: boolean) => void
 }
 
 /**
@@ -427,22 +442,26 @@ interface Caller {
  */
 async function runNode(
   run: RunContext, node: FlowNode, caller: Caller, checkOutput?: () => string | undefined,
-): Promise<'done' | 'failed' | 'skipped' | 'interrupted'> {
+): Promise<'done' | 'failed' | 'skipped' | 'interrupted' | 'asking'> {
   const { flow, state, store, sessionLauncher, supervisor, stopSignal } = run
   const { item } = caller
   const nodeState = caller.nodes[node.id]
+  // A question still open is the same question: it keeps its run, and waits for its answer again.
+  const isReopened = 'ask' in node && nodeState.status === 'asking'
   // An interrupted node runs again on resume without charging its budget.
   const isContinuing = nodeState.status === 'interrupted'
   if (isContinuing) nodeState.unchargedRuns = (nodeState.unchargedRuns ?? 0) + 1
-  nodeState.status = 'running'
-  nodeState.runs += 1
-  nodeState.startedAt = new Date().toISOString()
-  delete nodeState.endedAt
+  if (!isReopened) {
+    nodeState.status = 'running'
+    nodeState.runs += 1
+    nodeState.startedAt = new Date().toISOString()
+    delete nodeState.endedAt
+  }
   const n = nodeState.runs
   store.writeState(state)
   // A handler's caller already carries its own failure as last_failure.
   const scope = { last_failure: nodeState.lastFailure ?? '', ...caller.scope() }
-  const when: RenderResult = node.when === undefined ? { ok: true, text: 'true' } : render(node.when, scope)
+  const when: RenderResult = node.when === undefined || isReopened ? { ok: true, text: 'true' } : render(node.when, scope)
   if (when.ok && when.text === 'false') {
     nodeState.status = 'skipped'
     nodeState.endedAt = new Date().toISOString()
@@ -482,6 +501,7 @@ async function runNode(
   // A dry run can't decide a `when` over stub output; it walks the node, as more of the logic gets checked.
   if (when.ok && when.stubbed) run.printTrace(formatTraceLine('STUBBED', item, node.id, `when ${node.when} renders stub output · taken as true`))
   if (run.isDryRun) return dryRunNode(run, node, caller, scope, whenError, pass, fail)
+  if ('ask' in node) return runAsk(run, node, caller, n, scope, whenError, isReopened, pass, fail)
   const logFolder = store.makeLogFolder(item, node.id, n)
   const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
   if ('gate' in node) {
@@ -549,7 +569,23 @@ async function runNode(
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
       return result
     }
-    let session = await launch(prompt.text, logFolder)
+    // An approval's No continues the earlier session with the user's comment; a session that is gone
+    // starts fresh, with every earlier question and answer.
+    const sentBack = nodeState.sentBack
+    let session: AgentResult
+    if (sentBack !== undefined && nodeState.sessionId !== undefined) {
+      store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'sent back by an approval · continuing its session' })
+      session = await launch(buildSentBackMessage(sentBack), logFolder, nodeState.sessionId)
+      if (session.isSessionLost) {
+        const folder = join(logFolder, 'fresh')
+        mkdirSync(folder, { recursive: true })
+        store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'session gone · fresh session with the earlier answers' })
+        session = await launch(`${prompt.text}\n\n${buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])}`, folder)
+      }
+    } else {
+      session = await launch(sentBack === undefined ? prompt.text : `${prompt.text}\n\n${buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])}`, logFolder)
+    }
+    if (session.sessionId !== undefined) nodeState.sessionId = session.sessionId
     // An unreadable question list goes back to the same session with what was wrong, at most MAX_QUESTION_CORRECTIONS times.
     let questions: QuestionsRead | undefined
     for (let correction = 1; session.outcome === 'success' && node.writes_questions; correction++) {
@@ -562,6 +598,8 @@ async function runNode(
     }
     // A user stop leaves the session's changes uncommitted for resume.
     if (session.outcome !== 'success' && (supervisor.isStopping || stopSignal.aborted || caller.deadline?.aborted)) return interrupt()
+    // The comment was handed over; an interrupted session gets it again on resume.
+    if (session.outcome !== 'usage-limit') delete nodeState.sentBack
     const sha = commitIfChanged(caller.worktree, commitMessage)
     const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
     // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
@@ -627,6 +665,159 @@ async function runNode(
   return pass(`exit 0${committed}`)
 }
 
+/** The next message to an agent's session when an approval sent all the work back to it. */
+function buildSentBackMessage({ question, comment }: { question: string, comment: string }): string {
+  return `The user was asked "${question}" about the work and did not approve it. An approval sends back all of the work, never single items of it. Their comment:\n\n${comment}\n\nChange the work as they ask, then finish as before.`
+}
+
+/** For a fresh session whose earlier one is gone: every question about the work, and the user's answer. */
+function buildEarlierAnswers(answers: { question: string, comment: string }[]): string {
+  return [
+    'You did this work before, in a session that no longer exists. The user was asked about it and sent all of it back:',
+    ...answers.map(({ question, comment }) => `- Asked "${question}", they answered No: ${comment}`),
+    'Read `git log` and `git status` to see the work as it is, and change it as they asked.',
+  ].join('\n')
+}
+
+/** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
+export function listOpenQuestions(state: RunState): string[] {
+  const open: string[] = []
+  for (const [id, node] of Object.entries(state.nodes)) {
+    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}`)
+    for (const [itemId, item] of Object.entries(node.items ?? {})) {
+      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
+    }
+  }
+  return open
+}
+
+/** One question as the app shows it: the question format of an agent's list, with attachments as full paths. */
+type Question = Record<string, unknown> & { title: string, question: string }
+
+/** What an ask node asks: its own question, or the list an earlier agent wrote. */
+function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree: string): { ok: true, questions: Question[] } | { ok: false, error: string } {
+  const locate = (file: string): string => /^https?:\/\//.test(file) ? file : resolve(worktree, file)
+  if (typeof node.ask === 'string') {
+    const rendered = render(node.ask, scope)
+    if (!rendered.ok) return rendered
+    let list: unknown
+    try {
+      list = JSON.parse(rendered.text)
+    } catch (err) {
+      return { ok: false, error: `the list of questions is not valid JSON: ${(err as Error).message}` }
+    }
+    if (!Array.isArray(list)) return { ok: false, error: 'the list of questions must be a JSON array' }
+    for (const [i, q] of list.entries()) {
+      if (typeof q !== 'object' || q === null || typeof q.title !== 'string' || typeof q.question !== 'string') return { ok: false, error: `question ${i + 1} needs a "title" and a "question"` }
+    }
+    return { ok: true, questions: (list as Question[]).map((q) => Array.isArray(q.attachments) ? { ...q, attachments: q.attachments.map((a) => locate(String(a))) } : q) }
+  }
+  const { question, title, show, ...rest } = node.ask
+  const texts: string[] = []
+  for (const text of [question, title ?? node.label ?? node.id, ...show ?? []]) {
+    const rendered = render(text, scope)
+    if (!rendered.ok) return rendered
+    texts.push(rendered.text)
+  }
+  const [questionText, titleText, ...files] = texts
+  // An approval is a yes or no question, unless the flow gives its own options.
+  const options = rest.options ?? (node.retry_from === undefined ? undefined : APPROVAL_OPTIONS)
+  return { ok: true, questions: [{
+    title: titleText, question: questionText, ...rest, ...options && { options }, ...files.length && { attachments: files.map(locate) },
+  }] }
+}
+
+/** What an approval offers: Yes goes on, No sends all of the work back with a comment. */
+const APPROVAL_OPTIONS = [
+  { label: 'Yes', explanation: 'The run goes on.' },
+  { label: 'No', explanation: 'Say what to change: all of the work goes back, and you are asked again.' },
+]
+
+/** An answer saved in the run home: one per question, each the user's own words or the options they picked. */
+type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string } | { ok: false, error: string } | null
+
+function readAnswer(runHome: string, id: string, count: number): AnswerRead {
+  const path = join(runHome, 'answers', `${id}.json`)
+  if (!existsSync(path)) return null
+  let body: { answers?: unknown, comment?: unknown }
+  try {
+    body = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (err) {
+    return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
+  }
+  const { answers, comment } = body ?? {}
+  const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
+  if (!Array.isArray(answers) || answers.length !== count || !answers.every(isAnswer)) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
+  if (comment !== undefined && typeof comment !== 'string') return { ok: false, error: `the answer ${path}: "comment" must be text` }
+  return { ok: true, answers: answers as (string | string[])[], ...comment !== undefined && { comment } }
+}
+
+/** How often a waiting question looks for its answer in the run home. */
+const ANSWER_POLL_MS = 200
+
+/**
+ * Asks the user, once, and waits for the answer in the run home while the caller lets it: an item
+ * waits while other items still work, a top-level node never does. A question left open keeps its
+ * node `asking`, and the run waits with the reason `question`. An approval's No sends all the work
+ * back to its retry_from node, which costs no budget.
+ */
+async function runAsk(
+  run: RunContext, node: AskNode, caller: Caller, n: number, scope: Record<string, unknown>, whenError: string | undefined, isReopened: boolean,
+  pass: (text: string) => 'done' | 'failed', fail: (text: string, failure: string) => 'failed',
+): Promise<'done' | 'failed' | 'asking'> {
+  const { state, store, runHome } = run
+  const { item } = caller
+  const nodeState = caller.nodes[node.id]
+  const id = `${item}/${node.id}-${n}`
+  const questionPath = join(runHome, 'questions', `${id}.json`)
+  if (!isReopened) {
+    const built: ReturnType<typeof buildQuestions> = whenError !== undefined ? { ok: false, error: whenError } : buildQuestions(node, scope, caller.worktree)
+    if (!built.ok) {
+      store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
+      return fail(`not rendered · ${built.error}`, built.error)
+    }
+    mkdirSync(dirname(questionPath), { recursive: true })
+    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, askedAt: new Date().toISOString(), questions: built.questions }
+    writeFileSync(questionPath, JSON.stringify(asked, null, 2) + '\n')
+    nodeState.status = 'asking'
+    store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
+    store.writeState(state)
+  }
+  const { questions } = JSON.parse(readFileSync(questionPath, 'utf8')) as { questions: Question[] }
+  caller.onAsking?.(true)
+  let answer: AnswerRead
+  try {
+    for (;;) {
+      answer = readAnswer(runHome, id, questions.length)
+      if (answer !== null) break
+      if (caller.park === undefined || caller.park.aborted || isStopping(run) || caller.deadline?.aborted) return 'asking'
+      await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
+    }
+  } finally {
+    caller.onAsking?.(false)
+  }
+  if (!answer.ok) return fail(`answer unreadable · ${answer.error}`, answer.error)
+  const [first] = answer.answers
+  if (node.retry_from !== undefined) {
+    if (first === 'Yes') {
+      nodeState.output = 'Yes'
+      return pass('approved')
+    }
+    // Anything but Yes is a No; the user's own words are its comment.
+    const comment = answer.comment ?? (first === 'No' ? '' : String(first))
+    if (comment.trim() === '') return fail('answer unreadable · a No needs a comment', 'a No needs a comment')
+    const target = caller.nodes[node.retry_from]
+    const sentBack = { question: questions[0].question, comment }
+    target.sentBack = sentBack
+    target.earlierAnswers = [...target.earlierAnswers ?? [], sentBack]
+    return fail(`not approved · ${comment}`, comment)
+  }
+  nodeState.output = typeof node.ask === 'string'
+    ? JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: answer.answers[i] })))
+    : typeof first === 'string' ? first : JSON.stringify(first)
+  return pass('answered')
+}
+
 /** Appended to the prompt of an agent node that runs again after it was interrupted. */
 const CONTINUE_HINT = 'An earlier session on this work was interrupted before it finished. Continue it: read `git log` and `git status` first to see what was already done in this worktree, then finish the rest.'
 
@@ -685,6 +876,20 @@ async function dryRunNode(
     trace('STUBBED', ['agent prompt:', ...prompt.text.trimEnd().split('\n').map((line) => `    ${line}`)].join('\n'))
     nodeState.isStubbed = true
     return pass('stubbed')
+  }
+  if ('ask' in node) {
+    // A dry run never waits: each question is printed, its answer is a stub, and an approval is approved.
+    const list = typeof node.ask === 'string' ? render(node.ask, scope) : undefined
+    const built = list?.ok && list.stubbed
+      ? { ok: true as const, questions: [{ title: node.label ?? node.id, question: `the questions in ${list.text}` }] }
+      : buildQuestions(node, scope, run.repo)
+    if (!built.ok) return failed(built.error)
+    const answered = node.retry_from === undefined ? 'stub answer' : 'taken as approved'
+    const asked = built.questions.length === 1 ? [`ask: ${built.questions[0].question} · ${answered}`]
+      : [`ask · ${answered}:`, ...built.questions.map((q) => `    ${q.title}: ${q.question}`)]
+    trace('STUBBED', asked.join('\n'))
+    nodeState.isStubbed = true
+    return pass(node.retry_from === undefined ? 'stubbed' : 'approved')
   }
   if ('gate' in node) {
     trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)
@@ -875,15 +1080,33 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   // Past its timeout, the for-each interrupts its running items and starts no more.
   const deadline = new AbortController()
   const timer = block.timeout === undefined ? undefined : setTimeout(() => deadline.abort(), parseDuration(block.timeout)!)
+  /** The items waiting for an answer: each gives up its place while it waits. */
+  const asking = new Set<string>()
+  // Once nothing else can run, the open questions stop waiting and the run waits for their answers.
+  const park = new AbortController()
+  /** An item that can't move until the user answers: it asks, or waits for a lock an asking item holds. */
+  const isIdle = (id: string): boolean => {
+    if (asking.has(id)) return true
+    const awaited = items[id].awaitedLock
+    const holder = awaited === undefined ? undefined : run.locks.get(awaited)?.holder
+    return holder !== undefined && asking.has(holder)
+  }
   try {
     for (;;) {
       for (const [id, item] of order) {
-        if (running.size >= concurrency || isStopping(run) || deadline.signal.aborted) break
+        if (running.size - [...running.keys()].filter(isIdle).length >= concurrency || isStopping(run) || deadline.signal.aborted) break
         if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
-        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal).finally(() => running.delete(id)))
+        const onAsking = (isAsking: boolean): void => { if (isAsking) asking.add(id); else asking.delete(id) }
+        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, park.signal, onAsking).finally(() => running.delete(id)))
       }
       if (!running.size) break
-      await Promise.race(running.values())
+      if ([...running.keys()].every(isIdle)) {
+        park.abort()
+        await Promise.all(running.values())
+        break
+      }
+      // Looked at again now and then: an item that starts or stops asking moves nothing that is awaited here.
+      await Promise.race([...running.values(), new Promise((r) => setTimeout(r, ANSWER_POLL_MS))])
     }
   } finally {
     clearTimeout(timer)
@@ -891,6 +1114,12 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   // A stopping run starts no more items: those not yet started stay pending, for resume.
   if (isStopping(run)) {
     blockState.status = 'interrupted'
+    store.writeState(state)
+    return false
+  }
+  // Items waiting for an answer, and those that depend on them, stay as they are: an answer resumes them.
+  if (park.signal.aborted) {
+    blockState.status = 'asking'
     store.writeState(state)
     return false
   }
@@ -914,7 +1143,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
-  isStubItem = false, deadline?: AbortSignal,
+  isStubItem = false, deadline?: AbortSignal, park?: AbortSignal, onAsking?: (isAsking: boolean) => void,
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
@@ -943,6 +1172,8 @@ async function runItem(
     startSha: item.startSha,
     branch: item.branch,
     deadline,
+    park,
+    onAsking,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
       return { ...buildTemplateScope(state, run.runHome), ...buildNodeScope(item.nodes), item: isStubItem ? buildStubFields(fields) : fields }
@@ -1040,7 +1271,7 @@ async function runItem(
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, failedNodes: new Set() }
         // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
-        if (isStopping(run) || deadline?.aborted) return
+        if (isStopping(run) || deadline?.aborted || park?.aborted) return
         delete item.awaitedLock
         // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
         item.heldLock = section.lock
@@ -1049,7 +1280,7 @@ async function runItem(
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
       const at = section?.isBlock ? { ...caller, worktree: state.worktree, itemWorktree: caller.worktree } : caller
       const outcome = await runNode(run, node, at)
-      if (outcome === 'interrupted') return
+      if (outcome === 'interrupted' || outcome === 'asking') return
       // A node sent back to and passing on its next run no longer counts against the section.
       if (outcome === 'failed') held?.failedNodes.add(node.id)
       else held?.failedNodes.delete(node.id)
@@ -1071,10 +1302,11 @@ async function runItem(
     }
     leaveLockedSection()
   } finally {
-    // A stopping item lets go of its lock, so no item waits behind it forever.
-    if (held !== undefined) releaseLock(run, held.lock)
-    // An item the run stopped in the middle of, or its for-each's timeout, is still to do.
-    if (item.status === 'running' && (isStopping(run) || deadline?.aborted)) item.status = 'pending'
+    // A stopping item lets go of its lock, so no item waits behind it forever. An item that waits for an
+    // answer keeps it on record, and takes it back first on resume.
+    if (held !== undefined) releaseLock(run, held.lock, park?.aborted)
+    // An item the run stopped in the middle of, or its for-each's timeout, or a question, is still to do.
+    if (item.status === 'running' && (isStopping(run) || deadline?.aborted || park?.aborted)) item.status = 'pending'
   }
   item.status = 'done'
   item.endedAt = new Date().toISOString()
@@ -1137,6 +1369,12 @@ function sendBack(node: TopLevelNode, body: TopLevelNode[], nodes: Record<string
   if (node.retry_from === undefined) return undefined
   const target = body.findIndex((n) => n.id === node.retry_from)
   const targetState = nodes[node.retry_from]
+  // An approval's No always sends the work back, and the run it causes is never charged.
+  if ('ask' in node) {
+    targetState.unchargedRuns = (targetState.unchargedRuns ?? 0) + 1
+    targetState.lastFailure = failure
+    return target
+  }
   if (!hasBudgetLeft(body[target], targetState)) return undefined
   targetState.lastFailure = failure
   return target

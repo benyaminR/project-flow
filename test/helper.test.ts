@@ -1,7 +1,7 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { isAlive, TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
@@ -367,7 +367,7 @@ nodes:
 
   assert.deepEqual(wrongInputs.errors, ['"name" is required.', '"count" must be a number, not "many".', '"colour" is not an input of this flow.'])
   assert.deepEqual(wrongId.errors, ['run id "hello-a b" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)'])
-  assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge'])
+  assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge, ask'])
   assert.deepEqual(outside.errors, [`There is no flow "../flows/hello" in ${repo.dir}.`])
   assert.equal(existsSync(join(repo.home, 'started')), false)
   assert.equal(existsSync(join(repo.home, '.project-flow')), false)
@@ -980,5 +980,115 @@ test('a run whose orchestrator died does not continue by itself, and Continue co
 
   helper.send({ type: 'continue', repo: repo.dir, run: 'hello' })
   await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+  await endHelper(helper)
+})
+
+const ASKS = `
+run_branch: pf/asks
+nodes:
+  - id: database
+    label: Pick a database
+    ask:
+      question: Which database?
+      options:
+        - label: SQLite
+          explanation: One file.
+      show: [README.md]
+  - id: after
+    shell: "printf '%s' '{{database.output}}' > answer.txt"
+`
+
+test('a run waiting on a question needs you, its view shows the question, and an answer sent from the app is saved in the run home and resumes it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('asks', ASKS)
+  assert.equal(repo.cli('start', 'asks').code, 4)
+  const helper = startHelper(repo)
+  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'asks', status: 'waiting', reason: 'question', needsYou: true, line: 'Needs you: a question, Pick a database' }])
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'asks' })
+  const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+  assert.equal(view.sentence, 'Needs you: a question, Pick a database.')
+  const worktree = JSON.parse(repo.runFile('asks', 'state.json')).worktree
+  assert.deepEqual(view.questions, [{
+    id: 'run/database-1', item: 'run', node: 'database', label: 'Pick a database', isApproval: false,
+    questions: [{ title: 'Pick a database', question: 'Which database?', options: [{ label: 'SQLite', explanation: 'One file.' }], attachments: [join(worktree, 'README.md')] }],
+  }])
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'asks', question: 'run/database-1', answers: ['Postgres'] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(JSON.parse(repo.runFile('asks', 'answers/run/database-1.json')), { answers: ['Postgres'] })
+  assert.equal(repo.git('show', 'pf/asks:answer.txt'), 'Postgres')
+  await endHelper(helper)
+})
+
+test('a run with an open question needs you while the rest of it is still working', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('items', `
+run_branch: pf/items
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","asks":true},{"id":"c","asks":false}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: choose
+        label: Choose a look
+        when: "{{item.asks}}"
+        ask:
+          question: How should {{item.id}} look?
+      - id: work
+        shell: 'while [ {{item.id}} = c ] && [ ! -f "$HOME/go" ]; do sleep 0.05; done'
+`)
+  const live = repo.spawnCli('start', 'items')
+  const helper = startHelper(repo)
+
+  try {
+    const runs = await helper.waitForMessage('the asking run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.needsYou === true)
+    assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'items', status: 'running', reason: null, needsYou: true, line: 'Needs you: a question, Choose a look' }])
+  } finally {
+    writeFileSync(join(repo.home, 'go'), '')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+test('an answer saved while no app was open continues its waiting run when the helper opens', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('asks', ASKS)
+  assert.equal(repo.cli('start', 'asks').code, 4)
+  const answers = join(repo.runHome('asks'), 'answers', 'run')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, 'database-1.json'), JSON.stringify({ answers: ['SQLite'] }))
+
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.equal(repo.git('show', 'pf/asks:answer.txt'), 'SQLite')
+  await endHelper(helper)
+})
+
+test('a No to an approval without a comment is refused, and nothing is saved', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('approve', `
+run_branch: pf/approve
+nodes:
+  - id: plan
+    shell: echo plan > plan.md
+  - id: approve_plan
+    ask:
+      question: Build this plan?
+    retry_from: plan
+`)
+  assert.equal(repo.cli('start', 'approve').code, 4)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'approve', question: 'run/approve_plan-1', answers: ['No'] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+
+  assert.deepEqual(refused.errors, ['Say what to change: a No needs a comment.'])
+  assert.equal(repo.runFileExists('approve', 'answers/run/approve_plan-1.json'), false)
   await endHelper(helper)
 })

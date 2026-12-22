@@ -1,6 +1,7 @@
 // Terminal views: the item × node grid of `status` and the live `start`, the plain exit summary printed when `start` ends, the `runs` table and `logs` lines on a TTY.
 import { listSections, type Flow, type FlowNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import { NAMES } from './names.ts'
+import { readOpenQuestions } from './run-view.ts'
 import { buildLogFolderPath, RUN_ITEM, type ItemState, type ParsedRunEvent, type EventMark, type NodeState, type RunState } from './store.ts'
 
 /**
@@ -31,6 +32,11 @@ export function buildExitSummary(state: RunState, runHome: string, elapsedMs: nu
     lines.push(`stopped · ${state.reason}  ${state.id} after ${formatDuration(elapsedMs)}   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) if (node.status === 'interrupted') lines.push(`  ■ ${id} interrupted`)
     lines.push(`  next     ${NAMES.cli} resume ${state.id}`)
+  } else if (state.reason === 'question') {
+    const open = readOpenQuestions(runHome, state)
+    lines.push(`${state.status} · ${state.reason}  ${state.id} · ${open.length === 1 ? 'a question is open' : `${open.length} questions are open`}   exit ${code}`)
+    for (const q of open) lines.push(`  ? ${q.id} · ${q.label}`)
+    lines.push(`  next     answer in the app, which continues the run; or write ${runHome}/answers/<question>.json, then ${NAMES.cli} resume ${state.id}`)
   } else {
     const quarantined = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
       .filter(([, item]) => item.status === 'quarantined')
@@ -164,6 +170,7 @@ const GRID_MARKS: Record<CellMark, { glyph: string, style: Style, legend: string
   failed: { glyph: '✗', style: 'red', legend: '✗ failed' },
   willRunAgain: { glyph: '↻', style: 'yellow', legend: '↻ will run again' },
   waiting: { glyph: '⏸', style: 'magenta', legend: '⏸ needs you' },
+  asking: { glyph: '?', style: 'magenta', legend: '? asks you' },
   skipped: { glyph: '–', style: 'gray', legend: '– skipped (when)' },
   interrupted: { glyph: '◌', style: 'yellow', legend: '◌ interrupted' },
   stopped: { glyph: '◼', style: 'yellow', legend: '◼ stopped' },

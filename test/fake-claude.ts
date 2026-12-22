@@ -28,6 +28,8 @@ export interface FakeSession {
   isHanging?: boolean
   /** With `hang`: ignore TERM, so only KILL ends the session. */
   isTermIgnored?: boolean
+  /** Started with `--resume`: the session it continues no longer exists, as `claude` says of a lost one. */
+  isSessionLost?: boolean
 }
 
 export interface FakeScript {
@@ -65,6 +67,10 @@ const session = sessions[Math.min(n, sessions.length - 1)]
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(JSON.stringify(event) + '\n') }
 
 const resumed = argv.includes('--resume') ? argv[argv.indexOf('--resume') + 1] : undefined
+if (resumed !== undefined && session.isSessionLost) {
+  process.stderr.write(`No conversation found with session ID: ${resumed}\n`)
+  process.exit(1)
+}
 emit({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: resumed ?? `fake-${n}`, tools: ['Bash', 'Read', 'Edit', 'Write'] })
 for (const [i, tool] of (session.tools ?? []).entries()) {
   emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `tool-${i}`, name: tool.name, input: JSON.parse(JSON.stringify(tool.input).replaceAll('__WORKTREE__', process.cwd())) }] } })

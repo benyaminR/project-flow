@@ -7,6 +7,8 @@ import SwiftUI
 /** One run, ready to draw, as the helper sends it. */
 struct RunView: Decodable, Equatable {
   let repo, id, sentence, detail: String; let needsYou: Bool; let nodes: [TopNode]; let graph: ItemGraph?
+  /** The questions the run asks you that you haven't answered yet. */
+  let questions: [OpenQuestion]
 }
 
 /** A top-level node: a node of the strip, and a box of the chain. A for-each counts its items. */
@@ -24,7 +26,7 @@ struct Focus: Decodable, Equatable { let x, y, width, height: Double }
 struct ItemGraph: Decodable, Equatable { let width, height: Double; let items: [GraphItem]; let edges: [GraphEdge]; let focus: Focus? }
 
 /** Done is quiet, running is blue, and only what needs you is orange. */
-func statusColor(_ status: String) -> Color { status == "running" ? .accentColor : status == "gaveUp" ? .orange : status == "done" ? .green : .secondary }
+func statusColor(_ status: String) -> Color { status == "running" ? .accentColor : ["gaveUp", "asking"].contains(status) ? .orange : status == "done" ? .green : .secondary }
 
 struct StatusMark: View {
   let status: String; @State private var spin = false; @Environment(\.accessibilityReduceMotion) private var still
@@ -33,6 +35,7 @@ struct StatusMark: View {
       switch status {
       case "done": Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.medium)
       case "gaveUp": Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 17))
+      case "asking": Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange).font(.system(size: 17))
       case "interrupted": Image(systemName: "pause.circle").foregroundStyle(.secondary).font(.system(size: 15))
       case "skipped": Image(systemName: "minus").foregroundStyle(.tertiary)
       case "running":
@@ -49,7 +52,7 @@ struct StatusMark: View {
 struct Box: View {
   let name, status, small: String; var width = 182.0, selected = false; @State private var hover = false
   var body: some View {
-    let quiet = ["done", "pending", "held", "skipped", "interrupted"].contains(status), loud = ["running", "gaveUp"].contains(status)
+    let quiet = ["done", "pending", "held", "skipped", "interrupted"].contains(status), loud = ["running", "gaveUp", "asking"].contains(status)
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     HStack(spacing: 9) {
       StatusMark(status: status)
@@ -97,6 +100,13 @@ struct RunViewScreen: View {
         // A Continue that found a tool problem says so here; the run stays as it is.
         if status != "running", helper.continued == Picked(repo: repo, run: run), let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
       }.padding(.horizontal, 28).padding(.top, 20)
+      if !r.questions.isEmpty {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            ForEach(r.questions) { q in QuestionsView(helper: helper, repo: repo, run: run, open: q).id(q.id) }
+          }.padding(.horizontal, 28).padding(.top, 14)
+        }.frame(maxHeight: 420)
+      }
       strip(r)
       ScrollView([.horizontal, .vertical]) {
         Group { if let g = r.graph { graph(g) } else { chain(r.nodes) } }
