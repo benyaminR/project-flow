@@ -1927,3 +1927,190 @@ nodes:
   assert.match(repo.claudeSessions()[2].prompt, /"Format": Which file\? was answered "CSV", and is now "Excel"/)
   await endHelper(helper)
 })
+
+/** What the tester reported, made up: one test path works, one has a mismatch, and one wasn't tested. */
+const TEST_REPORT = {
+  paths: [
+    {
+      id: 'bring', title: 'Bring a dish', result: 'passed', video: '/videos/bring.mp4', mismatches: [], tool_failures: [],
+      steps: [
+        { step: 1, do: 'Open "Friday potluck"', see: 'Who brings what', result: 'passed', retried: false, video_at: 0 },
+        { step: 2, do: 'Tap "Add"', see: 'Your dish is on the list', result: 'passed', retried: true, video_at: 9 },
+      ],
+    },
+    {
+      id: 'change', title: 'Change your dish', result: 'mismatch', video: '/videos/change.mp4', tool_failures: [],
+      steps: [
+        { step: 1, do: 'Open "Friday potluck"', see: 'Who brings what', result: 'passed', retried: false, video_at: 0 },
+        { step: 2, do: 'Tap your lemon tart', see: 'The sheet from the design', result: 'mismatch', retried: true, video_at: 12.5 },
+        { step: 3, do: 'Tap "Take it back"', see: 'Your dish is gone', result: 'not-tested', retried: false, not_tested_because: 'Needs the step before it.' },
+      ],
+      mismatches: [{
+        step: 2, kind: 'differs-from-design', expected: 'A "Take it back" button', seen: 'No "Take it back" button',
+        screenshot: '/shots/sheet.png', design: '/designs/sheet.html', where: { app: { x: 10, y: 600, width: 370, height: 44 }, design: { x: 10, y: 640, width: 370, height: 44 } },
+      }],
+    },
+    {
+      id: 'offline', title: 'Bring a dish without internet', result: 'not-tested', not_tested_because: 'The simulator\'s internet could not be switched off.',
+      mismatches: [], tool_failures: [],
+      steps: [{ step: 1, do: 'Switch off the internet', see: 'The app says you are offline', result: 'not-tested', retried: false, not_tested_because: 'The simulator\'s internet could not be switched off.' }],
+    },
+  ],
+}
+
+/** A flow whose node says that its result is a test report, and puts out `report`. */
+function startTestReport(repo: TestRepo, report: unknown): void {
+  const file = join(repo.home, 'report.json')
+  writeFileSync(file, JSON.stringify(report))
+  repo.writeFlow('tested', `
+run_branch: pf/tested
+nodes:
+  - id: test
+    label: Test
+    result: test-report
+    shell: "cat '${file}'"
+`)
+  assert.equal(repo.cli('start', 'tested').code, 0)
+}
+
+interface ViewMismatch { kind: string, expected: string, seen: string, screenshot: string | null, design: string | null, where: unknown, at: number | null, gap: { question: string, index: number, number: number, title: string } | null }
+interface ViewStep { step: number, do: string, see: string, result: string, retried: boolean, notTestedBecause: string | null, at: number | null, mismatches: ViewMismatch[] }
+interface ViewPath { id: string, title: string, result: string, notTestedBecause: string | null, video: string | null, steps: ViewStep[], dots: number[] }
+interface ViewTestReport { sentence: string, paths: ViewPath[], open: { path: number, at: number } }
+
+test('a node whose result is a test report shows one sentence on how many test paths work, every test path with its video and steps, and opens at the first mismatch', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTestReport(repo, TEST_REPORT)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'tested', 'the run view')
+
+  const report = (view.nodes as (ViewNode & { testReport: ViewTestReport | null })[])[0].testReport!
+  assert.equal(report.sentence, '1 of 3 test paths work, 1 has a mismatch and 1 wasn\'t tested.')
+  assert.deepEqual(report.paths.map((p) => [p.title, p.result, p.video]), [
+    ['Bring a dish', 'passed', '/videos/bring.mp4'], ['Change your dish', 'mismatch', '/videos/change.mp4'], ['Bring a dish without internet', 'not-tested', null],
+  ])
+  // It opens at the first mismatch: the second path, where its second step starts.
+  assert.deepEqual(report.open, { path: 1, at: 12.5 })
+  const [, change, offline] = report.paths
+  assert.deepEqual(change.dots, [12.5])
+  assert.deepEqual(change.steps.map((s) => [s.do, s.result, s.at]), [['Open "Friday potluck"', 'passed', 0], ['Tap your lemon tart', 'mismatch', 12.5], ['Tap "Take it back"', 'not-tested', null]])
+  assert.equal(change.steps[2].notTestedBecause, 'Needs the step before it.')
+  assert.deepEqual(change.steps[1].mismatches.map((m) => [m.kind, m.expected, m.seen, m.screenshot, m.design, m.at]), [['differs-from-design', 'A "Take it back" button', 'No "Take it back" button', '/shots/sheet.png', '/designs/sheet.html', 12.5]])
+  assert.equal(report.paths[0].steps[1].retried, true)
+  assert.equal(offline.notTestedBecause, 'The simulator\'s internet could not be switched off.')
+  await endHelper(helper)
+})
+
+test('a test report where every test path works says so, and opens on the first test path', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTestReport(repo, { paths: [TEST_REPORT.paths[0], { ...TEST_REPORT.paths[0], id: 'again', title: 'Bring a second dish' }] })
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'tested', 'the run view')
+
+  const report = (view.nodes as (ViewNode & { testReport: ViewTestReport | null })[])[0].testReport!
+  assert.equal(report.sentence, 'All 2 test paths work.')
+  assert.deepEqual(report.open, { path: 0, at: 0 })
+  await endHelper(helper)
+})
+
+test('the sentence of a test report counts in words: one test path that works, and several that weren\'t tested', { timeout: 60_000 }, async () => {
+  const one = new TestRepo()
+  startTestReport(one, { paths: [TEST_REPORT.paths[0]] })
+  const several = new TestRepo()
+  startTestReport(several, { paths: [TEST_REPORT.paths[2], { ...TEST_REPORT.paths[2], id: 'again', title: 'Change a dish without internet' }] })
+
+  for (const [repo, sentence] of [[one, 'The test path works.'], [several, '0 of 2 test paths work and 2 weren\'t tested.']] as const) {
+    const helper = startHelper(repo)
+    const view = await showRun(helper, repo, 'tested', 'the run view')
+    assert.equal((view.nodes as (ViewNode & { testReport: ViewTestReport | null })[])[0].testReport!.sentence, sentence)
+    await endHelper(helper)
+  }
+})
+
+test('while the tester works, the test paths it finished can be watched, and the one it walks and those still to come are named', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.fakeSimulator()
+  const step = (title: string): { do: string, see: string } => ({ do: title, see: 'It works' })
+  const paths = [
+    { id: 'bring', title: 'Bring a dish', needs: 'An event.', steps: [step('Bring')] },
+    { id: 'change', title: 'Change your dish', needs: 'A dish.', steps: [step('Change')] },
+    { id: 'offline', title: 'Bring a dish without internet', needs: 'No internet.', steps: [step('Bring')] },
+  ]
+  repo.write('test-paths.json', JSON.stringify({ test_paths: paths }))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'test paths')
+  repo.writeFlow('tests', `
+run_branch: pf/tests
+nodes:
+  - id: paths
+    shell: "cp test-paths.json {{run.home}}/test-paths.json"
+  - id: test
+    label: Test
+    result: test-report
+    test: Walk the test path.
+    start_app: Read the test setup.
+    test_paths: "{{run.home}}/test-paths.json"
+`)
+  const inTestFolder = (file: string, content: unknown): { run: string } => ({ run: `printf '%s' '${JSON.stringify(content)}' > "$PROJECT_FLOW_TEST_DIR/${file}"` })
+  repo.scriptClaude({ sessions: [
+    inTestFolder('start.json', { build: 'mkdir -p build/Potluck.app', app: 'build/Potluck.app', bundle: 'com.example.potluck' }),
+    inTestFolder('report.json', { steps: [{ step: 1, result: 'passed' }], mismatches: [] }),
+    { isHanging: true },
+  ] })
+  const live = repo.spawnCli('start', 'tests')
+  try {
+    await waitFor('the second path to be walked', () => existsSync(join(repo.claudeDir, 'hang-2.pid')))
+
+    const helper = startHelper(repo)
+    const view = await showRun(helper, repo, 'tests', 'the run view with the test report', (m) => (m.nodes as { testReport: unknown }[])[1].testReport !== null)
+
+    const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[1].testReport
+    assert.equal(report.sentence, 'Walking test path 2 of 3; so far 1 works.')
+    assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'passed'], ['Change your dish', 'testing'], ['Bring a dish without internet', 'next']])
+    assert.match(report.paths[0].video!, /path-1\/video\.mp4$/)
+    assert.deepEqual(report.open, { path: 0, at: 0 })
+    await endHelper(helper)
+  } finally {
+    live.child.kill('SIGINT')
+    await live.done
+  }
+})
+
+test('a mismatch and its gap link to each other: the gap shows the mismatch with its pictures and the second of its video, and the report names the gap', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const file = join(repo.home, 'report.json')
+  writeFileSync(file, JSON.stringify(TEST_REPORT))
+  const gap = { ...GAP, title: 'You can\'t take your dish back', number: 1, mismatches: [{ path: 'change', step: 2 }] }
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, gap])}\n</questions>` }] })
+  repo.writeFlow('tested', `
+run_branch: pf/tested
+nodes:
+  - id: test
+    label: Test
+    result: test-report
+    shell: "cat '${file}'"
+  - id: check_findings
+    agent: Write the gaps as questions.
+    writes_questions: true
+  - id: decide
+    label: Gaps
+    kind: gaps
+    ask: "{{check_findings.output}}"
+`)
+  assert.equal(repo.cli('start', 'tested').code, 4)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'tested', 'the run view')
+
+  const [asked] = view.questions as { questions: { title: string, mismatch?: unknown }[] }[]
+  assert.equal(asked.questions[0].mismatch, undefined)
+  assert.deepEqual(asked.questions[1].mismatch, {
+    pathId: 'change', path: 'Change your dish', step: 'Tap your lemon tart', kind: 'differs-from-design', expected: 'A "Take it back" button', seen: 'No "Take it back" button',
+    screenshot: '/shots/sheet.png', design: '/designs/sheet.html', where: TEST_REPORT.paths[1].mismatches[0].where, video: '/videos/change.mp4', at: 12.5,
+  })
+  const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[0].testReport
+  assert.deepEqual(report.paths[1].steps[1].mismatches[0].gap, { question: 'run/decide-1', index: 1, number: 1, title: 'You can\'t take your dish back' })
+  await endHelper(helper)
+})

@@ -407,3 +407,26 @@ test('a mismatch with its design keeps the session\'s picture of the design besi
   assert.equal(mismatch.design_screenshot, join(repo.runHome('tests'), 'tests', 'test-1', 'path-1', 'design-1.png'))
   assert.match(repo.claudeSessions()[1].prompt, /"design_screenshot"/, 'the session is told to hand in its picture of the design')
 })
+
+test('while the tester works, the report in the run home already has every finished path, and names the paths still to come', () => {
+  const repo = newTesterRepo()
+  const search = { id: 'search', title: 'Search orders', needs: 'Two orders.', steps: [{ do: 'Type 42', see: 'Order 42' }] }
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH, search] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    passesEveryStep(2),
+    // The second path's session keeps what the run home said while it walked.
+    { run: `cp "$PROJECT_FLOW_TEST_DIR/../report.json" '${join(repo.claudeDir, 'while-walking.json')}' && ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const whileWalking = JSON.parse(readFileSync(join(repo.claudeDir, 'while-walking.json'), 'utf8')) as TestReport & { to_come: { id: string, title: string }[] }
+  assert.deepEqual(whileWalking.paths.map((p) => [p.id, p.result]), [['export-orders', 'passed']])
+  assert.deepEqual(whileWalking.to_come, [{ id: 'search', title: 'Search orders' }])
+  // Once it is done, the report has every path and nothing still to come.
+  const done = JSON.parse(repo.runFile('tests', 'tests/test-1/report.json')) as TestReport & { to_come?: unknown }
+  assert.deepEqual(done.paths.map((p) => p.result), ['passed', 'passed'])
+  assert.equal(done.to_come, undefined)
+})

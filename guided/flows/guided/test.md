@@ -34,4 +34,5 @@ Run `agent-device --help` and `agent-device help workflow` first.
   an error message, text cut off.
 
 For each mismatch, give where the difference is as a box in pixels, in the app's screenshot and, for
-a design, in the design's picture.
+a design, in the design's picture. Name that picture as its `design`: for a design page, the screenshot
+you made of it, so that the box and the picture count the same pixels.

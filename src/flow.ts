@@ -20,6 +20,8 @@ export interface NodeCommon {
   max_runs?: number
   /** Inside a for-each: the lock this node holds while it runs, one item at a time. */
   lock?: string
+  /** What kind of result its output is, so that the app picks the screen for it: a `test-report` is shown as the tester's. */
+  result?: 'test-report'
 }
 
 /** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
@@ -143,12 +145,12 @@ const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'de
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions', 'can_ask'],
-  shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
+  agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
+  shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run', 'result'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
   ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
-  test: ['id', 'label', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design'],
+  test: ['id', 'label', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -341,6 +343,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
       for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)
     }
+    if (node.result !== undefined && node.result !== 'test-report') errors.push(`${label}: result must be test-report`)
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
     /** A prompt as written: inline, or a `.md` file (one word) relative to the flow file, which is read. */
