@@ -39,3 +39,39 @@ nodes:
   assert.match(r.stdout, /error: it broke/)
   assert.ok(r.stdout.includes(`${repo.runHome('hello')}/logs/run/broken-1/`))
 })
+
+test('start on a terminal prints the same plain event lines and exit summary, with no grid and no redraw', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: first
+    shell: echo one > one.txt
+`)
+
+  const r = repo.cliOnTty({}, 'start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.ok(r.stdout.includes(repo.runFile('hello', 'events.log')), 'the event lines, as in events.log')
+  assert.match(r.stdout, /^finished {2}hello in \d+s {3}exit 0$/m)
+  assert.ok(!r.stdout.includes('\u001b['), 'no colour or redraw')
+  assert.doesNotMatch(r.stdout, /project-flow (status|logs|runs)/, 'no removed command is suggested')
+})
+
+test('status, logs, runs and --plain are no commands of the debug command', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+nodes:
+  - id: first
+    shell: echo one
+`)
+
+  for (const args of [['status'], ['logs'], ['runs'], ['start', 'hello', '--plain']]) {
+    const r = repo.cli(...args)
+
+    assert.equal(r.code, 2, `${args.join(' ')}: ${r.stderr}${r.stdout}`)
+  }
+  const usage = repo.cli('status').stderr
+  assert.doesNotMatch(usage, /status|logs|runs/)
+  assert.match(usage, /start .*resume .*stop/)
+})
