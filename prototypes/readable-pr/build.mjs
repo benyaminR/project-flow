@@ -1,5 +1,5 @@
 // PROTOTYPE, throwaway. Question: what should a readable PR description look like? (issue #44)
-// Four variants of PR 37's description plus today's, on a mock GitHub PR page, switched by ?variant=.
+// Five variants of PR 37's description plus today's, on a mock GitHub PR page, switched by ?variant=.
 // Usage: node prototypes/readable-pr/build.mjs && open prototypes/readable-pr/index.html
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -13,6 +13,7 @@ const variants = [
   ['B', 'Walkthrough', 'b-walkthrough.md'],
   ['C', 'One prompt', 'c-decisions.md'],
   ['D', 'Map', 'd-map.md'],
+  ['E', 'PR skill', 'e-pr-skill.md'],
 ]
 mkdirSync(join(here, 'local'), { recursive: true })
 const pages = variants.map(([key, name, file]) => {
