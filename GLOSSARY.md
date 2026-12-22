@@ -16,8 +16,24 @@ _Avoid_: Default flow, main flow, wizard
 A part of the guided flow the user can recognise, such as Planning or Testing, made up of one or more nodes.
 _Avoid_: Step, phase
 
+**Tester**:
+The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.
+_Avoid_: Test agent, QA, design reviewer
+
+**Test path**:
+A way through the app that the user approves during planning: plain steps, each with what should be seen. The tester walks it once per run and it is not kept as a test suite.
+_Avoid_: Path, test case, scenario, journey, end-to-end test
+
+**Test setup**:
+The text file in a repo that says how to start its app on the developer's Mac and which test logins to use; the AI writes it and the user approves it once.
+_Avoid_: Repo config, test environment, profile
+
+**Question**:
+Something a run asks the user, either fixed in the flow or thought of by an agent while it works; work that doesn't need the answer continues.
+_Avoid_: Prompt, dialog, request
+
 **Approval**:
-A point where a run waits for the user to accept something or say what to change; a planning question, which asks for information, is not an approval.
+A yes or no question about work the run has made; a No says what to change and sends the work back.
 _Avoid_: Sign-off, checkpoint, confirmation
 
 **Flow error**:
@@ -25,7 +41,7 @@ A rule of the flow file the loader refuses before anything runs; `start` prints 
 _Avoid_: Validation error, schema error, config error
 
 **Node**:
-One building block of a flow; either agentic (a Claude session does the work) or deterministic (shell, gate, merge).
+One building block of a flow; either agentic (a Claude session does the work), deterministic (shell, gate, merge), or a question to the user.
 _Avoid_: Step, stage, task
 
 **Top-level node**:
@@ -41,7 +57,7 @@ One run of the developer's own `claude` CLI for an agent node; its technical res
 _Avoid_: Conversation, agent run, chat
 
 **Preamble**:
-The fixed instructions the orchestrator appends to every session's system prompt (non-interactive, don't commit, don't push, don't defer work, the worktree path); no flow can change it.
+The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask.
 _Avoid_: System prompt, header
 
 **Gate**:
@@ -89,7 +105,7 @@ The node a failing node sends work back to; it holds the budget of how many time
 _Avoid_: Attempt, retry step
 
 **Budget**:
-A retry target's `max_runs` (default 1): how many times it may run per item, shared by every failure that sends work back to it. Only charged runs count: an interrupted run and a run cut short by a usage limit are uncharged, and resume gives a quarantined item a fresh budget.
+A retry target's `max_runs` (default 1): how many times it may run per item, shared by every failure that sends work back to it. Only charged runs count: an interrupted run, a run cut short by a usage limit and a run after the user answered No to an approval are uncharged, and resume gives a quarantined item a fresh budget.
 _Avoid_: Retry count, attempts left
 
 **Last failure**:
@@ -201,7 +217,7 @@ An item that has given up: it failed with no retries left, or something it depen
 _Avoid_: Failed, blocked, dead
 
 **Waiting**:
-A run that can't go further until a human acts, such as fixing quarantined work.
+A run that can't go further until a human acts, such as answering a question or fixing quarantined work.
 _Avoid_: Paused, blocked, stopped
 
 **Paused**:
@@ -213,7 +229,7 @@ A run that was interrupted (by the user, a usage limit or a crash) with nothing 
 _Avoid_: Cancelled, aborted, paused
 
 **Reason**:
-Why a run is not running (`needs-you`, `user`, `usage-limit`, `crashed`), or why an item is quarantined (its failed node, `budget used up`, a quarantined dependency, a missing dependency, a deadlock).
+Why a run is not running (`question`, `needs-you`, `user`, `usage-limit`, `crashed`), or why an item is quarantined (its failed node, `budget used up`, a quarantined dependency, a missing dependency, a deadlock).
 _Avoid_: Cause, status message
 
 **Usage limit**:
