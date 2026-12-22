@@ -16,8 +16,29 @@ enum PlanId: Decodable, Equatable, CustomStringConvertible {
   var description: String { switch self { case .number(let n): String(n); case .name(let s): s } }
 }
 
-/** A plan approval's plan: what you get, its issues, and the issues laid out as a graph by the helper. */
-struct PlanShown: Decodable, Equatable { let summary: String; let issues: [PlanIssue]; let graph: ItemGraph? }
+/** One step of a test path: what to do, and what you should see. */
+struct TestStep: Codable, Equatable { var `do`: String; var see: String }
+
+/** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
+struct TestPath: Codable, Equatable, Identifiable {
+  var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
+  /** The path as the answer sends it. */
+  var sent: [String: Any] {
+    var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
+    if let missing, !missing.isEmpty { path["missing"] = missing }
+    if changed == true { path["changed"] = true }
+    return path
+  }
+}
+
+/** The test setup the plan wrote, the first time something is to be tested: approved with the plan. */
+struct TestSetup: Decodable, Equatable { let file: String; let text: String }
+
+/** A plan approval's plan: what you get, its issues, and the issues laid out as a graph by the helper; its test paths, or why it has none, and a new test setup. */
+struct PlanShown: Decodable, Equatable {
+  let summary: String; let issues: [PlanIssue]; let graph: ItemGraph?
+  let test_paths: [TestPath]?; let no_test_paths: String?; let test_setup: TestSetup?
+}
 
 struct PlanApprovalView: View {
   let helper: Helper; let repo: String; let run: String; let open: OpenQuestion
@@ -25,8 +46,11 @@ struct PlanApprovalView: View {
   @State private var changing: String?
   @State private var words = ""
   @State private var picked: String?
+  /** The test paths as they are being changed here; nil until the first change, so that the plan's own go unchanged. */
+  @State private var paths: [TestPath]?
 
   private var plan: PlanShown? { open.questions.first?.plan }
+  private var shownPaths: [TestPath] { paths ?? plan?.test_paths ?? [] }
 
   var body: some View {
     ScrollView {
@@ -37,6 +61,8 @@ struct PlanApprovalView: View {
           Text("\(plan.issues.count) \(plan.issues.count == 1 ? "issue" : "issues")").font(.title3.weight(.semibold))
           if let g = plan.graph { graph(g) }
           if let id = picked, let issue = plan.issues.first(where: { $0.id.description == id }) { issuePanel(issue) }
+          testPaths(plan)
+          if let setup = plan.test_setup { testSetup(setup) }
         } else {
           Text("The plan couldn't be read.").foregroundStyle(.orange)
         }
@@ -95,5 +121,59 @@ struct PlanApprovalView: View {
     }
   }
 
-  private func answer(_ label: String) { helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil) }
+  /** What will be tested, in plain steps: change, add or remove paths here, and they are approved with the plan. */
+  @ViewBuilder private func testPaths(_ plan: PlanShown) -> some View {
+    Text("What will be tested").font(.title3.weight(.semibold))
+    if shownPaths.isEmpty {
+      Text(plan.no_test_paths ?? "Nothing will be tested.").foregroundStyle(.secondary)
+    }
+    ForEach(Array(shownPaths.enumerated()), id: \.element.id) { i, path in pathPanel(i, path) }
+    Button("Add a test path") {
+      var all = shownPaths
+      all.append(TestPath(id: "path-\(Int(Date().timeIntervalSince1970))", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil, changed: nil))
+      paths = all
+    }
+  }
+
+  private func pathPanel(_ i: Int, _ path: TestPath) -> some View {
+    let edit = { (change: (inout TestPath) -> Void) in var all = shownPaths; change(&all[i]); paths = all }
+    let text = { (value: String, set: @escaping (inout TestPath, String) -> Void) in Binding(get: { value }, set: { v in edit { set(&$0, v) } }) }
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        TextField("What the user does", text: text(path.title) { $0.title = $1 }).font(.headline).textFieldStyle(.plain)
+        if path.changed == true { Text("Changed").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+        Spacer()
+        Button("Remove") { var all = shownPaths; all.remove(at: i); paths = all }
+      }
+      TextField("What it needs to start", text: text(path.needs) { $0.needs = $1 }).foregroundStyle(.secondary).textFieldStyle(.plain)
+      ForEach(Array(path.steps.enumerated()), id: \.offset) { s, step in
+        HStack(alignment: .firstTextBaseline) {
+          Text("\(s + 1).").foregroundStyle(.secondary)
+          TextField("Do", text: text(step.do) { $0.steps[s].do = $1 }).textFieldStyle(.roundedBorder)
+          Text("→").foregroundStyle(.secondary)
+          TextField("You see", text: text(step.see) { $0.steps[s].see = $1 }).textFieldStyle(.roundedBorder)
+          Button { edit { $0.steps.remove(at: s) } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).disabled(path.steps.count == 1)
+        }
+      }
+      Button("Add a step") { edit { $0.steps.append(TestStep(do: "", see: "")) } }.buttonStyle(.link)
+      if let missing = path.missing, !missing.isEmpty {
+        Text("Needs what is missing: \(missing.joined(separator: ", ")). You can approve anyway; this path is then not tested.").font(.callout).foregroundStyle(.orange)
+      }
+    }.padding(14).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+  }
+
+  /** The test setup the plan wrote: how the app starts on this Mac, approved once, with this plan. */
+  private func testSetup(_ setup: TestSetup) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Test setup").font(.title3.weight(.semibold))
+      Text("Written for this repo as \(setup.file). Approving the plan approves it; later runs use it without asking.").font(.callout).foregroundStyle(.secondary)
+      Text(setup.text).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+    }
+  }
+
+  /** Approves the plan; test paths changed here go with it. */
+  private func answer(_ label: String) {
+    helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil, testPaths: paths?.map(\.sent))
+  }
 }

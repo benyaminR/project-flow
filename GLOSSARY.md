@@ -17,7 +17,7 @@ A GitHub issue that says what to build as a whole; its issues are the GitHub iss
 _Avoid_: Epic, PRD, story
 
 **Plan approval**:
-The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ summary, issues: [{ id, number?, title, body, depends_on }] }`, where an issue that exists has its `number` and a new one gets it once the run creates it). It shows what you get and the issues as a graph, and offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again.
+The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ summary, issues: [{ id, number?, title, body, depends_on }], test_paths?, no_test_paths?, test_setup? }`, where an issue that exists has its `number` and a new one gets it once the run creates it). It shows what you get, the issues as a graph, the test paths, or why there are none, and a new test setup, and offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again. Test paths changed, added or removed on the plan screen go with a Yes or Later (`test_paths` in the answer) and are written into the plan file. A plan whose test paths have no steps, that has none and doesn't say why, or whose test setup names an address that is not on this Mac, is not shown, and goes back to the plan like any failure.
 _Avoid_: Plan review, sign-off
 
 **Tester**:
@@ -25,11 +25,11 @@ The part of the guided flow that walks the test paths in the real app on a simul
 _Avoid_: Test agent, QA, design reviewer
 
 **Test path**:
-A way through the app that the user approves during planning: plain steps, each with what should be seen. The tester walks it once per run and it is not kept as a test suite.
+A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`; a path the plan changed after its approval, during the build, is marked `changed` there. The tester walks it once per run and it is not kept as a test suite.
 _Avoid_: Path, test case, scenario, journey, end-to-end test
 
 **Test setup**:
-The text file in a repo that says how to start its app on the developer's Mac and which test logins to use; the AI writes it and the user approves it once.
+The plain text file in a repo, `.project-flow/test-setup.md` in the guided flow, that says how to start the backend and the app on the developer's Mac, the test logins, how to fill in test data, and which git-ignored files such as `.env` to copy from the developer's checkout; it names only a backend on the Mac. The plan writes it (`test_setup`) the first time something is to be tested, the user approves it with the plan, the run then puts it in the repo, and later runs use it without asking.
 _Avoid_: Repo config, test environment, profile
 
 **Question**:

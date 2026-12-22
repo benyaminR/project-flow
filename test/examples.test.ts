@@ -501,6 +501,11 @@ function guidedRepo({ isFilledIn = true } = {}): TestRepo {
       { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] },
       { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
     ],
+    test_paths: [
+      { id: 'export', title: 'Export your orders', needs: 'Signed in as the test customer, with two orders.', steps: [{ do: 'Open Orders, then tap Export', see: 'A CSV file with two rows' }] },
+      { id: 'empty', title: 'Export without orders', needs: 'Signed in as a new customer.', steps: [{ do: 'Open Orders', see: 'No Export button' }] },
+    ],
+    test_setup: { file: '.project-flow/test-setup.md', text: '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.\n' },
   }
   writeFileSync(join(h, 'agent.mjs'), `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -518,6 +523,13 @@ if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
 } else if (/^Implement issue #(\\d+)/.test(kind)) {
   const n = kind.match(/#(\\d+)/)[1]
   writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
+  // The plan turned out wrong while the button was built: its test path changes with it.
+  if (n === '42' && existsSync(h + '/plan-changes')) {
+    const planPath = readFileSync(h + '/plan-path', 'utf8')
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'))
+    plan.test_paths[0].steps = [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }]
+    writeFileSync(planPath, JSON.stringify(plan))
+  }
   console.log('implemented')
 } else if (/^Make the changes/.test(kind)) {
   writeFileSync('charged-once.txt', 'one tap, one charge\\n')
@@ -655,4 +667,19 @@ test('the guided flow loads with its own prompts and scripts, and its dry run wa
   assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
   assert.deepEqual(repo.claudeSessions(), [])
   assert.equal(github(repo).issues!.length, 1)
+})
+
+test('the test setup the plan wrote is put in the repo once the plan is approved, and paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'plan-changes'), '')
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const built = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(built.code, 4, built.stderr + built.stdout)
+  assert.equal(repo.git('show', 'project-flow/spec-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
+  const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
+  assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
+  assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
 })

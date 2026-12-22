@@ -1754,3 +1754,38 @@ nodes:
   assert.equal(JSON.parse(repo.runFile('plan', 'state.json')).nodes.approve_plan.output, 'later')
   await endHelper(helper)
 })
+
+test('test paths changed on the plan screen are sent with the approval, and paths without steps are refused', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', `
+run_branch: pf/plan
+nodes:
+  - id: write_plan
+    agent: Write the plan.
+  - id: approve_plan
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: write_plan
+`)
+  const path = { id: 'export', title: 'Export your orders', needs: 'Signed in, with two orders.', steps: [{ do: 'Tap Export', see: 'A CSV file with two rows' }] }
+  const plan = { summary: 'You can export your orders.', issues: [{ id: 'csv', title: 'Orders as CSV', depends_on: [] }], test_paths: [path] }
+  repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
+  const planFile = join(repo.runHome('plan'), 'plan.json')
+  assert.equal(repo.cliWithEnv({ PLAN: planFile }, 'start', 'plan').code, 4)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'plan', question: 'run/approve_plan-1', answers: ['Yes'], test_paths: [{ ...path, steps: [] }] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+  assert.match((refused.errors as string[])[0], /Give each test path its steps/)
+  assert.equal(repo.runFileExists('plan', 'answers/run/approve_plan-1.json'), false)
+
+  const added = { id: 'share', title: 'Share the export', needs: 'Signed in, with one order.', steps: [{ do: 'Tap Share', see: 'The share sheet' }] }
+  helper.send({ type: 'answer', repo: repo.dir, run: 'plan', question: 'run/approve_plan-1', answers: ['Yes'], test_paths: [path, added] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.deepEqual(JSON.parse(readFileSync(planFile, 'utf8')).test_paths, [path, added])
+  await endHelper(helper)
+})

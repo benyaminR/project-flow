@@ -487,7 +487,7 @@ const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !==
  */
 async function saveAnswer(
   repo: string, id: string, questionId: string,
-  { answers, comment, decided, attachments, decisions }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown },
+  { answers, comment, decided, attachments, decisions, test_paths: testPaths }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, test_paths?: unknown },
 ): Promise<void> {
   const refuse = (error: string): void => send({ type: 'answer-refused', repo, run: id, question: questionId, errors: [error] })
   const run = findRun(repo, id)
@@ -507,6 +507,14 @@ async function saveAnswer(
     const unskippable = gaps.find((g, i) => decisions[i] === null && g.can_skip !== true)
     if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   }
+  // The test paths as they were changed, added or removed on the plan screen, approved with the plan.
+  if (testPaths !== undefined) {
+    if (open.kind !== 'plan' || (answers[0] !== 'Yes' && answers[0] !== 'Later')) return refuse('Test paths are changed only by approving them with their plan.')
+    const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && isAnswer(step.do) && isAnswer(step.see)
+    const isPath = (path: Record<string, unknown>): boolean => typeof path === 'object' && path !== null && typeof path.id === 'string' && isAnswer(path.title) && typeof path.needs === 'string'
+    if (!Array.isArray(testPaths) || !testPaths.every(isPath)) return refuse('Give each test path a title and what it needs to start.')
+    if (!testPaths.every((path) => Array.isArray(path.steps) && path.steps.length > 0 && path.steps.every(isStep))) return refuse('Give each test path its steps, each with what to do and what you should see.')
+  }
   const merge = (open.questions[0].merge ?? null) as { offBecause?: string | null } | null
   if (answers[0] === 'Yes' && merge?.offBecause) return refuse(`Merge is off while the gates are red: ${merge.offBecause}.`)
   if (open.isApproval && answers[0] === 'No' && decisions === undefined && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
@@ -522,7 +530,7 @@ async function saveAnswer(
   const copies = files.map((file, i) => join(folder, files.findIndex((f) => basename(f) === basename(file)) === i ? basename(file) : `${i + 1}-${basename(file)}`))
   if (files.length) mkdirSync(folder, { recursive: true })
   files.forEach((file, i) => copyFileSync(file, copies[i]))
-  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions } }
+  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions }, ...testPaths !== undefined && { test_paths: testPaths } }
   writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
   continueAnswered(repo, run, true)
 }
