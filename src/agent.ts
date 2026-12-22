@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createWriteStream, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Supervisor } from './supervisor.ts'
+import { QUESTIONS_FORMAT } from './questions.ts'
 
 export interface AgentRequest {
   prompt: string
@@ -22,6 +23,10 @@ export interface AgentRequest {
   /** The item and node the session runs for, as recorded in run.json. */
   item: string
   node: string
+  /** The session ends its turn with a list of questions, so its preamble teaches the format. */
+  writesQuestions?: boolean
+  /** Continues this earlier session, with `prompt` as its next message. */
+  resumeSessionId?: string
 }
 
 export type AgentResult = {
@@ -31,6 +36,8 @@ export type AgentResult = {
   output: string
   turns: number | null
   durationMs: number
+  /** The session's id, which a later request can resume. */
+  sessionId?: string
 }
 
 /** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
@@ -41,13 +48,16 @@ export interface SessionLauncher {
 }
 
 /** Appended to every session's system prompt, so no flow can forget or remove it. */
-export function buildPreamble(worktree: string): string {
+export function buildPreamble(worktree: string, { writesQuestions = false }: { writesQuestions?: boolean } = {}): string {
   return [
-    'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
+    writesQuestions
+      ? 'You are running non-interactively, driven by an orchestrator: nobody is watching this session.'
+      : 'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
     'Do not push, and do not open pull requests.',
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
     `Your worktree is ${worktree}. Work only in it.`,
+    ...writesQuestions ? ['', QUESTIONS_FORMAT] : [],
   ].join('\n')
 }
 
@@ -67,14 +77,15 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, resumeSessionId }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
       '--strict-mcp-config',
-      '--append-system-prompt', buildPreamble(cwd),
+      '--append-system-prompt', buildPreamble(cwd, { writesQuestions }),
+      ...resumeSessionId === undefined ? [] : ['--resume', resumeSessionId],
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
     const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
@@ -84,6 +95,7 @@ export class ClaudeCli implements SessionLauncher {
     let buffer = ''
     let resultEvent: Record<string, unknown> | undefined
     let usageLimit: { resetsAt?: Date } | undefined
+    let sessionId: string | undefined
     const onLine = (line: string): void => {
       if (!line.trim().startsWith('{')) return
       let event: Record<string, unknown>
@@ -93,6 +105,7 @@ export class ClaudeCli implements SessionLauncher {
         return
       }
       if (event.type === 'result') resultEvent = event
+      if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') sessionId = event.session_id
       // Only the limit itself being rejected stops a session; a rejected overage (with the
       // limit still allowed) is not a usage limit.
       if (event.type === 'rate_limit_event') {
@@ -129,6 +142,7 @@ export class ClaudeCli implements SessionLauncher {
       output,
       turns: typeof resultEvent?.num_turns === 'number' ? resultEvent.num_turns : null,
       durationMs: Date.now() - started,
+      ...sessionId !== undefined && { sessionId },
     }
   }
 }

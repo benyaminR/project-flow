@@ -77,7 +77,7 @@ One run of the developer's own `claude` CLI for an agent node; its technical res
 _Avoid_: Conversation, agent run, chat
 
 **Preamble**:
-The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask.
+The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask, or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format.
 _Avoid_: System prompt, header
 
 **Gate**:
