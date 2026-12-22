@@ -1,0 +1,123 @@
+// The project-flow app: the runs by repo in a sidebar, the selected run on the right. It draws what
+// the helper sends and holds no rules; closing the window leaves it in the Dock.
+import SwiftUI
+
+@main struct ProjectFlowApp: App {
+  @NSApplicationDelegateAdaptor private var delegate: Delegate
+  @State private var helper = Helper()
+  var body: some Scene {
+    Window("project-flow", id: "main") { MainView(helper: helper).frame(minWidth: 720, minHeight: 440) }
+  }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+  func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
+}
+
+/** A run picked in the sidebar: runs are kept apart by their repo. */
+struct Picked: Hashable { let repo: String; let run: String }
+
+struct MainView: View {
+  let helper: Helper; @State private var picked: Picked?; @State private var choosing = false
+  var body: some View {
+    NavigationSplitView {
+      List(selection: $picked) {
+        ForEach(helper.repos) { repo in
+          Section(repo.name) {
+            if repo.runs.isEmpty { Text("No runs yet").font(.callout).foregroundStyle(.tertiary) }
+            ForEach(repo.runs, id: \.id) { run in RunRowView(run: run).tag(Picked(repo: repo.id, run: run.id)) }
+          }
+        }
+      }
+      .safeAreaInset(edge: .top) {
+        Button { picked = nil } label: { Label("New", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading) }
+          .controlSize(.large).keyboardShortcut("n").padding(.horizontal, 12).padding(.bottom, 4)
+      }
+      .safeAreaInset(edge: .bottom) {
+        Button("Add a repo…", systemImage: "folder.badge.plus") { choosing = true }.buttonStyle(.borderless)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+      }
+      .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+    } detail: {
+      if let problem = helper.problem { ProblemView(helper: helper, problem: problem) }
+      else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }
+      else if let picked, let repo = helper.repos.first(where: { $0.id == picked.repo }), let run = repo.runs.first(where: { $0.id == picked.run }) {
+        RunView(run: run).navigationTitle(run.id).navigationSubtitle(repo.name)
+      } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
+    }
+    .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }
+  }
+}
+
+struct RunRowView: View {
+  let run: RunRow
+  var body: some View {
+    HStack(spacing: 9) {
+      Mark(run: run)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(run.id).lineLimit(1)
+        Text(run.line).font(.caption).foregroundStyle(run.needsYou ? .orange : .secondary).lineLimit(1)
+      }
+    }.padding(.vertical, 3)
+  }
+}
+
+/** A run's state at a glance; only what needs you is orange. */
+struct Mark: View {
+  let run: RunRow; @State private var spin = false; @Environment(\.accessibilityReduceMotion) private var still
+  var body: some View {
+    Group {
+      if run.needsYou { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 15)) }
+      else {
+        switch run.status {
+        case "finished": Image(systemName: "checkmark").foregroundStyle(.green).fontWeight(.medium)
+        case "running":
+          Circle().trim(from: 0, to: 0.75).stroke(Color.accentColor, style: .init(lineWidth: 1.75, lineCap: .round)).padding(1.5)
+            .rotationEffect(.degrees(spin ? 360 : 0))
+            .animation(still ? nil : .linear(duration: 1.4).repeatForever(autoreverses: false), value: spin).onAppear { spin = true }
+        default: Image(systemName: "pause.circle").foregroundStyle(.secondary).font(.system(size: 15))
+        }
+      }
+    }.frame(width: 18, height: 18)
+  }
+}
+
+struct RunView: View {
+  let run: RunRow
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(run.line).font(.system(size: 22, weight: .semibold))
+      Text(run.needsYou ? "This run needs you." : "Nothing needs you.").foregroundStyle(.secondary)
+    }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+}
+
+struct StartView: View {
+  let helper: Helper; let choose: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(helper.repos.isEmpty ? "What do you want to build first?" : "What do you want to build?").font(.system(size: 26, weight: .semibold))
+      if helper.isStarting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Finding Node in your shell…").foregroundStyle(.secondary) } }
+      else if helper.repos.isEmpty { Text("Choose a repo to start in.").foregroundStyle(.secondary) }
+      if let error = helper.error { Text(error).foregroundStyle(.orange) }
+      Button("Choose a repo…", systemImage: "folder", action: choose).controlSize(.large)
+    }.frame(maxWidth: 580, alignment: .leading).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
+/** A missing tool in one sentence, a command to copy and "Check again". */
+struct ProblemView: View {
+  let helper: Helper; let problem: ShellProblem
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(problem.sentence).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+      if let command = problem.command {
+        HStack {
+          Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+          Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) }.labelStyle(.iconOnly)
+        }.padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+      }
+      Button("Check again") { Task { await helper.start() } }.controlSize(.large).disabled(helper.isStarting)
+    }.frame(maxWidth: 520, alignment: .leading).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}

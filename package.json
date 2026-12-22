@@ -10,6 +10,7 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "app": "sh app/install.sh",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\""
