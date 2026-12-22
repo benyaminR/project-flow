@@ -755,3 +755,16 @@ nodes:
   - { id: b, ask: { question: "Build it?", options: [{ label: Ship }] }, retry_from: a }
 `, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
 })
+
+test('can_ask must be true or false, and an agent can\'t both ask while it works and write a list of questions', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: "yes" }
+`, /node "grill": can_ask must be true or false/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: true, writes_questions: true }
+`, /node "grill": can_ask and writes_questions can't both be true/)
+})

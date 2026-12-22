@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createWriteStream, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Supervisor } from './supervisor.ts'
-import { QUESTIONS_FORMAT } from './questions.ts'
+import { CAN_ASK_FORMAT, QUESTIONS_FORMAT } from './questions.ts'
 
 export interface AgentRequest {
   prompt: string
@@ -25,6 +25,8 @@ export interface AgentRequest {
   node: string
   /** The session ends its turn with a list of questions, so its preamble teaches the format. */
   writesQuestions?: boolean
+  /** The agent may ask rounds of questions while it works, so its preamble teaches the format and `<finished/>`. */
+  canAsk?: boolean
   /** The earlier session that `prompt` is the next message of (`claude --resume`), instead of a new session. */
   continuedSessionId?: string
 }
@@ -50,9 +52,11 @@ export interface SessionLauncher {
 }
 
 /** Appended to every session's system prompt, so no flow can forget or remove it. */
-export function buildPreamble(worktree: string, { writesQuestions = false }: { writesQuestions?: boolean } = {}): string {
+export function buildPreamble(worktree: string, { writesQuestions = false, canAsk = false }: { writesQuestions?: boolean, canAsk?: boolean } = {}): string {
   return [
-    writesQuestions
+    canAsk
+      ? 'You are running non-interactively, driven by an orchestrator: never use a tool to ask a question. You ask the user only by ending your turn with a round of questions, as below.'
+      : writesQuestions
       ? 'You are running non-interactively, driven by an orchestrator: nobody will answer a question while you work, so never use a tool to ask one. Your questions go only in the list that ends your turn.'
       : 'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
@@ -60,6 +64,7 @@ export function buildPreamble(worktree: string, { writesQuestions = false }: { w
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
     `Your worktree is ${worktree}. Work only in it.`,
     ...writesQuestions ? ['', QUESTIONS_FORMAT] : [],
+    ...canAsk ? ['', CAN_ASK_FORMAT] : [],
   ].join('\n')
 }
 
@@ -89,14 +94,14 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, continuedSessionId }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
       '--strict-mcp-config',
-      '--append-system-prompt', buildPreamble(cwd, { writesQuestions }),
+      '--append-system-prompt', buildPreamble(cwd, { writesQuestions, canAsk }),
       ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.

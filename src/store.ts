@@ -35,11 +35,25 @@ export interface NodeState {
   sentBack?: SentBack
   /** Every No an approval sent back to this agent node, for a fresh session when its own is gone. */
   earlierAnswers?: SentBack[]
+  /** A can_ask agent's open round of questions, numbered from 1 over all its runs. */
+  round?: number
+  /** Every round of questions a can_ask agent asked, with the user's answers; they stay with the agent. */
+  rounds?: AgentRound[]
   /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
   preSha?: string
   mergedSha?: string
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
+}
+
+/** One round of questions a can_ask agent asked, and the user's answers, one per question. */
+export interface AgentRound {
+  questions: (Record<string, unknown> & { title: string, question: string })[]
+  answers: (string | string[])[]
+  /** The small things the agent decided by itself, each with what the user kept or changed it to. */
+  decided?: { decided: string, answer: string }[]
+  /** The files the user attached to the answers, copied into the run home. */
+  attachments?: string[]
 }
 
 export type ItemStatus = 'pending' | 'running' | 'done' | 'quarantined'
@@ -137,13 +151,16 @@ export function buildAnswerPath(runHome: string, id: string): string {
   return join(runHome, 'answers', `${id}.json`)
 }
 
+/** A can_ask agent's round in a question id: `<node>-<n>.<round>`. */
+const formatRound = (node: NodeState): string => node.round === undefined ? '' : `.${node.round}`
+
 /** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
 export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
   for (const [id, node] of Object.entries(state.nodes)) {
-    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}`)
+    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}${formatRound(node)}`)
     for (const [itemId, item] of Object.entries(node.items ?? {})) {
-      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
+      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}${formatRound(inner)}`)
     }
   }
   return open
@@ -155,6 +172,8 @@ export interface OpenQuestion {
   /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
   isApproval: boolean
   questions: Record<string, unknown>[]
+  /** The small things a can_ask agent decided by itself in this round, which the user may change. */
+  decided?: string[]
 }
 
 /** The run's open questions, read from its run home; one that isn't written yet, or can't be read, is left out. */
@@ -163,8 +182,8 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
-      return [{ id, item, node, label, isApproval, questions }]
+      const { item, node, label, isApproval, questions, decided } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      return [{ id, item, node, label, isApproval, questions, ...decided !== undefined && { decided } }]
     } catch {
       return []
     }

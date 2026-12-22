@@ -1092,3 +1092,59 @@ nodes:
   assert.equal(repo.runFileExists('approve', 'answers/run/approve_plan-1.json'), false)
   await endHelper(helper)
 })
+
+test('an agent\'s round shows its questions and the small things it decided; an answer with changed choices and attached files is saved, the files copied into the run home, and the session goes on', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [
+    { text: '<questions>\n{"questions": [{"title": "Name", "question": "What is it called?"}], "decided": ["Sorted by name"]}\n</questions>' },
+    { run: 'cat "$(printf \'%s\' "$FAKE_CLAUDE_PROMPT" | sed -n \'s/^- \\(\\/.*sketch.txt\\)$/\\1/p\')"; echo; echo "<finished/>"' },
+  ] })
+  repo.writeFlow('grill', `
+run_branch: pf/grill
+nodes:
+  - id: grill
+    label: Grill me
+    agent: Grill me.
+    can_ask: true
+  - id: after
+    shell: "printf '%s' '{{grill.output}}' > out.txt"
+`)
+  assert.equal(repo.cli('start', 'grill').code, 4)
+  const sketch = join(repo.home, 'Desktop', 'sketch.txt')
+  mkdirSync(join(repo.home, 'Desktop'), { recursive: true })
+  writeFileSync(sketch, 'a drawing')
+  const helper = startHelper(repo)
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'grill' })
+  const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+  assert.deepEqual(view.questions, [{
+    id: 'run/grill-1.1', item: 'run', node: 'grill', label: 'Grill me', isApproval: false,
+    questions: [{ title: 'Name', question: 'What is it called?' }], decided: ['Sorted by name'],
+  }])
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'grill', question: 'run/grill-1.1', answers: ['Potluck'], decided: ['Sorted by date'], attachments: [sketch] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  const copy = join(repo.runHome('grill'), 'attachments', 'run', 'grill-1.1', 'sketch.txt')
+  assert.equal(readFileSync(copy, 'utf8'), 'a drawing')
+  assert.deepEqual(JSON.parse(repo.runFile('grill', 'answers/run/grill-1.1.json')), { answers: ['Potluck'], decided: ['Sorted by date'], attachments: [copy] })
+  assert.match(repo.claudeSessions()[1].prompt, /"Sorted by name": changed by the user to "Sorted by date"/)
+  assert.equal(repo.git('show', 'pf/grill:out.txt'), 'a drawing')
+  await endHelper(helper)
+})
+
+test('an answer whose attached file does not exist is refused, and nothing is saved', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: '<questions>\n[{"title": "Name", "question": "What is it called?"}]\n</questions>' }] })
+  repo.writeFlow('grill', 'run_branch: pf/grill\nnodes:\n  - id: grill\n    agent: Grill me.\n    can_ask: true\n')
+  assert.equal(repo.cli('start', 'grill').code, 4)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'grill', question: 'run/grill-1.1', answers: ['Potluck'], attachments: [join(repo.home, 'gone.png')] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+
+  assert.deepEqual(refused.errors, [`There is no file ${join(repo.home, 'gone.png')} to attach.`])
+  assert.equal(repo.runFileExists('grill', 'answers/run/grill-1.1.json'), false)
+  await endHelper(helper)
+})

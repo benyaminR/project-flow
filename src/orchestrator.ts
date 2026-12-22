@@ -10,8 +10,8 @@ import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, con
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
-import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, type QuestionsRead } from './questions.ts'
-import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
+import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
+import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
@@ -445,7 +445,7 @@ async function runNode(
   const { item } = caller
   const nodeState = caller.nodes[node.id]
   // A question still open is the same question: it keeps its run, and waits for its answer again.
-  const isReopened = 'ask' in node && nodeState.status === 'asking'
+  const isReopened = ('ask' in node || ('agent' in node && node.can_ask === true)) && nodeState.status === 'asking'
   // An interrupted node runs again on resume without charging its budget.
   const isContinuing = nodeState.status === 'interrupted'
   if (isContinuing) nodeState.unchargedRuns = (nodeState.unchargedRuns ?? 0) + 1
@@ -555,14 +555,15 @@ async function runNode(
     }
     // A session that was interrupted left its work behind; the fresh one picks it up.
     if (isContinuing) prompt = { ok: true, text: `${prompt.text}\n\n${CONTINUE_HINT}` }
-    store.appendEvent({ item, node: node.id, n, mark: 'start', text: isContinuing ? 'agent session · continuing' : 'agent session' })
+    // A reopened round starts no session of its own: its answer goes to the one that asked.
+    if (!isReopened) store.appendEvent({ item, node: node.id, n, mark: 'start', text: isContinuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
     const launch = async (text: string, folder: string, continuedSessionId?: string): Promise<AgentResult> => {
       const result = await sessionLauncher.run({ prompt: text, cwd: caller.worktree, env, logFolder: folder, timeoutMs,
         onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
         signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
-        supervisor, item, node: node.id, writesQuestions: node.writes_questions, continuedSessionId,
+        supervisor, item, node: node.id, writesQuestions: node.writes_questions, canAsk: node.can_ask, continuedSessionId,
       })
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
       return result
@@ -570,57 +571,110 @@ async function runNode(
     // An approval's No continues the earlier session with the user's comment; a session that is gone
     // starts fresh, with every earlier question and answer.
     const sentBack = nodeState.sentBack
-    let session: AgentResult
-    if (sentBack !== undefined && nodeState.sessionId !== undefined) {
+    let session: AgentResult | undefined
+    let folder = logFolder
+    if (isReopened) {
+      // A round of questions is still open: its answer goes to the session below.
+    } else if (sentBack !== undefined && nodeState.sessionId !== undefined) {
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'sent back by an approval · continuing its session' })
       session = await launch(buildSentBackMessage(sentBack), logFolder, nodeState.sessionId)
       if (session.isSessionLost) {
-        const folder = join(logFolder, 'fresh')
+        folder = join(logFolder, 'fresh')
         mkdirSync(folder, { recursive: true })
         store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'session gone · fresh session with the earlier answers' })
         session = await launch(`${prompt.text}\n\n${buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])}`, folder)
       }
     } else {
-      session = await launch(sentBack === undefined ? prompt.text : `${prompt.text}\n\n${buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])}`, logFolder)
+      // A fresh session of an agent that already asked has every earlier round with it.
+      const earlier = [
+        ...sentBack === undefined ? [] : [buildEarlierAnswers(nodeState.earlierAnswers ?? [sentBack])],
+        ...nodeState.rounds?.length ? [buildEarlierRounds(nodeState.rounds)] : [],
+      ]
+      session = await launch([prompt.text, ...earlier].join('\n\n'), logFolder)
     }
-    if (session.sessionId !== undefined) nodeState.sessionId = session.sessionId
-    // An unreadable question list goes back to the same session with what was wrong, at most MAX_QUESTION_CORRECTIONS times.
-    let questions: QuestionsRead | undefined
-    for (let correction = 1; session.outcome === 'success' && node.writes_questions; correction++) {
-      questions = readQuestions(session.output, caller.worktree)
-      if (questions.ok || correction > MAX_QUESTION_CORRECTIONS || session.sessionId === undefined) break
-      const folder = join(logFolder, `correction-${correction}`)
+    for (;;) {
+      if (session !== undefined) {
+        if (session.sessionId !== undefined) nodeState.sessionId = session.sessionId
+        // An unreadable question list, or a can_ask turn that ends with neither questions nor
+        // <finished/>, goes back to the same session with what was wrong, at most MAX_QUESTION_CORRECTIONS times.
+        let questions: QuestionsRead | undefined
+        let turn: TurnRead | undefined
+        for (let correction = 1; session.outcome === 'success' && (node.writes_questions || node.can_ask); correction++) {
+          const read = node.can_ask ? turn = readTurn(session.output, caller.worktree) : questions = readQuestions(session.output, caller.worktree)
+          if (read.ok || correction > MAX_QUESTION_CORRECTIONS || session.sessionId === undefined) break
+          const correctionFolder = join(folder, `correction-${correction}`)
+          mkdirSync(correctionFolder, { recursive: true })
+          store.appendEvent({ item, node: node.id, n, mark: 'start', text: `${node.can_ask ? 'turn' : 'questions'} unreadable · correction ${correction} of ${MAX_QUESTION_CORRECTIONS} · ${read.error}` })
+          session = await launch(buildCorrection(read.error, { canAsk: node.can_ask }), correctionFolder, session.sessionId)
+        }
+        // A user stop leaves the session's changes uncommitted for resume.
+        if (session.outcome !== 'success' && (supervisor.isStopping || stopSignal.aborted || caller.deadline?.aborted)) return interrupt()
+        // The comment was handed over; an interrupted session gets it again on resume.
+        if (session.outcome !== 'usage-limit') delete nodeState.sentBack
+        const sha = commitIfChanged(caller.worktree, commitMessage)
+        const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
+        // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
+        if (session.outcome === 'usage-limit') {
+          run.usageLimit ??= { resetsAt: session.resetsAt }
+          run.sessionStop.abort()
+          const resets = session.resetsAt ? `resets ${session.resetsAt.toISOString()}` : 'reset time unknown'
+          return interrupt(`usage limit · ${resets}${committed}`)
+        }
+        // A session stopped because another one hit the usage limit: its work is committed, its run not charged.
+        if (session.outcome !== 'success' && run.usageLimit !== undefined) return interrupt(`stopped · usage limit${committed}`)
+        if (session.outcome !== 'success') {
+          const failure = session.outcome === 'timeout' ? `timed out after ${timeout}`
+            : `session ${session.outcome}${session.output ? `: ${session.output}` : ''}`
+          return fail(`${failure}${committed}`, failure)
+        }
+        if (questions !== undefined) {
+          if (!questions.ok) return fail(`questions unreadable · ${questions.error}${committed}`, questions.error)
+          nodeState.output = JSON.stringify(questions.questions)
+          return pass(`${questions.questions.length} questions${committed}`)
+        }
+        if (turn === undefined) {
+          nodeState.output = session.output
+          return pass(`session success${committed}`)
+        }
+        if (!turn.ok) return fail(`turn unreadable · ${turn.error}${committed}`, turn.error)
+        if (turn.finished) {
+          nodeState.output = turn.output
+          return pass(`finished${committed}`)
+        }
+        // A round of questions: the node asks, as an ask node does, until its answer is in.
+        const round = (nodeState.rounds?.length ?? 0) + 1
+        writeQuestion(run, `${item}/${node.id}-${n}.${round}`, {
+          item, node: node.id, label: node.label ?? node.id, isApproval: false, questions: turn.questions, ...turn.decided.length && { decided: turn.decided },
+        })
+        nodeState.round = round
+        nodeState.status = 'asking'
+        store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · round ${round}${committed} · ${(turn.questions as Question[]).map((q) => q.title).join(', ')}` })
+        store.writeState(state)
+      }
+      const round = nodeState.round!
+      const id = `${item}/${node.id}-${n}.${round}`
+      const { questions, decided = [] } = JSON.parse(readFileSync(buildQuestionPath(run.runHome, id), 'utf8')) as { questions: Question[], decided?: string[] }
+      const answer = await awaitAnswer(run, caller, id, questions.length, decided.length)
+      if (answer === null) return 'asking'
+      if (!answer.ok) return fail(`answer unreadable · ${answer.error}`, answer.error)
+      nodeState.rounds = [...nodeState.rounds ?? [], {
+        questions, answers: answer.answers, ...decided.length && { decided: decided.map((d, i) => ({ decided: d, answer: answer.decided?.[i] ?? d })) },
+        ...answer.attachments?.length && { attachments: answer.attachments },
+      }]
+      delete nodeState.round
+      nodeState.status = 'running'
+      folder = join(logFolder, `round-${round}`)
       mkdirSync(folder, { recursive: true })
-      store.appendEvent({ item, node: node.id, n, mark: 'start', text: `questions unreadable · correction ${correction} of ${MAX_QUESTION_CORRECTIONS} · ${questions.error}` })
-      session = await launch(buildCorrection(questions.error), folder, session.sessionId)
+      store.appendEvent({ item, node: node.id, n, mark: 'start', text: `round ${round} answered · continuing its session` })
+      store.writeState(state)
+      session = await launch(buildRoundAnswers(nodeState.rounds.at(-1)!), folder, nodeState.sessionId)
+      if (session.isSessionLost) {
+        folder = join(folder, 'fresh')
+        mkdirSync(folder, { recursive: true })
+        store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'session gone · fresh session with the earlier questions and answers' })
+        session = await launch(`${prompt.text}\n\n${buildEarlierRounds(nodeState.rounds)}`, folder)
+      }
     }
-    // A user stop leaves the session's changes uncommitted for resume.
-    if (session.outcome !== 'success' && (supervisor.isStopping || stopSignal.aborted || caller.deadline?.aborted)) return interrupt()
-    // The comment was handed over; an interrupted session gets it again on resume.
-    if (session.outcome !== 'usage-limit') delete nodeState.sentBack
-    const sha = commitIfChanged(caller.worktree, commitMessage)
-    const committed = sha ? ` · committed ${sha.slice(0, 7)}` : ''
-    // A usage limit never counts against a retry budget: the node is interrupted, not failed, and the run stops.
-    if (session.outcome === 'usage-limit') {
-      run.usageLimit ??= { resetsAt: session.resetsAt }
-      run.sessionStop.abort()
-      const resets = session.resetsAt ? `resets ${session.resetsAt.toISOString()}` : 'reset time unknown'
-      return interrupt(`usage limit · ${resets}${committed}`)
-    }
-    // A session stopped because another one hit the usage limit: its work is committed, its run not charged.
-    if (session.outcome !== 'success' && run.usageLimit !== undefined) return interrupt(`stopped · usage limit${committed}`)
-    if (session.outcome !== 'success') {
-      const failure = session.outcome === 'timeout' ? `timed out after ${timeout}`
-        : `session ${session.outcome}${session.output ? `: ${session.output}` : ''}`
-      return fail(`${failure}${committed}`, failure)
-    }
-    if (questions !== undefined) {
-      if (!questions.ok) return fail(`questions unreadable · ${questions.error}${committed}`, questions.error)
-      nodeState.output = JSON.stringify(questions.questions)
-      return pass(`${questions.questions.length} questions${committed}`)
-    }
-    nodeState.output = session.output
-    return pass(`session success${committed}`)
   }
   const env: Record<string, string> = {}
   let command = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.shell, scope)
@@ -720,26 +774,98 @@ const APPROVAL_OPTIONS = [
 ]
 
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked. */
-type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string } | { ok: false, error: string } | null
+type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string, decided?: string[], attachments?: string[] } | { ok: false, error: string } | null
 
-function readAnswer(runHome: string, id: string, count: number): AnswerRead {
+/** Reads the answer to the question `id`; with `decided`, the small choices the agent made, as the user kept or changed them. */
+function readAnswer(runHome: string, id: string, count: number, decidedCount = 0): AnswerRead {
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
-  let body: { answers?: unknown, comment?: unknown }
+  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown }
   try {
     body = JSON.parse(readFileSync(path, 'utf8'))
   } catch (err) {
     return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
   }
-  const { answers, comment } = body ?? {}
+  const { answers, comment, decided, attachments } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every(isAnswer)) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   if (comment !== undefined && typeof comment !== 'string') return { ok: false, error: `the answer ${path}: "comment" must be text` }
-  return { ok: true, answers: answers as (string | string[])[], ...comment !== undefined && { comment } }
+  if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string'))) return { ok: false, error: `the answer ${path}: "decided" needs one text for each of the ${decidedCount} things decided` }
+  if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return { ok: false, error: `the answer ${path}: "attachments" must be a list of files` }
+  return {
+    ok: true, answers: answers as (string | string[])[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
+    ...attachments !== undefined && { attachments: attachments as string[] },
+  }
 }
 
 /** How often a waiting question looks for its answer in the run home. */
 const ANSWER_POLL_MS = 200
+
+/**
+ * Writes a question to the run home, whole, as the helper reads it at any moment; an answer left at
+ * this id from an earlier pass through the node, as after a for-each starts over, answers another question.
+ */
+function writeQuestion(run: RunContext, id: string, asked: { item: string, node: string, label: string, isApproval: boolean, questions: unknown[], decided?: string[] }): void {
+  const questionPath = buildQuestionPath(run.runHome, id)
+  mkdirSync(dirname(questionPath), { recursive: true })
+  const tmp = `${questionPath}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ id, ...asked, askedAt: new Date().toISOString() }, null, 2) + '\n')
+  rmSync(buildAnswerPath(run.runHome, id), { force: true })
+  renameSync(tmp, questionPath)
+}
+
+/**
+ * Waits for the answer to the question `id` in the run home while the caller lets it: an item waits
+ * while other items still work, a top-level node never does. Null while it is still open.
+ */
+async function awaitAnswer(run: RunContext, caller: Caller, id: string, count: number, decidedCount = 0): Promise<Exclude<AnswerRead, null> | null> {
+  caller.onAsking?.(true)
+  try {
+    for (;;) {
+      const answer = readAnswer(run.runHome, id, count, decidedCount)
+      if (answer !== null) return answer
+      if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return null
+      await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
+    }
+  } finally {
+    caller.onAsking?.(false)
+  }
+}
+
+/** The next message to a can_ask agent's session: the answers to its round of questions. */
+function buildRoundAnswers(round: AgentRound): string {
+  return [
+    'The user answered your questions:',
+    '',
+    ...formatRound(round),
+    '',
+    'Go on with your work, and end your turn as your instructions say: with a round of questions, or with <finished/>.',
+  ].join('\n')
+}
+
+/** One round's questions with the user's answers, the small things decided kept or changed, and the files attached. */
+function formatRound({ questions, answers, decided = [], attachments = [] }: AgentRound): string[] {
+  return [
+    ...questions.map((q, i) => `${i + 1}. ${q.title}: ${q.question}\n   Answer: ${formatAnswer(answers[i])}`),
+    ...decided.length ? ['', 'The small things you decided yourself:'] : [],
+    ...decided.map((d) => d.answer.trim() === d.decided.trim() ? `- "${d.decided}": kept` : `- "${d.decided}": changed by the user to "${d.answer}"`),
+    ...attachments.length ? ['', 'The user attached these files to the answers; read them:'] : [],
+    ...attachments.map((file) => `- ${file}`),
+  ]
+}
+
+/** For a fresh session of a can_ask agent whose earlier one is gone: every round it asked, with the user's answers. */
+function buildEarlierRounds(rounds: AgentRound[]): string {
+  return [
+    'You worked on this before, in a session that no longer exists, and asked the user questions there. Here is every round, with their answers.',
+    'Read `git log` and `git status` to see the work as it is, then go on from where you were.',
+    ...rounds.flatMap((round, i) => ['', `## Round ${i + 1}`, '', ...formatRound(round)]),
+    '',
+    'End your turn as your instructions say: with a round of questions, or with <finished/>.',
+  ].join('\n')
+}
+
+const formatAnswer = (answer: string | string[]): string => Array.isArray(answer) ? answer.join(', ') : answer
 
 /**
  * Asks the user, once, and waits for the answer in the run home while the caller lets it: an item
@@ -762,31 +888,14 @@ async function runAsk(
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
       return fail(`not rendered · ${built.error}`, built.error)
     }
-    mkdirSync(dirname(questionPath), { recursive: true })
-    const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, askedAt: new Date().toISOString(), questions: built.questions }
-    // Written whole, as the helper reads it at any moment; an answer left at this id from an earlier
-    // pass through the node, as after a for-each starts over, answers another question.
-    const tmp = `${questionPath}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(asked, null, 2) + '\n')
-    rmSync(buildAnswerPath(runHome, id), { force: true })
-    renameSync(tmp, questionPath)
+    writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, questions: built.questions })
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
     store.writeState(state)
   }
   const { questions } = JSON.parse(readFileSync(questionPath, 'utf8')) as { questions: Question[] }
-  caller.onAsking?.(true)
-  let answer: AnswerRead
-  try {
-    for (;;) {
-      answer = readAnswer(runHome, id, questions.length)
-      if (answer !== null) break
-      if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return 'asking'
-      await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
-    }
-  } finally {
-    caller.onAsking?.(false)
-  }
+  const answer = await awaitAnswer(run, caller, id, questions.length)
+  if (answer === null) return 'asking'
   if (!answer.ok) return fail(`answer unreadable · ${answer.error}`, answer.error)
   const [first] = answer.answers
   if (node.retry_from !== undefined) {

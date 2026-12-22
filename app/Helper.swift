@@ -273,10 +273,13 @@ private final class Lines: @unchecked Sendable {
     send(["type": "continue", "repo": repo, "run": run, "acceptFlowChanges": acceptFlowChanges])
   }
   /** Sends the answers to one open question; the helper saves them in the run home, where the run picks them up. */
-  func answer(repo: String, run: String, question: String, answers: [Any], comment: String?) {
+  /** `decided`: the small things an agent decided by itself, kept or changed; `attachments`: files the helper copies into the run home. */
+  func answer(repo: String, run: String, question: String, answers: [Any], comment: String?, decided: [String]? = nil, attachments: [String] = []) {
     answerErrors = nil
     var message: [String: Any] = ["type": "answer", "repo": repo, "run": run, "question": question, "answers": answers]
     if let comment { message["comment"] = comment }
+    if let decided { message["decided"] = decided }
+    if !attachments.isEmpty { message["attachments"] = attachments }
     send(message)
   }
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }

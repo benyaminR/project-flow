@@ -32,6 +32,8 @@ export interface AgentNode extends NodeCommon {
   agent: string, prompt: string, env?: Record<string, string>
   /** The session ends its turn with a list of questions, which becomes the node's output once it reads. */
   writes_questions?: boolean
+  /** The agent may ask rounds of questions while it works; each round's answers go to its own session. */
+  can_ask?: boolean
 }
 
 /** Merges the item branch into the run branch, in the run worktree. */
@@ -105,7 +107,7 @@ const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'de
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask']
 const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions'],
+  agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions', 'can_ask'],
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
@@ -296,6 +298,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
         else errors.push(`${label}: no prompt file ${file}`)
       } else node.prompt = node.agent
       if (node.writes_questions !== undefined && typeof node.writes_questions !== 'boolean') errors.push(`${label}: writes_questions must be true or false`)
+      if (node.can_ask !== undefined && typeof node.can_ask !== 'boolean') errors.push(`${label}: can_ask must be true or false`)
+      if (node.can_ask === true && node.writes_questions === true) errors.push(`${label}: can_ask and writes_questions can't both be true`)
     }
     if (type === 'gate') {
       if (typeof node.gate !== 'string') errors.push(`${label}: gate must be a gate name`)
