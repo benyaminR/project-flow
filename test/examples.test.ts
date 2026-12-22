@@ -153,6 +153,8 @@ if (args[0] === 'pr' && args[1] === 'edit') {
   save()
 }
 if (args[0] === 'pr' && args[1] === 'ready') { named().isDraft = false; save() }
+if (args[0] === 'pr' && args[1] === 'merge') { named().state = 'merged'; save() }
+if (args[0] === 'issue' && args[1] === 'close') { github.closed = [...github.closed ?? [], Number(args[2])]; save() }
 if (args[0] === 'api') {
   const method = args.includes('-X') ? flag('-X') : 'GET'
   const path = args.find((a) => a.startsWith('repos/'))
@@ -166,7 +168,7 @@ if (args[0] === 'api') {
 `
 
 /** What GitHub holds after a run, as the fake `gh` kept it. */
-interface GitHub { prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number }
+interface GitHub { prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
 const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
 
 const STONE_DESCRIPTION = [
@@ -425,4 +427,29 @@ test('the Stone example opens its PR as a draft, asks for the gaps, makes the ch
   const [approval] = JSON.parse(repo.runFile(RUN_ID, 'questions/run/merge_approval-1.json')).questions
   assert.deepEqual(approval.changes.made.map((m: { checked: string }) => m.checked), ['A test taps Order twice and sees one charge.'])
   assert.equal(approval.changes.made[0].code, 'https://github.com/example/stone/pull/7/files')
+})
+
+test('Merge in the Stone example brings in the latest master, merges the PR, closes the spec and its issues, and the run finishes', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  const h = repo.home
+  assert.equal(repo.cli('start', 'stone', '--spec', '412').code, 4)
+  const answers = join(repo.runHome(RUN_ID), 'answers', 'run')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, 'decide-1.json'), JSON.stringify({ answers: ['Leave it as it is'] }))
+  assert.equal(repo.cli('resume', RUN_ID).code, 4)
+  repo.write('news.txt', 'news on master\n')
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'news on master')
+  repo.git('push', '-q', 'origin', 'HEAD:master')
+
+  writeFileSync(join(answers, 'merge_approval-1.json'), JSON.stringify({ answers: ['Yes'] }))
+  const r = repo.cli('resume', RUN_ID)
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const pushed = spawnSync('git', ['--git-dir', join(h, 'origin.git'), 'show', 'claude/project-stone-412:news.txt'], { encoding: 'utf8' })
+  assert.equal(pushed.stdout, 'news on master\n', 'the latest master is brought in')
+  const calls = readFileSync(join(h, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[])
+  assert.deepEqual(calls.filter((c) => c[1] === 'merge'), [['pr', 'merge', 'claude/project-stone-412', '--merge']])
+  assert.equal(github(repo).prs[0].state, 'merged')
+  assert.deepEqual([...new Set(github(repo).closed)].sort(), [101, 412])
 })

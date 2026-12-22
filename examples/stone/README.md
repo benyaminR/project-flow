@@ -23,7 +23,8 @@ reviews the whole branch and opens the pull request.
 | Decide on the gaps, one at a time in the app | `decide` | run home, the PR checklist |
 | Make every decision that needs work, in one session, then the full gate | `changes` ([prompt](flows/prompts/changes.md)), `changes_gate` | run worktree |
 | Push them, and the PR leaves draft | `push_changes` → [`scripts/push-changes.mjs`](scripts/push-changes.mjs) | run worktree |
-| Approve the changes before the merge | `merge_approval` | run home |
+| Approve the changes, then Merge: bring in what was pushed to the PR and the latest master, the full gate again, push and `gh pr merge` | `merge_approval` (`pr_merge: full`) | run worktree, GitHub |
+| Close the spec and its Units' issues | `close_spec` → [`scripts/close-spec.mjs`](scripts/close-spec.mjs) | GitHub |
 
 A red gate after `implement` sends the Unit back to `implement`, which has 3 runs. A red gate after
 `review` sends it back to `review`, which has 2 runs, because the gate was green before the review.

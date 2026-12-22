@@ -1,6 +1,6 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -234,6 +234,12 @@ async function drive(
         return undefined
       })
       if (outcome === 'interrupted') return finishIfStopping() ?? stop()
+      if (outcome === 'asking' && run.isPrClosed) {
+        state.status = 'stopped'
+        state.reason = 'pr-closed'
+        store.appendEvent({ item: RUN_ITEM, mark: 'stop', text: 'run stopped · pr-closed · the pull request was closed on GitHub' })
+        return finish()
+      }
       // An open question at top level stops the run there: nothing after it can run without the answer.
       if (outcome === 'asking') return finishIfStopping() ?? waitForAnswers()
       if (outcome === 'failed' && !node.continue_on_error) {
@@ -369,6 +375,8 @@ interface RunContext {
   /** A dry run stubs every node but `dry_run: run` shells, and prints a trace through `trace`. */
   isDryRun: boolean
   printTrace: (line: string) => void
+  /** Set once the run's pull request was closed on GitHub while it waited at the merge: the run stops. */
+  isPrClosed?: boolean
   /** Set once an agent session hits its usage limit: the run stops. */
   usageLimit?: { resetsAt?: Date }
   /** Fires when the run stops, by the user or on a usage limit: every running session is stopped. */
@@ -791,20 +799,20 @@ const APPROVAL_OPTIONS = [
 
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked,
  * or null for a question that can be skipped and was. */
-type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown } | { ok: false, error: string } | null
+type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown, onGitHub?: 'merged' | 'closed' } | { ok: false, error: string } | null
 
 /** Reads the answer to the question `id`; with `decided`, the small things the agent decided by itself, as the user kept or changed them. */
 function readAnswer(runHome: string, id: string, questions: Question[], decidedCount = 0): AnswerRead {
   const count = questions.length
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
-  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown }
+  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, onGitHub?: unknown }
   try {
     body = JSON.parse(readFileSync(path, 'utf8'))
   } catch (err) {
     return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
   }
-  const { answers, comment, decided, attachments, decisions } = body ?? {}
+  const { answers, comment, decided, attachments, decisions, onGitHub } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every((a) => a === null || isAnswer(a))) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   const unskippable = answers.findIndex((a, i) => a === null && questions[i].can_skip !== true)
@@ -815,6 +823,7 @@ function readAnswer(runHome: string, id: string, questions: Question[], decidedC
   return {
     ok: true, answers: answers as (string | string[] | null)[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
     ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions },
+    ...(onGitHub === 'merged' || onGitHub === 'closed') && { onGitHub },
   }
 }
 
@@ -904,24 +913,56 @@ async function runAsk(
   const nodeState = caller.nodes[node.id]
   const id = `${item}/${node.id}-${n}`
   const questionPath = buildQuestionPath(runHome, id)
-  if (!isReopened) {
+  /** Writes the question for the node's run `at`; a merge approval that merges also says how the last Merge went. */
+  const ask = async (at: number, merged: MergeFailure | null = null): Promise<'asking' | 'failed' | null> => {
     const built: ReturnType<typeof buildQuestions> = whenError !== undefined ? { ok: false, error: whenError } : buildQuestions(node, scope, caller.worktree)
     if (!built.ok) {
-      store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
+      store.appendEvent({ item, node: node.id, n: at, mark: 'start', text: 'ask' })
       return fail(`not rendered · ${built.error}`, built.error)
     }
     if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
-    writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
+    if (node.pr_merge !== undefined) {
+      built.questions[0].merge = { pr: await readPrUrl(buildPrTarget(state), process.env), error: merged?.error ?? null, offBecause: merged?.offBecause ?? null }
+    }
+    writeQuestion(run, `${item}/${node.id}-${at}`, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
     nodeState.status = 'asking'
-    store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
+    store.appendEvent({ item, node: node.id, n: at, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
     store.writeState(state)
+    return null
+  }
+  if (!isReopened) {
+    const asked = await ask(n)
+    if (asked !== null) return asked
   }
   const { questions } = JSON.parse(readFileSync(questionPath, 'utf8')) as { questions: Question[] }
   const answer = await awaitAnswer(run, caller, id, questions)
   if (answer === null) return 'asking'
   if (!answer.ok) return fail(`answer unreadable · ${answer.error}`, answer.error)
   const [first] = answer.answers
+  // The pull request was merged or closed on GitHub while the run waited here: the helper says so.
+  if (node.pr_merge !== undefined && answer.onGitHub === 'merged') {
+    nodeState.output = 'merged'
+    return pass('merged on GitHub')
+  }
+  if (node.pr_merge !== undefined && answer.onGitHub === 'closed') {
+    // The question stays open, so that a Continue asks it again; nothing is deleted.
+    rmSync(buildAnswerPath(runHome, id), { force: true })
+    run.isPrClosed = true
+    return 'asking'
+  }
   if (node.retry_from !== undefined) {
+    if (first === 'Yes' && node.pr_merge !== undefined) {
+      const merged = await mergePr(run, node, caller, n)
+      if (merged === 'interrupted') return 'asking'
+      if (merged.ok) {
+        nodeState.output = 'merged'
+        return pass(`merged · ${merged.method}`)
+      }
+      // The merge screen comes back with the error; Merge repeats it as often as needed.
+      store.appendEvent({ item, node: node.id, n, mark: 'fail', text: `merge failed · ${merged.error.split('\n')[0]}` })
+      nodeState.runs += 1
+      return await ask(nodeState.runs, merged) ?? 'asking'
+    }
     if (first === 'Yes') {
       nodeState.output = 'Yes'
       return pass('approved')
@@ -951,6 +992,86 @@ async function runAsk(
     ? JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: answer.answers[i] })))
     : typeof first === 'string' ? first : JSON.stringify(first)
   return pass('answered')
+}
+
+/** Why a Merge failed, and, when the gates are red, why Merge is off until they are green again. */
+interface MergeFailure { ok: false, error: string, offBecause: string | null }
+
+/** Runs git in `cwd`; never throws. */
+function tryGit(cwd: string, ...args: string[]): { ok: boolean, output: string } {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  return { ok: r.status === 0, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() }
+}
+
+/** Runs the developer's `gh` in `cwd`; never throws. */
+function tryGh(cwd: string, ...args: string[]): { ok: boolean, output: string } {
+  const r = spawnSync('gh', args, { cwd, encoding: 'utf8', timeout: 120_000 })
+  return { ok: r.status === 0, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() }
+}
+
+/** The way `gh pr merge` merges: a merge commit, or what the repo allows instead. */
+function readMergeMethod(repo: string): string {
+  const read = tryGh(repo, 'repo', 'view', '--json', 'mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed')
+  if (!read.ok) return '--merge'
+  try {
+    const allowed = JSON.parse(read.output) as { mergeCommitAllowed?: boolean, squashMergeAllowed?: boolean, rebaseMergeAllowed?: boolean }
+    if (allowed.mergeCommitAllowed !== false) return '--merge'
+    if (allowed.squashMergeAllowed !== false) return '--squash'
+    if (allowed.rebaseMergeAllowed !== false) return '--rebase'
+  } catch {
+    // GitHub said something else: try a merge commit, and say what GitHub answers.
+  }
+  return '--merge'
+}
+
+/**
+ * Merge, at a merge approval with `pr_merge`: takes in what was pushed to the PR's branch, brings in the
+ * latest base, runs the gate again, pushes, and asks GitHub to merge, never with admin rights and never
+ * waiting for GitHub's checks. Any step that fails undoes the half-done merge.
+ */
+async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number): Promise<{ ok: true, method: string } | MergeFailure | 'interrupted'> {
+  const { state, store, supervisor, stopSignal } = run
+  const worktree = state.worktree
+  const repo = state.repo ?? worktree
+  const preSha = runGit(worktree, 'rev-parse', 'HEAD')
+  const undo = (error: string, offBecause: string | null = null): MergeFailure => {
+    abortMergeInProgress(worktree)
+    runGit(worktree, 'reset', '-q', '--hard', preSha)
+    return { ok: false, error, offBecause }
+  }
+  const message = `${node.id}: ${state.id}`
+  store.appendEvent({ item: caller.item, node: node.id, n, mark: 'start', text: `merge ${state.branch} into ${state.base} on GitHub` })
+  const fetched = tryGit(worktree, 'fetch', '-q', 'origin')
+  if (!fetched.ok) return undo(`Couldn't fetch from origin: ${fetched.output}`)
+  for (const [ref, what] of [[`origin/${state.branch}`, 'What was pushed to the pull request\'s branch'], [`origin/${state.base}`, `The latest ${state.base}`]]) {
+    if (!tryGit(worktree, 'rev-parse', '--verify', '-q', `${ref}^{commit}`).ok) {
+      if (ref === `origin/${state.base}`) return undo(`origin has no branch ${state.base}.`)
+      continue
+    }
+    let merged: ReturnType<typeof mergeBranch>
+    try {
+      merged = mergeBranch(worktree, ref, message)
+    } catch (err) {
+      return undo(`${what} doesn't merge: ${(err as Error).message}`)
+    }
+    if (!merged.ok) return undo(`${what} conflicts with this branch in ${merged.conflicts.join(', ')}. Resolve it on the pull request's branch, then press Merge again.`)
+  }
+  const logFolder = run.store.makeLogFolder(caller.item, node.id, n)
+  const gate = await runGate(run.flow.gates[node.pr_merge!], worktree, logFolder, {
+    supervisor, item: caller.item, node: node.id, signal: stopSignal, env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
+  })
+  if (stopSignal.aborted) {
+    undo('')
+    return 'interrupted'
+  }
+  if (!gate.ok) return undo(`The gates are red with the latest ${state.base}: check ${gate.checkId} failed.\n${gate.failure}`, `check ${gate.checkId} failed`)
+  const pushed = tryGit(worktree, 'push', '-q', 'origin', `HEAD:${state.branch}`)
+  if (!pushed.ok) return undo(`Couldn't push to origin: ${pushed.output}`)
+  // From here the pull request's branch is pushed: nothing half-done is left to undo.
+  const method = readMergeMethod(repo)
+  const merged = tryGh(repo, 'pr', 'merge', state.branch, method)
+  if (!merged.ok) return { ok: false, error: `GitHub didn't merge the pull request: ${merged.output}`, offBecause: null }
+  return { ok: true, method: method.slice(2) }
 }
 
 /** Keeps an ask of gaps' decisions as they stand now, with the gaps that need work. */

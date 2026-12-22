@@ -117,10 +117,16 @@ fi
 if [ -f '${join(d, 'gh-cut-off')}' ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
 if [ "$1 $2" = "pr view" ]; then
   case "$*" in *"--json url"*) echo 'https://github.com/example/project/pull/7'; exit 0 ;; esac
+  case "$*" in *"--json state"*) if [ -f '${join(d, 'pr-state')}' ]; then cat '${join(d, 'pr-state')}'; else echo OPEN; fi; exit 0 ;; esac
   if [ -f '${join(d, 'pr-body.md')}' ]; then cat '${join(d, 'pr-body.md')}'; echo; exit 0; fi
   echo "no pull requests found for branch $3" >&2; exit 1
 fi
 if [ "$1 $2" = "pr edit" ]; then cat > '${join(d, 'pr-body.md')}'; exit 0; fi
+if [ "$1 $2" = "repo view" ]; then
+  if [ -f '${join(d, 'merge-methods.json')}' ]; then cat '${join(d, 'merge-methods.json')}'; else echo '{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":true}'; fi
+  exit 0
+fi
+if [ "$1 $2" = "pr merge" ] && [ -f '${join(d, 'gh-merge-refused')}' ]; then cat '${join(d, 'gh-merge-refused')}' >&2; exit 1; fi
 exit 0
 `)
     chmodSync(gh, 0o755)
@@ -140,6 +146,55 @@ exit 0
   ghCalls(): string[] {
     const path = join(this.claudeDir, 'gh-calls.log')
     return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : []
+  }
+
+  /** The pull request's state on the fake GitHub, as `pr view --json state` says it: OPEN, MERGED or CLOSED. */
+  setPrState(state: string): void {
+    writeFileSync(join(this.claudeDir, 'pr-state'), `${state}\n`)
+  }
+
+  /** The merge methods the fake GitHub allows for the repo. */
+  allowMergeMethods(methods: { mergeCommitAllowed: boolean, squashMergeAllowed: boolean, rebaseMergeAllowed: boolean }): void {
+    writeFileSync(join(this.claudeDir, 'merge-methods.json'), JSON.stringify(methods))
+  }
+
+  /** `gh pr merge` fails with `error`, or works again with null. */
+  refuseGhMerge(error: string | null): void {
+    const path = join(this.claudeDir, 'gh-merge-refused')
+    if (error === null) rmSync(path, { force: true })
+    else writeFileSync(path, error)
+  }
+
+  /** A local bare repo as `origin`, with `main` pushed to it. Returns its path. */
+  addRemote(): string {
+    const remote = join(dirname(this.dir), 'remote.git')
+    spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
+    this.git('remote', 'add', 'origin', remote)
+    this.git('push', '-q', 'origin', 'main')
+    return remote
+  }
+
+  /** Commits `content` to `path` on the remote's `branch`, as someone else pushing would. */
+  pushToRemote(branch: string, path: string, content: string): void {
+    const clone = mkdtempSync(join(tmpdir(), 'pf-clone-'))
+    const git = (...args: string[]): void => {
+      const r = spawnSync('git', args, { cwd: clone, encoding: 'utf8', env: { ...process.env, HOME: this.home, GIT_AUTHOR_NAME: 'Other', GIT_AUTHOR_EMAIL: 'o@example.com', GIT_COMMITTER_NAME: 'Other', GIT_COMMITTER_EMAIL: 'o@example.com' } })
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`)
+    }
+    git('clone', '-q', '-b', branch, join(dirname(this.dir), 'remote.git'), '.')
+    mkdirSync(dirname(join(clone, path)), { recursive: true })
+    writeFileSync(join(clone, path), content)
+    git('add', '-A')
+    git('commit', '-q', '-m', `${path} on ${branch}`)
+    git('push', '-q', 'origin', branch)
+    rmSync(clone, { recursive: true, force: true })
+  }
+
+  /** Runs git in the remote. */
+  remoteGit(...args: string[]): string {
+    const r = spawnSync('git', args, { cwd: join(dirname(this.dir), 'remote.git'), encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`)
+    return r.stdout.trim()
   }
 
   /** GitHub can't be reached, or can again. */

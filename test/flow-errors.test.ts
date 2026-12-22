@@ -837,3 +837,21 @@ nodes:
   - { id: a, ask: "{{list.output}}", kind: gaps, pr_checklist: "yes" }
 `, /node "a": pr_checklist must be true or false/)
 })
+
+test('only a merge approval has pr_merge, and it names a gate of the flow', () => {
+  assertRefused(`
+run_branch: pf/bad
+gates:
+  full: { checks: [{ id: t, run: "true" }] }
+nodes:
+  - { id: a, ask: { question: "Which one?" }, pr_merge: full }
+`, /node "a": only a merge approval \(an ask with kind changes\) has pr_merge/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo []" }
+  - { id: decide, ask: "{{list.output}}", kind: gaps }
+  - { id: fix, shell: "true" }
+  - { id: approve, ask: { question: "Merge?" }, kind: changes, gaps: decide, retry_from: fix, pr_merge: nope }
+`, /node "approve": pr_merge: no gate named "nope"/)
+})

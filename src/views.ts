@@ -4,13 +4,13 @@ import { buildLogFolderPath, readOpenQuestions, RUN_ITEM, type RunState } from '
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
- * one `stopped` for any reason other than the user or a usage limit.
+ * one `stopped` for any reason other than the user, a usage limit or its PR closed on GitHub, as the user stops it there.
  */
 export const EXIT_CODES = { finished: 0, crashed: 1, refused: 2, waiting: 4, stoppedByUsageLimit: 75, stoppedByUser: 130 } as const
 
 export function computeExitCode(state: Pick<RunState, 'status' | 'reason'>): number {
   if (state.status === 'stopped') {
-    return state.reason === 'user' ? EXIT_CODES.stoppedByUser
+    return state.reason === 'user' || state.reason === 'pr-closed' ? EXIT_CODES.stoppedByUser
       : state.reason === 'usage-limit' ? EXIT_CODES.stoppedByUsageLimit
       : EXIT_CODES.crashed
   }
