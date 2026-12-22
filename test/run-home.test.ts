@@ -84,3 +84,40 @@ test('state.json records the run and every node', () => {
   assert.equal(state.nodes.second.status, 'done')
   assert.equal(state.nodes.second.output, 'out')
 })
+
+test('two repos with the same folder name in different places have separate runs', () => {
+  const first = new TestRepo()
+  const second = new TestRepo({ home: first.home })
+  assert.equal(first.name, second.name)
+  first.writeFlow('hello', FLOW)
+  second.writeFlow('hello', FLOW)
+
+  const a = first.cli('start', 'hello')
+  const b = second.cli('start', 'hello')
+
+  assert.equal(a.code, 0, a.stderr + a.stdout)
+  assert.equal(b.code, 0, b.stderr + b.stdout)
+  assert.notEqual(first.runHome('hello'), second.runHome('hello'))
+  assert.equal(JSON.parse(first.runFile('hello', 'state.json')).repo, first.dir)
+  assert.equal(JSON.parse(second.runFile('hello', 'state.json')).repo, second.dir)
+  assert.ok(first.git('worktree', 'list').includes(first.runHome('hello')), 'each run worktree belongs to its own repo')
+  assert.ok(second.git('worktree', 'list').includes(second.runHome('hello')))
+})
+
+test('each of two repos with the same folder name lists and looks up only its own runs', () => {
+  const first = new TestRepo()
+  const second = new TestRepo({ home: first.home })
+  first.writeFlow('hello', FLOW)
+  first.writeFlow('other', FLOW.replace('pf/hello', 'pf/other'))
+  second.writeFlow('hello', FLOW)
+  assert.equal(first.cli('start', 'other').code, 0)
+  assert.equal(second.cli('start', 'hello').code, 0)
+
+  const firstRuns = first.cli('runs')
+  const lookedUp = first.cli('status', 'hello')
+
+  assert.match(firstRuns.stdout, /other/)
+  assert.doesNotMatch(firstRuns.stdout, /hello/)
+  assert.equal(lookedUp.code, 2)
+  assert.match(lookedUp.stderr, /no run "hello"/)
+})

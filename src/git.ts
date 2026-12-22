@@ -1,6 +1,7 @@
 // Workspace (git): the run worktree, the run branch and orchestrator commits.
 // The user's working copy is never touched.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
@@ -14,10 +15,14 @@ export function readRepoRoot(cwd: string): string {
   return runGit(cwd, 'rev-parse', '--show-toplevel')
 }
 
-/** The repo's name, the same from its main checkout and from any linked worktree. */
-export function readRepoName(repo: string): string {
+/**
+ * The repo's key: its name and a hash of its full path, the same from its main checkout and from
+ * any linked worktree, so two repos with the same folder name in different places stay apart.
+ */
+export function readRepoKey(repo: string): string {
   const commonDir = runGit(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-  return basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
+  const name = basename(commonDir) === '.git' ? basename(dirname(commonDir)) : basename(commonDir, '.git')
+  return `${name}-${createHash('sha256').update(commonDir).digest('hex').slice(0, 8)}`
 }
 
 export function addRunWorktree(repo: string, worktree: string, branch: string, base: string): void {

@@ -177,7 +177,7 @@ The name a run is addressed by: the flow name, followed by the run's required in
 _Avoid_: Job id, run name
 
 **Run home**:
-The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>-<hash>/<run-id>/`): its state, event log, log folders, flow snapshot and lock. The repo's folder name and a short hash of its full path keep two repos with the same folder name apart; every run of every repo can be listed and looked up there, which is how the helper finds them. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
 
 **Flow snapshot**:
@@ -269,8 +269,8 @@ The part of the orchestrator that runs every child process (shell nodes, gate ch
 _Avoid_: Process manager, watchdog
 
 **Live run**:
-A run whose orchestrator is still alive; a second orchestrator on it is refused.
-_Avoid_: Active run, locked run
+A run whose orchestrator is still alive. The orchestrator holds the run's lock, a `lock` file with its pid in the run home, from before it reads the run until it lets go of it; a second `start` or `resume` on the run is refused with exit 2, even when both come at the same moment. A lock whose orchestrator died blocks nothing: the next `resume` takes it over.
+_Avoid_: Active run, locked run, run mutex
 
 **Stray**:
 A child process left behind by an orchestrator that died; it is killed before the run continues.

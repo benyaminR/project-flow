@@ -1,8 +1,8 @@
 // Process supervisor: every child runs in its own process group, its pid is recorded in run.json,
 // and it is killed TERM-then-KILL (after 5 s) on stop and timeout. It also powers `stop`,
-// the live-run guard and stray cleanup.
+// the live-run guard (the run lock) and stray cleanup.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const KILL_AFTER_MS = 5_000
@@ -47,6 +47,72 @@ export function isAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+/** The pid in the run's lock file, if that process is alive. */
+export function readRunLockHolder(runHome: string): number | null {
+  const pid = readLockPid(join(runHome, 'lock'))
+  return pid !== null && isAlive(pid) ? pid : null
+}
+
+function readLockPid(path: string): number | null {
+  try {
+    const pid = Number(readFileSync(path, 'utf8'))
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Takes the run's lock for this process, so that a run never has two orchestrators. The lock file
+ * appears whole, with its pid, or not at all; a lock whose holder is dead is taken over.
+ */
+export function takeRunLock(runHome: string): { ok: true } | { ok: false, pid: number } {
+  mkdirSync(runHome, { recursive: true })
+  const path = join(runHome, 'lock')
+  const mine = `${path}.${process.pid}.tmp`
+  writeFileSync(mine, String(process.pid))
+  try {
+    for (;;) {
+      try {
+        linkSync(mine, path)
+        return { ok: true }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      }
+      const holder = readLockPid(path)
+      if (holder !== null && isAlive(holder)) return { ok: false, pid: holder }
+      removeStaleLock(path)
+    }
+  } finally {
+    unlinkSync(mine)
+  }
+}
+
+/** Moves a dead holder's lock aside; one that turns out to be live after all (just taken by another) is put back. */
+function removeStaleLock(path: string): void {
+  const aside = `${path}.${process.pid}.stale`
+  try {
+    renameSync(path, aside)
+  } catch {
+    return // another process moved it first
+  }
+  const pid = readLockPid(aside)
+  if (pid !== null && isAlive(pid)) {
+    try {
+      linkSync(aside, path)
+    } catch {
+      // a third process holds it now
+    }
+  }
+  unlinkSync(aside)
+}
+
+/** Lets go of the run's lock, if this process holds it. */
+export function releaseRunLock(runHome: string): void {
+  const path = join(runHome, 'lock')
+  if (readLockPid(path) === process.pid) unlinkSync(path)
 }
 
 function signalGroup(pid: number, signal: NodeJS.Signals): void {

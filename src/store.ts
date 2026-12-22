@@ -1,4 +1,4 @@
-// Run store: owns the run home `~/.project-flow/<repo>/<run-id>/` and its state.json.
+// Run store: owns the run home `~/.project-flow/<repo>-<hash>/<run-id>/` and its versioned state.json.
 import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
@@ -57,11 +57,18 @@ export interface ItemState {
   nodes: Record<string, NodeState>
 }
 
+/** The version of `state.json` this project-flow writes; a state without one is from before versions. */
+export const STATE_VERSION = 1
+
 export interface RunState {
+  /** The `state.json` version it was written with; missing before versions. */
+  version?: number
   id: string
   flowName: string
   /** The flow file the run was started from, for resume. */
   flowPath?: string
+  /** The repo the run was started in; older runs don't say. */
+  repo?: string
   status: RunStatus
   reason?: RunReason
   /** When a usage limit that stopped the run resets, as an ISO time. */
@@ -173,6 +180,7 @@ export class RunStore implements Store {
   writeState(state: RunState): void {
     const path = join(this.runHome, 'state.json')
     const tmp = `${path}.${process.pid}.tmp`
+    state.version = STATE_VERSION
     writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n')
     renameSync(tmp, path)
   }

@@ -5,12 +5,12 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { SessionLauncher } from './agent.ts'
-import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoName } from './git.ts'
+import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
-import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState } from './store.ts'
-import { isAlive, killStrays, readRunProcesses, Supervisor, type CommandResult } from './supervisor.ts'
+import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, STATE_VERSION } from './store.ts'
+import { isAlive, killStrays, readRunLockHolder, readRunProcesses, releaseRunLock, Supervisor, takeRunLock, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
 
@@ -20,14 +20,13 @@ export type StartResult = { ok: true, run: RunResult } | { ok: false, errors: st
 
 /** The folder holding every run home of this repo. */
 export function buildRunsRoot(repo: string): string {
-  return join(homedir(), NAMES.homeFolder, readRepoName(repo))
+  return join(buildHomeFolder(), readRepoKey(repo))
 }
 
 export async function startRun(
   flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void = () => {},
   { isDryRun = false, onStarted }: { isDryRun?: boolean, onStarted?: (runHome: string) => void } = {},
 ): Promise<StartResult> {
-  const started = Date.now()
   const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
   // The run id names the run home and the default run branch, so it must be one safe path segment.
   if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
@@ -35,13 +34,40 @@ export async function startRun(
   }
   const runHome = join(buildRunsRoot(repo), runId)
   // A dry run writes nothing, so it can't clash with a run, live or not.
-  const earlier = isDryRun ? null : readState(runHome)
-  if (earlier) {
-    const pid = readLiveOrchestratorPid(runHome, earlier)
-    if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${runId}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${runId}`] }
-    reconcileCrashed(runHome, earlier)
-    return { ok: false, errors: buildRunExistsErrors(earlier, runHome) }
+  if (isDryRun) return startLockedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+  const refusal = checkNoEarlierRun(runHome, runId)
+  if (refusal) return refusal
+  const lock = takeRunLock(runHome)
+  if (!lock.ok) return { ok: false, errors: [buildLiveError(runId, lock.pid)] }
+  try {
+    // Another start may have come and gone while this one looked.
+    return checkNoEarlierRun(runHome, runId) ?? await startLockedRun(flow, repo, inputs, sessionLauncher, onLinePrinted, runId, runHome, isDryRun, onStarted)
+  } finally {
+    releaseRunLock(runHome)
   }
+}
+
+function buildLiveError(runId: string, pid: number): string {
+  return `${NAMES.cli}: run "${runId}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${runId}`
+}
+
+/** Refuses a run id that already has a run home: live, written by a newer project-flow, or simply there. */
+function checkNoEarlierRun(runHome: string, runId: string): { ok: false, errors: string[] } | null {
+  const checked = readCheckedState(runHome)
+  if (checked?.ok === false) return checked
+  const earlier = checked?.state
+  if (!earlier) return null
+  const pid = readLiveOrchestratorPid(runHome, earlier)
+  if (pid !== null) return { ok: false, errors: [buildLiveError(runId, pid)] }
+  reconcileCrashed(runHome, earlier)
+  return { ok: false, errors: buildRunExistsErrors(earlier, runHome) }
+}
+
+async function startLockedRun(
+  flow: Flow, repo: string, inputs: Record<string, InputValue>, sessionLauncher: SessionLauncher, onLinePrinted: (line: string) => void,
+  runId: string, runHome: string, isDryRun: boolean, onStarted?: (runHome: string) => void,
+): Promise<StartResult> {
+  const started = Date.now()
 
   const base = renderOrThrow(flow.base ?? readDefaultBranch(repo), { inputs, run: { id: runId } })
   const branch = renderOrThrow(flow.runBranch ?? `${NAMES.product}/${runId}`, { inputs, run: { id: runId, base } })
@@ -49,6 +75,7 @@ export async function startRun(
     id: runId,
     flowName: flow.name,
     flowPath: flow.path,
+    repo,
     status: 'running',
     inputs,
     base,
@@ -199,12 +226,28 @@ async function drive(
 export async function resumeRun(
   repo: string, runArg: string | undefined, isFlowChangeAccepted: boolean, sessionLauncher: SessionLauncher, onLinePrinted?: (line: string) => void,
 ): Promise<StartResult> {
-  const started = Date.now()
   const resolved = resolveRun(repo, runArg)
   if (!resolved.ok) return resolved
-  const { runHome, state } = resolved
+  const { runHome } = resolved
+  const lock = takeRunLock(runHome)
+  if (!lock.ok) return { ok: false, errors: [buildLiveError(resolved.state.id, lock.pid)] }
+  try {
+    return await resumeLockedRun(repo, runHome, isFlowChangeAccepted, sessionLauncher, onLinePrinted)
+  } finally {
+    releaseRunLock(runHome)
+  }
+}
+
+async function resumeLockedRun(
+  repo: string, runHome: string, isFlowChangeAccepted: boolean, sessionLauncher: SessionLauncher, onLinePrinted?: (line: string) => void,
+): Promise<StartResult> {
+  const started = Date.now()
+  // Read again under the lock: another resume may have run it on since.
+  const resolved = readRun(runHome)
+  if (!resolved?.ok) return resolved ?? { ok: false, errors: [`${NAMES.cli}: run home ${runHome} has no state`] }
+  const { state } = resolved
   const pid = readLiveOrchestratorPid(runHome, state)
-  if (pid !== null) return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is live (pid ${pid}); stop it with ${NAMES.cli} stop ${state.id}`] }
+  if (pid !== null) return { ok: false, errors: [buildLiveError(state.id, pid)] }
   if (state.status === 'finished') return { ok: false, errors: [`${NAMES.cli}: run "${state.id}" is finished; a finished run can't be resumed`] }
   const flowPath = state.flowPath ?? join(repo, NAMES.flowsFolder, `${state.flowName}.yaml`)
   if (!existsSync(flowPath)) return { ok: false, errors: [`${NAMES.cli}: the flow file ${flowPath} of run "${state.id}" is gone`] }
@@ -1105,8 +1148,24 @@ function renderOrThrow(text: string, scope: Record<string, unknown>): string {
 }
 
 export function readState(runHome: string): RunState | null {
+  const read = readCheckedState(runHome)
+  return read?.ok ? read.state : null
+}
+
+type CheckedState = { ok: true, state: RunState } | { ok: false, errors: string[] }
+
+/** The run's state, refused when a newer project-flow wrote it; a state from before versions reads as it is. */
+function readCheckedState(runHome: string): CheckedState | null {
   const path = join(runHome, 'state.json')
-  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as RunState : null
+  if (!existsSync(path)) return null
+  const state = JSON.parse(readFileSync(path, 'utf8')) as RunState
+  if ((state.version ?? 0) > STATE_VERSION) {
+    return { ok: false, errors: [
+      `${NAMES.cli}: run "${state.id}" was written by a newer ${NAMES.product} (state version ${state.version}; this one reads up to ${STATE_VERSION})`,
+      `  update ${NAMES.product} to use this run`,
+    ] }
+  }
+  return { ok: true, state }
 }
 
 /**
@@ -1123,8 +1182,10 @@ function buildRunExistsErrors(earlier: RunState, runHome: string): string[] {
   ]
 }
 
-/** The pid of the orchestrator driving this run, if it is alive. */
+/** The pid of the orchestrator driving this run, if it is alive: another process holding its lock, or the one that recorded it running. */
 export function readLiveOrchestratorPid(runHome: string, state: RunState): number | null {
+  const holder = readRunLockHolder(runHome)
+  if (holder !== null && holder !== process.pid) return holder
   const pid = readRunProcesses(runHome)?.pid
   return state.status === 'running' && pid !== undefined && isAlive(pid) ? pid : null
 }
@@ -1149,31 +1210,51 @@ export function reconcileCrashed(runHome: string, state: RunState): void {
 /** A run read from its run home, with a crashed one already recorded as `stopped / crashed`. */
 export interface StoredRun { runHome: string, state: RunState }
 
-function readRun(runHome: string): StoredRun | null {
-  const state = readState(runHome)
-  if (!state) return null
-  reconcileCrashed(runHome, state)
-  return { runHome, state }
+function readRun(runHome: string): ResolveResult | null {
+  const read = readCheckedState(runHome)
+  if (!read?.ok) return read
+  reconcileCrashed(runHome, read.state)
+  return { ok: true, runHome, state: read.state }
+}
+
+/** The folder of every repo's runs, one folder per repo key. */
+function buildHomeFolder(): string {
+  return join(homedir(), NAMES.homeFolder)
+}
+
+function listFolders(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []
+}
+
+/** Every run of every repo, newest first, with the repo key it is looked up by. */
+export function listAllRuns(): (StoredRun & { repoKey: string })[] {
+  const home = buildHomeFolder()
+  return listFolders(home)
+    .flatMap((repoKey) => listFolders(join(home, repoKey)).map((id) => ({ repoKey, read: readRun(join(home, repoKey, id)) })))
+    // A run a newer project-flow wrote can't be shown; naming it says why.
+    .flatMap(({ repoKey, read }) => read?.ok ? [{ repoKey, runHome: read.runHome, state: read.state }] : [])
+    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+}
+
+/** One run of any repo, by its repo key and run id. */
+export function lookUpRun(repoKey: string, runId: string): ResolveResult {
+  const isSegment = (s: string): boolean => s === basename(s) && !s.startsWith('.')
+  if (!isSegment(runId)) return { ok: false, errors: [`${NAMES.cli}: "${runId}" is not a run id`] }
+  if (!isSegment(repoKey)) return { ok: false, errors: [`${NAMES.cli}: "${repoKey}" is not a repo key`] }
+  return readRun(join(buildHomeFolder(), repoKey, runId)) ?? { ok: false, errors: [`${NAMES.cli}: no run "${runId}"`] }
 }
 
 /** Every run of this repo, newest first. */
 export function listRuns(repo: string): StoredRun[] {
-  const root = buildRunsRoot(repo)
-  return (existsSync(root) ? readdirSync(root) : [])
-    .map((id) => readRun(join(root, id)))
-    .filter((r): r is StoredRun => r !== null)
-    .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+  const repoKey = readRepoKey(repo)
+  return listAllRuns().filter((r) => r.repoKey === repoKey)
 }
 
 export type ResolveResult = ({ ok: true } & StoredRun) | { ok: false, errors: string[] }
 
 /** `<run>` is optional when the repo has exactly one unfinished run. */
 export function resolveRun(repo: string, runArg?: string): ResolveResult {
-  if (runArg) {
-    if (runArg !== basename(runArg) || runArg.startsWith('.')) return { ok: false, errors: [`${NAMES.cli}: "${runArg}" is not a run id`] }
-    const run = readRun(join(buildRunsRoot(repo), runArg))
-    return run ? { ok: true, ...run } : { ok: false, errors: [`${NAMES.cli}: no run "${runArg}"`] }
-  }
+  if (runArg) return lookUpRun(readRepoKey(repo), runArg)
   const runs = listRuns(repo)
   const unfinished = runs.filter((r) => r.state.status !== 'finished')
   if (unfinished.length === 1) return { ok: true, ...unfinished[0] }
