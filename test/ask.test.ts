@@ -388,3 +388,84 @@ nodes:
   assert.match(r.stdout, /A crash leaves Claude running: \*\*Today:\*\* Claude keeps working after a crash\./)
   assert.match(r.stdout, /Names are hard to change: Rename them now\?/)
 })
+
+const CHECKLIST_FLOW = GAPS_FLOW.replace('kind: gaps', 'kind: gaps\n    pr_checklist: true')
+
+/** The run's pull request as the PR script writes it, with a line the developer added by hand. */
+const PR_BODY = [
+  '## To do',
+  '',
+  '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+  '- [ ] **2. Names are hard to change.** Claude keeps working after a crash.',
+  '',
+  'A line the developer added by hand.',
+].join('\n')
+
+test('an ask that keeps the PR checklist writes each decision to the run branch\'s PR once the answer is in the run home', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }] })
+  repo.writeFlow('gaps', CHECKLIST_FLOW)
+  repo.openPr(PR_BODY)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+
+  answer(repo, 'gaps', 'run/decide-1', { answers: [null, 'Leave it as it is'] })
+  const r = repo.cli('resume', 'gaps')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **2. Names are hard to change.** Claude keeps working after a crash.',
+    '- [x] **2. Names are hard to change.** Claude keeps working after a crash.\n  **Decision:** Leave it as it is',
+  ))
+  assert.ok(repo.ghCalls().every((call) => call.startsWith('pr view pf/gaps') || call.startsWith('pr edit pf/gaps')), repo.ghCalls().join('\n'))
+})
+
+test('the PR checklist is never read back: a gap ticked by hand on GitHub has no decision, and its box is unticked again', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }] })
+  repo.writeFlow('gaps', CHECKLIST_FLOW)
+  repo.openPr(PR_BODY)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+  repo.openPr(PR_BODY.replace(
+    '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+    '- [x] **1. A crash leaves Claude running.** Claude keeps working after a crash.\n  **Decision:** Only warn me',
+  ))
+
+  answer(repo, 'gaps', 'run/decide-1', { answers: [null, 'Leave it as it is'] })
+  const r = repo.cli('resume', 'gaps')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(JSON.parse(readState(repo, 'gaps').nodes.decide.output!), [
+    { title: 'A crash leaves Claude running', answer: null },
+    { title: 'Names are hard to change', answer: 'Leave it as it is' },
+  ])
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **2. Names are hard to change.** Claude keeps working after a crash.',
+    '- [x] **2. Names are hard to change.** Claude keeps working after a crash.\n  **Decision:** Leave it as it is',
+  ))
+})
+
+test('a dry run of an ask that keeps the PR checklist never touches a PR', () => {
+  const repo = new TestRepo()
+  repo.write('gaps.json', JSON.stringify([GAP]))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'gaps')
+  repo.writeFlow('gaps', `
+run_branch: pf/gaps
+nodes:
+  - id: check_findings
+    shell: cat gaps.json
+    dry_run: run
+  - id: decide
+    kind: gaps
+    pr_checklist: true
+    ask: "{{check_findings.output}}"
+`)
+  repo.openPr(PR_BODY)
+
+  const r = repo.cli('start', 'gaps', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /ask: \*\*Today:\*\* Claude keeps working after a crash\. · stub answer/)
+  assert.deepEqual(repo.ghCalls(), [])
+  assert.equal(repo.prBody(), PR_BODY)
+})

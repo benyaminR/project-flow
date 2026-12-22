@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { buildSessionEnv } from './agent.ts'
+import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeChecklist, buildPrTarget, type ChecklistGap } from './checklist.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
@@ -455,6 +456,44 @@ function saveDraft(repo: string, id: string, questionId: string, draft: unknown)
   if (!Array.isArray(draft) || draft.length !== open.questions.length || !draft.every(isEntry)) return refuse(`A draft has one entry for each of the ${open.questions.length} questions: null, an answer or skipped.`)
   writeFileAtomically(buildDraftPath(run.runHome, questionId), JSON.stringify({ draft }, null, 2) + '\n')
   sendRuns()
+  if (open.prChecklist) {
+    const decisions = (draft as ({ answer?: string | string[], skipped?: true } | null)[]).map((e) => e?.answer ?? null)
+    void keepChecklistOf(run, questionId, buildChecklistGaps(open.questions, decisions)).catch(() => { /* written later, when the next refresh finds it unwritten */ })
+  }
+}
+
+/** The shell's environment for the calls to GitHub, read once; read again while the shell doesn't answer. */
+let ghEnvironment: Promise<Record<string, string> | null> | null = null
+
+/** The environment `gh` runs in: the shell's, so that it finds the developer's login. */
+async function readGhEnvironment(): Promise<NodeJS.ProcessEnv> {
+  ghEnvironment ??= readShellEnvironment()
+  const env = await ghEnvironment
+  if (env === null) ghEnvironment = null
+  return env ?? process.env
+}
+
+/** Writes a question's decisions to the run branch's PR checklist; one GitHub doesn't take yet is written later. */
+async function keepChecklistOf({ runHome, state }: StoredRun, questionId: string, gaps: ChecklistGap[]): Promise<void> {
+  keepChecklist(runHome, questionId, buildPrTarget(state), gaps, await readGhEnvironment())
+}
+
+/** How often a checklist GitHub didn't take is tried again. */
+const CHECKLIST_RETRY_MS = 5_000
+
+/** When each unwritten checklist was last tried, by run home and question id. */
+const checklistTried = new Map<string, number>()
+
+/** Writes each checklist GitHub didn't take yet, of a run or of an orchestrator that couldn't reach it. */
+function writeUnwrittenChecklists(runs: StoredRun[]): void {
+  for (const { runHome } of runs) {
+    for (const id of listUnwrittenChecklists(runHome)) {
+      const key = JSON.stringify([runHome, id])
+      if (Date.now() - (checklistTried.get(key) ?? 0) < CHECKLIST_RETRY_MS) continue
+      checklistTried.set(key, Date.now())
+      void readGhEnvironment().then((env) => writeChecklist(runHome, id, env)).catch(() => { /* tried again on a later refresh */ })
+    }
+  }
 }
 
 /** Writes a file whole, as it is read at any moment. */
@@ -528,6 +567,7 @@ function continueAfterReset(runs: (StoredRun & { repoKey: string })[]): void {
 function sendRuns(): void {
   const runs = listAllRuns()
   continueAfterReset(runs)
+  writeUnwrittenChecklists(runs)
   // An answer saved just as its run decided to wait is not lost: the run is continued with it.
   for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)

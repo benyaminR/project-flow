@@ -10,6 +10,7 @@ import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, con
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
+import { buildChecklistGaps, buildPrTarget, keepChecklist } from './checklist.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
@@ -908,7 +909,7 @@ async function runAsk(
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: 'ask' })
       return fail(`not rendered · ${built.error}`, built.error)
     }
-    writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, questions: built.questions })
+    writeQuestion(run, id, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
     store.writeState(state)
@@ -932,6 +933,9 @@ async function runAsk(
     target.earlierAnswers = [...target.earlierAnswers ?? [], sentBack]
     return fail(`not approved · ${comment}`, comment)
   }
+  // Plain code writes the decisions to the PR checklist while the run goes on; a PR GitHub won't take
+  // them for yet gets them later.
+  if (node.pr_checklist === true) keepChecklist(runHome, id, buildPrTarget(state), buildChecklistGaps(questions, answer.answers), process.env)
   nodeState.output = typeof node.ask === 'string'
     ? JSON.stringify(questions.map((q, i) => ({ title: q.title, answer: answer.answers[i] })))
     : typeof first === 'string' ? first : JSON.stringify(first)

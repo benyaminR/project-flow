@@ -112,8 +112,9 @@ Then take me through the gaps one at a time, in order. For each one:
 3. Give me two or three options, including leaving it as it is. Say what
    each one means for me. Recommend one.
 4. Wait for my answer. Don't change any code yet.
-5. Tick the gap in the PR description and add my decision under it:
-   fix it, leave it as it is, or not a real gap.
+5. Tick the gap in the PR description and add my decision under it, as
+   one indented line "  **Decision:** ...": fix it, leave it as it is, or
+   not a real gap. Change no other line.
 
 After the last gap, list my decisions and ask if you can start. Then:
 - Make the changes, keep them small, and add a test for each fix.

@@ -53,7 +53,7 @@ The user's answer to a gap: one of its options, or their own words. A skipped ga
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:
-The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and never reads it back.
+The list of gaps in the pull request's description, one box per gap with its decision under it. An ask node with `kind: gaps` and `pr_checklist: true` keeps it: plain code, without AI, ticks a decided gap on the run branch's pull request with its decision under it as soon as the decision is made, also while it is only a draft, changes the text when the decision changes, and leaves a skipped gap unticked. Only the gaps' own lines are touched; every other edit to the description stays. It is only ever written, never read back: what the run home holds is written over whatever a gap's lines say on GitHub. A decision GitHub can't take yet waits in the run home as `checklists/<item>/<node>-<n>.json` and is written later, by the helper; the run never waits for GitHub. A dry run never touches a pull request.
 _Avoid_: To-do list, task list
 
 **First comment**:
@@ -233,7 +233,7 @@ The name a run is addressed by: the flow name, followed by the run's required in
 _Avoid_: Job id, run name
 
 **Run home**:
-The folder that holds everything about one run outside the repo (`~/.project-flow/<repo key>/<run-id>/`): its state, event log, log folders, flow snapshot, run claim, and its questions and answers. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. Every run of every repo can be listed and looked up there, which is how the helper finds them. A run home from before repo keys, under `~/.project-flow/<repo>/`, is still listed, looked up and resumed where it is. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo key>/<run-id>/`): its state, event log, log folders, flow snapshot, run claim, its questions and answers, and the PR checklists GitHub doesn't have yet. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. Every run of every repo can be listed and looked up there, which is how the helper finds them. A run home from before repo keys, under `~/.project-flow/<repo>/`, is still listed, looked up and resumed where it is. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
 
 **Repo key**:
