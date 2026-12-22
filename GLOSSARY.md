@@ -185,8 +185,12 @@ The name a run is addressed by: the flow name, followed by the run's required in
 _Avoid_: Job id, run name
 
 **Run home**:
-The folder that holds everything about one run outside the repo (`~/.project-flow/<repo>/<run-id>/`): its state, event log, log folders and flow snapshot. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo key>/<run-id>/`): its state, event log, log folders, flow snapshot and run claim. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. Every run of every repo can be listed and looked up there, which is how the helper finds them. A run home from before repo keys, under `~/.project-flow/<repo>/`, is still listed, looked up and resumed where it is. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
+
+**Repo key**:
+The name of a repo's folder of run homes: the repo's folder name and a short hash of its full path, the same from its main checkout and its linked worktrees, so two repos with the same folder name stay apart.
+_Avoid_: Repo id, repo hash
 
 **Flow snapshot**:
 The copy of the flow file a run started with, kept in its run home as `flow.yaml`; resume refuses a flow that changed since, unless told to accept it, and the grid is drawn from it.
@@ -277,8 +281,12 @@ The part of the orchestrator that runs every child process (shell nodes, gate ch
 _Avoid_: Process manager, watchdog
 
 **Live run**:
-A run whose orchestrator is still alive; a second orchestrator on it is refused.
+A run whose orchestrator is still alive: another process holds its run claim, or it is running under the pid in its `run.json`. A second `start` or `resume` on it is refused with exit 2.
 _Avoid_: Active run, locked run
+
+**Run claim**:
+The `claim` file in the run home holding the pid of the orchestrator driving the run, taken before it reads the run and let go when it ends, so that two `resume`s at the same moment start one orchestrator. A claim whose orchestrator died blocks nothing: the next `resume` takes it over.
+_Avoid_: Run lock, run mutex
 
 **Stray**:
 A child process left behind by an orchestrator that died; it is killed before the run continues.

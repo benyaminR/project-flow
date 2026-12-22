@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TestRepo, waitFor } from './test-repo.ts'
 
@@ -334,4 +334,84 @@ nodes:
   const s = readState(repo)
   assert.equal(s.status, 'finished')
   assert.equal(s.nodes.units.items.a.nodes.implement.runs, 3)
+})
+
+const RESUMABLE_FLOW = (h: string) => `
+run_branch: pf/hello
+nodes:
+  - id: work
+    shell: 'if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; echo done > done.txt'
+`
+
+test('state.json carries its version, and a state written before versions is still resumed', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', RESUMABLE_FLOW(repo.home))
+  await startAndStop(repo)
+  const state = readState(repo)
+  assert.equal(state.version, 1)
+  delete state.version
+  writeFileSync(join(repo.runHome('hello'), 'state.json'), JSON.stringify(state))
+
+  const r = repo.cli('resume', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readState(repo).status, 'finished')
+  assert.equal(readState(repo).version, 1)
+})
+
+test('a state written by a newer project-flow is refused with exit 2 and a clear message, and left as it is', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', RESUMABLE_FLOW(repo.home))
+  await startAndStop(repo)
+  const newer = { ...readState(repo), version: 99 }
+  writeFileSync(join(repo.runHome('hello'), 'state.json'), JSON.stringify(newer))
+
+  const r = repo.cli('resume', 'hello')
+
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  assert.match(r.stderr, /run "hello" was written by a newer project-flow \(state version 99; this one reads up to 1\)/)
+  assert.deepEqual(readState(repo), newer)
+})
+
+test('two resumes at the same moment start one orchestrator; the other is refused with exit 2', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: work
+    shell: 'if [ ! -f ${h}/ready ]; then touch ${h}/ready; sleep 300; fi; echo x >> ${h}/resumed; while [ ! -f ${h}/go ]; do sleep 0.05; done'
+`)
+  await startAndStop(repo)
+
+  const resumes = [repo.spawnCli('resume', 'hello'), repo.spawnCli('resume', 'hello')]
+  const ended: number[] = []
+  resumes.forEach((r, n) => void r.done.then(() => ended.push(n)))
+  const resumedCount = (): number => existsSync(join(h, 'resumed')) ? readFileSync(join(h, 'resumed'), 'utf8').split('\n').length - 1 : 0
+  await waitFor('one resume to be refused, or both to run the node', () => ended.length > 0 || resumedCount() > 1)
+  writeFileSync(join(h, 'go'), '')
+  const results = await Promise.all(resumes.map((r) => r.done))
+
+  assert.deepEqual(results.map((r) => r.code).sort(), [0, 2], results.map((r) => r.stderr).join('\n'))
+  const refused = results.find((r) => r.code === 2)!
+  assert.match(refused.stderr, /run "hello" is live \(pid \d+\)/)
+  assert.equal(readFileSync(join(h, 'resumed'), 'utf8'), 'x\n', 'the node ran again once')
+  assert.equal(repo.runFile('hello', 'events.log').match(/resumed on/g)?.length, 1)
+  assert.equal(readState(repo).status, 'finished')
+})
+
+test('a claim left by a dead orchestrator doesn\'t block resume', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', RESUMABLE_FLOW(repo.home))
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  live.child.kill('SIGKILL')
+  await live.done
+  assert.ok(repo.runFileExists('hello', 'claim'), 'the dead orchestrator left its claim behind')
+
+  const r = repo.cli('resume', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readState(repo).status, 'finished')
+  assert.equal(repo.runFileExists('hello', 'claim'), false, 'the claim is let go once the run ends')
 })

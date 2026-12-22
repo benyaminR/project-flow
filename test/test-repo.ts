@@ -1,7 +1,8 @@
 // The one test seam: the real `project-flow` CLI run as a subprocess against a temp git repo,
 // with HOME pointed at a temp folder so the run home is isolated.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,13 +42,14 @@ export class TestRepo {
   /** Where the fake `claude` reads its script and records its sessions. */
   readonly claudeDir: string
 
-  constructor() {
+  /** `home` shares another test repo's HOME, and so its run homes. */
+  constructor({ home }: { home?: string } = {}) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'pf-test-')))
     this.dir = join(root, 'repo')
-    this.home = join(root, 'home')
+    this.home = home ?? join(root, 'home')
     this.claudeDir = join(root, 'claude')
     mkdirSync(this.dir)
-    mkdirSync(this.home)
+    mkdirSync(this.home, { recursive: true })
     mkdirSync(join(this.claudeDir, 'bin'), { recursive: true })
     const fake = join(this.claudeDir, 'bin', 'claude')
     writeFileSync(fake, `#!/bin/sh\nexec node --no-warnings=ExperimentalWarning '${FAKE_CLAUDE}' "$@"\n`)
@@ -140,8 +142,17 @@ export class TestRepo {
     return { child, done, stdout: () => stdout }
   }
 
+  /**
+   * The run home of this repo's run: the one under the home folder whose state names this repo, or,
+   * before it exists, where it will be: under the repo's name and a hash of its git folder.
+   */
   runHome(runId: string): string {
-    return join(this.home, NAMES.homeFolder, this.name, runId)
+    const root = join(this.home, NAMES.homeFolder)
+    for (const folder of existsSync(root) ? readdirSync(root) : []) {
+      const statePath = join(root, folder, runId, 'state.json')
+      if (existsSync(statePath) && JSON.parse(readFileSync(statePath, 'utf8')).repo === this.dir) return join(root, folder, runId)
+    }
+    return join(root, `${this.name}-${createHash('sha256').update(join(this.dir, '.git')).digest('hex').slice(0, 8)}`, runId)
   }
 
   runFile(runId: string, path: string): string {

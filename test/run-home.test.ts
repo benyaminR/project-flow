@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { TestRepo } from './test-repo.ts'
@@ -83,4 +83,59 @@ test('state.json records the run and every node', () => {
   assert.equal(state.nodes.first.status, 'done')
   assert.equal(state.nodes.second.status, 'done')
   assert.equal(state.nodes.second.output, 'out')
+})
+
+test('two repos with the same folder name in different places have separate runs', () => {
+  const first = new TestRepo()
+  const second = new TestRepo({ home: first.home })
+  assert.equal(first.name, second.name)
+  first.writeFlow('hello', FLOW)
+  second.writeFlow('hello', FLOW)
+
+  const a = first.cli('start', 'hello')
+  const b = second.cli('start', 'hello')
+
+  assert.equal(a.code, 0, a.stderr + a.stdout)
+  assert.equal(b.code, 0, b.stderr + b.stdout)
+  assert.notEqual(first.runHome('hello'), second.runHome('hello'))
+  assert.equal(JSON.parse(first.runFile('hello', 'state.json')).repo, first.dir)
+  assert.equal(JSON.parse(second.runFile('hello', 'state.json')).repo, second.dir)
+  assert.ok(first.git('worktree', 'list').includes(first.runHome('hello')), 'each run worktree belongs to its own repo')
+  assert.ok(second.git('worktree', 'list').includes(second.runHome('hello')))
+})
+
+test('each of two repos with the same folder name lists and looks up only its own runs', () => {
+  const first = new TestRepo()
+  const second = new TestRepo({ home: first.home })
+  first.writeFlow('hello', FLOW)
+  first.writeFlow('other', FLOW.replace('pf/hello', 'pf/other'))
+  second.writeFlow('hello', FLOW)
+  assert.equal(first.cli('start', 'other').code, 0)
+  assert.equal(second.cli('start', 'hello').code, 0)
+
+  const firstRuns = first.cli('runs')
+  const lookedUp = first.cli('status', 'hello')
+
+  assert.match(firstRuns.stdout, /other/)
+  assert.doesNotMatch(firstRuns.stdout, /hello/)
+  assert.equal(lookedUp.code, 2)
+  assert.match(lookedUp.stderr, /no run "hello"/)
+})
+
+test('a run home from before repo keys is still listed and looked up where it is', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const older = join(repo.home, NAMES.homeFolder, repo.name, 'hello')
+  renameSync(join(repo.runHome('hello'), '..'), join(older, '..'))
+  const state = JSON.parse(readFileSync(join(older, 'state.json'), 'utf8'))
+  delete state.version
+  delete state.repo
+  writeFileSync(join(older, 'state.json'), JSON.stringify(state))
+
+  const runs = repo.cli('runs')
+  const status = repo.cli('status', 'hello')
+
+  assert.match(runs.stdout, /hello/)
+  assert.equal(status.code, 0, status.stderr + status.stdout)
 })
