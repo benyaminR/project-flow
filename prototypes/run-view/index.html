@@ -1,0 +1,197 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: "How does the app show a running flow?" (issue 46). Double-click to open. All content is made up. Verdict: A (Graph) picked. -->
+<meta charset="utf-8"><title>PROTOTYPE · run view</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--card:#fff;--ink:#1c1c1e;--mut:#6d6d72;--faint:#a9a9ae;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#4b8a5f}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--faint:#74747a;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,system-ui,sans-serif;padding-bottom:110px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+.mut{color:var(--mut)}.wrap{max-width:1180px;margin:0 auto;padding:28px 32px}
+h1{font-size:22px;line-height:1.25;margin:0 0 4px;font-weight:650;text-wrap:balance}h2{font-size:13px;margin:0 0 10px;font-weight:600;color:var(--mut)}
+.ic{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;flex:none;border:1.5px solid var(--faint);color:var(--faint)}
+.ic.done{border-color:transparent;color:var(--ok);font-size:14px}.ic.running{border-color:var(--run);border-right-color:transparent;animation:sp 1.4s linear infinite}
+.ic.gaveup,.ic.asking{background:var(--you);border-color:var(--you);color:var(--bg);font-weight:700}.ic.held{border-style:dashed}
+@keyframes sp{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.ic.running{animation:none}}
+.act{display:inline-block;background:var(--you);color:var(--bg);font-weight:600;padding:7px 14px;border-radius:8px}
+.top{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+.t-running{color:var(--run)}.t-gaveup,.t-asking{color:var(--you)}
+/* step track */
+.track{display:flex;gap:3px}.track i{height:5px;flex:1;min-width:8px;border-radius:3px;background:var(--line)}.track i.done{background:var(--ok)}.track i.running{background:var(--run)}.track i.gaveup{background:var(--you)}
+/* detail */
+.det dl{margin:12px 0;display:grid;grid-template-columns:auto 1fr;gap:6px 14px}.det dt{color:var(--mut)}.det dd{margin:0}
+.st{list-style:none;margin:14px 0;padding:0}.st li{display:grid;grid-template-columns:22px 1fr auto;gap:8px;align-items:center;padding:4px 0}.st .pending{color:var(--faint)}
+.fail{background:var(--youbg);border-radius:8px;padding:10px 12px;margin:12px 0}.fail code{font-size:12px;display:block;margin:6px 0 0;white-space:pre-wrap}
+/* A */
+.A{display:grid;grid-template-columns:1fr;min-height:calc(100vh - 110px)}.A.open{grid-template-columns:minmax(0,1fr) 340px}.A .main{padding:28px 32px;min-width:0}
+.A aside{border-left:1px solid var(--line);background:var(--card);padding:28px 24px}
+.strip{display:flex;flex-wrap:wrap;gap:6px 18px;margin:18px 0 0;font-size:13px}.strip span{display:inline-flex;gap:6px;align-items:center;color:var(--mut)}.strip .cur{color:var(--ink);font-weight:600}
+.canvas{position:relative;overflow:auto hidden;margin-top:22px}.canvas svg.e{position:absolute;inset:0;pointer-events:none}
+.gn{position:absolute;display:flex;gap:9px;align-items:center;padding:0 11px;border-radius:10px;background:var(--card);border:1px solid var(--line);line-height:1.25;font-size:13px}
+.gn small{display:block;font-size:12px}.gn.done{background:transparent;color:var(--mut)}.gn.running{border-color:var(--run);background:var(--runbg)}.gn.gaveup,.gn.asking{border-color:var(--you);background:var(--youbg)}
+.gn.pending,.gn.held{color:var(--mut)}.gn.held{border-style:dashed;border-color:var(--you)}.gn.sel{box-shadow:0 0 0 2px var(--ink)}.dim{opacity:.25}
+/* B */
+.B{max-width:860px}.rows{position:relative;margin-top:22px}.rows svg{position:absolute;left:0;top:0;pointer-events:none}
+.row{display:grid;width:100%;grid-template-columns:22px minmax(0,1fr) 150px 170px;gap:10px;align-items:center;height:32px;padding-right:10px;border-radius:8px}
+.row:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}.row .ti{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row .r{text-align:right;font-size:13px;white-space:nowrap}
+.row.running,.row.gaveup,.row.asking{font-weight:600}.row.done .ti,.row.pending .ti,.row.held .ti{color:var(--mut)}
+.row.wide{grid-template-columns:22px minmax(0,1fr) auto}.row.wide .r{overflow:hidden;text-overflow:ellipsis;max-width:330px}
+.B .det{margin:4px 10px 14px 32px;padding:14px 18px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+/* C */
+.cols{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:28px;margin-top:22px;align-items:start}
+.need{background:var(--youbg);border-radius:12px;padding:16px 18px;margin-top:20px;display:flex;justify-content:space-between;align-items:center;gap:20px}
+.cd{display:block;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}.cd small{display:block;color:var(--mut);font-size:12px}
+.cd.running{padding:14px 16px}.cd.running b{font-size:15px}.cd.done{border:0;background:none;padding:3px 0;margin:0;color:var(--mut)}
+.lab{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:12px}.lab .done{color:var(--ok)}.lab .running{color:var(--run);font-weight:700}.lab .pending{color:var(--faint)}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);width:460px;max-width:92vw;padding:22px 24px}dialog::backdrop{background:#0006}
+/* D */
+.D{max-width:640px;margin:0 auto;padding:9vh 24px 40px}.D h1{font-size:34px;letter-spacing:-.02em;line-height:1.15}.D .sub{font-size:16px;color:var(--mut);margin:8px 0 0}
+.dots{margin:36px 0 30px;overflow-x:auto}.dots svg{display:block}.dots circle{cursor:pointer}.dots circle:focus-visible{outline:2px solid var(--run)}
+.nowl button{display:flex;width:100%;justify-content:space-between;gap:16px;padding:11px 0;border-top:1px solid var(--line);font-size:16px}
+/* prototype bar */
+#bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:#111;color:#fff;border-radius:14px;padding:6px 12px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:min(820px,96vw)}
+#bar div{display:flex;gap:2px;align-items:center;justify-content:center;flex-wrap:wrap}#bar button{padding:2px 7px;border-radius:7px;color:#fff}#bar button.on{background:#fff;color:#111}#bar input{flex:1;min-width:120px}
+</style>
+<div id="app"></div><dialog id="dlg"></dialog><div id="bar"></div>
+<script>
+// ---------- fake flows ----------
+const BODY=[['install',.6],['implement',14],['gate',3],['review',6],['review_gate',3],['merge',.3],['full_gate',5],['close_issue',.1]]
+const LOCKED=new Set(['merge','full_gate'])
+const I=(id,title,...deps)=>({id,title,deps})
+const POT=[I(101,'Sign up and log in'),I(102,'Recipe list on home',101),I(103,'Create a recipe',101),I(108,'Invite friends',101),I(104,'Recipe photos',103),I(105,'Search recipes',102),I(112,'Push notifications',108),I(106,'Save a recipe',102),I(107,'Shopping list',103),I(109,'Plan a potluck',103,108),I(110,'Who brings what',109),I(111,'Comments',102),I(113,'Potluck reminders',109,112),I(117,'Notification settings',112),I(114,'Import from a link',103),I(115,'Profile page',101),I(116,'Share a recipe link',102)]
+const AREAS=['Recipes','Friends','Potlucks','Shopping','Profile','Search','Alerts','Photos','Admin'],FEAT=['basics','list','editing','sharing','settings']
+const BIG=[];AREAS.forEach((a,k)=>FEAT.forEach((f,j)=>{const id=201+k*5+j,b=201+k*5;BIG.push(I(id,a+': '+f,...(j===0?(k?[201+Math.floor((k-1)/2)*5]:[]):j===4?[b+1,b+2]:j===3?[b+2]:[b])))}))
+const nodes=(...a)=>a.map(([id,dur,ask])=>({id,dur,ask}))
+const PRE=nodes(['tools',.1],['discover',.2],['install',1.5],['baseline',6]),POST=nodes(['spec_review',7],['naming_audit',4],['open_pr',.3])
+const RUNS={
+ small:{name:'Potluck, first slice',flow:'potluck-88',pre:PRE,items:POT.slice(0,6),post:POST,fails:{105:['gate']}},
+ main:{name:'Potluck',flow:'potluck-100',pre:PRE,items:POT,post:POST,fails:{112:['gate','gate','gate'],103:['gate'],109:['full_gate']}},
+ big:{name:'Potluck, everything',flow:'potluck-200',pre:PRE,items:BIG,post:POST,fails:{217:['gate','review_gate','gate'],206:['gate']}},
+ flat:{name:'Idea to spec',flow:'idea-to-spec',pre:nodes(['read_repo',2],['research',9],['ask_questions',12,true],['write_spec',8],['check_spec',1],['create_issues',1]),items:null,post:[],fails:{}},
+}
+const SCENES=[['Just started','small',22],['17 items, all fine','main',92],['One gave up, rest running','main',150],['Run waits for you','main',9999],['Finished','small',9999],['45 items','big',325],['No for-each','flat',7],['No for-each, asks you','flat',15]]
+// ---------- simulate each run once: every step gets a start and an end ----------
+function simulate(r){
+ let t=0;const seq=n=>{n.start=t;t+=n.dur;n.end=t}
+ r.pre=r.pre.map(n=>({...n}));r.post=r.post.map(n=>({...n}));r.pre.forEach(seq)
+ if(r.items){
+  let slot=0,holder=null;const queue=[],its=r.items=r.items.map((x,k)=>({...x,runs:[],waits:[],plan:plan(x,r.fails[x.id],k)})),by=r.by=Object.fromEntries(its.map(x=>[x.id,x]))
+  const dead=x=>x.gave||x.deps.some(d=>dead(by[d]))
+  while(!its.every(x=>x.end!=null||dead(x))){
+   for(const x of its)if(x.start==null&&slot<3&&x.deps.every(d=>by[d].end!=null&&!by[d].gave)){x.start=t;x.p=0;slot++}
+   for(const x of its){if(x.start==null||x.end!=null)continue
+    const s=x.plan[x.p];if(!x.cur){
+     if(LOCKED.has(s.id)&&holder!==x){if(!queue.includes(x)){queue.push(x)}if(holder||queue[0]!==x){if(!x.w)x.waits.push(x.w={from:t,to:1e9});continue}queue.shift();holder=x;x.lock=(x.lock||[]);x.lock.push({from:t,to:1e9})}
+     if(x.w){x.w.to=t;x.w=null}
+     x.runs.push(x.cur={id:s.id,start:t,end:t+s.dur,ok:s.ok})}
+    if(t>=x.cur.end-1e-6){x.cur.end=t;const ok=x.cur.ok;x.cur=null;x.p++
+     if(holder===x&&(!ok||s.id==='full_gate')){holder=null;x.lock.at(-1).to=t}
+     if(x.p>=x.plan.length){x.end=t;x.gave=!ok;slot--}}}
+   t+=.1}
+  r.gave=its.some(x=>x.gave)}
+ r.fe=t;if(!r.gave)r.post.forEach(seq);r.end=t
+}
+function plan(x,f=[],k){f=[...f];const out=[];let i=0,n=0;for(;;){const[id,d]=BODY[i];const jit=.7+((k*37+i*13)%10)/14
+ const ok=f[0]!==id;if(id==='implement')n++;out.push({id,dur:Math.max(.1,d*jit*(id==='implement'&&n>1?.5:1)),ok});if(ok){if(++i===BODY.length)return out}else{f.shift();if(n===3)return out;i=1}}}
+Object.values(RUNS).forEach(simulate)
+// ---------- the run at time t ----------
+const words=s=>s.replaceAll('_',' '),dur=m=>m<1?Math.max(1,Math.round(m*60))+'s':m<60?Math.floor(m)+'m':Math.floor(m/60)+'h '+String(Math.floor(m%60)).padStart(2,'0')+'m'
+const ord=n=>['','','2nd try','3rd try'][n]||n+'th try',CHECK={gate:'unit_tests',review_gate:'lint',full_gate:'integration_tests'}
+function snap(r,t){
+ t=Math.min(t,r.end);const S={r,t,items:null}
+ const tn=n=>n.start==null||t<n.start?{...n,status:'pending'}:t<n.end?{...n,status:n.ask?'asking':'running',text:dur(t-n.start)}:{...n,status:'done',text:dur(n.end-n.start)}
+ S.pre=r.pre.map(tn);S.post=r.post.map(tn);for(const n of[...S.pre,...S.post])n.title=words(n.id),n.top=true
+ if(r.items){
+  const by=S.by={};S.items=r.items.map(x=>by[x.id]={id:x.id,title:x.title,deps:x.deps,x,runs:x.runs.filter(q=>q.start<=t).map(q=>({...q,live:q.end>t})),status:x.start==null||t<x.start?'pending':x.end!=null&&t>=x.end?(x.gave?'gaveup':'done'):'running'})
+  const held=i=>i.deps.some(d=>by[d].status==='gaveup'||held(by[d]))
+  const holder=S.items.find(i=>(i.x.lock||[]).some(l=>l.from<=t&&t<l.to))
+  for(const i of S.items){
+   i.block=i.deps.map(d=>by[d]).filter(d=>d.status!=='done');i.next=S.items.filter(o=>o.deps.includes(i.id))
+   if(i.status==='pending'&&held(i))i.status='held'
+   const last=i.runs.at(-1);i.tries=i.runs.filter(q=>q.id==='implement').length
+   const pos=last?BODY.findIndex(b=>b[0]===last.id):-1
+   i.wait=i.status==='running'&&i.x.waits.some(w=>w.from<=t&&t<w.to)
+   i.at=i.wait?'merge':last?.id
+   i.steps=BODY.map(([id],k)=>({id,n:i.runs.filter(q=>q.id===id).length,time:i.runs.filter(q=>q.id===id).reduce((a,q)=>a+Math.min(q.end,t)-q.start,0),status:i.status==='done'||k<pos||(i.wait&&k===pos)?'done':k===pos?i.status:i.wait&&k===pos+1?'running':'pending'}))
+   i.text=i.status==='running'?(i.wait?'waiting to merge'+(holder&&holder!==i?', after '+holder.title:''):words(last.id)+' · '+dur(t-last.start)+(i.tries>1?' · '+ord(i.tries):'')):i.status==='gaveup'?'gave up at '+words(last.id):i.status==='held'?'held back by '+i.block.map(b=>b.title).join(', '):i.status==='pending'?(i.block.length?'after '+i.block.map(b=>b.title).join(', '):t<r.pre.at(-1).end?'':'ready to start'):dur(i.x.end-i.x.start)
+  }
+  const c=s=>S.items.filter(i=>i.status===s);S.run=c('running');S.gave=c('gaveup');S.done=c('done');S.pend=c('pending');S.held=c('held')}
+ S.tops=[...S.pre,...S.post];S.cur=S.tops.find(n=>n.status==='running'||n.status==='asking')
+ S.inItems=S.items&&t>=r.pre.at(-1).end&&t<r.fe
+ S.state=S.cur?.status==='asking'||(r.gave&&t>=r.end)?'waiting':t>=r.end?'finished':'running'
+ const n=S.items?.length,g=S.gave?.[0]
+ if(S.state==='finished')S.say=n?`Finished. All ${n} items are merged.`:'Finished.',S.sub=n?'Pull request 58 is open.':'6 issues created.'
+ else if(S.cur?.status==='asking')S.say='Waiting for your answers',S.sub='3 questions before the spec can be written.',S.btn='Answer'
+ else if(S.state==='waiting')S.say=`Needs you: ${g.title} gave up`,S.sub=`${S.done.length} of ${n} merged. ${S.held.length} more are held back by it. Nothing else can run.`,S.btn='See the problem'
+ else if(S.cur)S.say=`Working on ${S.cur.title}`,S.sub=n&&S.post.includes(S.cur)?`All ${n} items are merged. Nothing needs you.`:'Nothing needs you.'
+ else S.say=g?`${g.title} gave up. The rest keeps going.`:`${S.run.length} ${S.run.length===1?'item':'items'} in progress`,S.sub=`${S.done.length} of ${n} merged. `+(g?'It will need you once the run pauses.':'Nothing needs you.')
+ return S}
+// ---------- shared scraps ----------
+const ic=s=>`<span class="ic ${s}">${{done:'✓',gaveup:'!',asking:'?'}[s]||''}</span>`
+const track=i=>`<span class="track">${i.steps.map(s=>`<i class="${s.status}" title="${words(s.id)}"></i>`).join('')}</span>`
+const btn=S=>S.btn?`<button class="act" ${S.gave?.[0]?`data-item="${S.gave[0].id}"`:''}>${S.btn}</button>`:''
+const strip=S=>`<div class="strip">${S.pre.map(sp).join('')}${S.items?`<span class="${S.inItems?'cur':''}">${ic(S.done.length===S.items.length?'done':S.inItems?(S.gave.length&&!S.run.length?'gaveup':'running'):'pending')}items ${S.done.length}/${S.items.length}</span>`:''}${S.post.map(sp).join('')}</div>`
+const sp=n=>`<span class="${n.status==='running'||n.status==='asking'?'cur':''}">${ic(n.status)}${n.title}</span>`
+const names=a=>a.map(b=>b.title).join(', ')
+function detail(i,noTitle){return `<div class="det">${noTitle?'':`<h1 style="font-size:18px">${i.title}</h1>`}<div class="t-${i.status}">${i.status==='done'?'merged, took ':''}${i.text||''}</div>
+${i.status==='gaveup'?`<div class="fail">Tried 3 times. The last try failed <b>unit_tests</b>:<code>expected 1 notification, got 2 (invite accepted twice)</code></div>${ui.waiting?`<button class="act">Fix this</button>`:`<div class="mut">You can fix it once the run pauses.</div>`}`:''}
+<ul class="st">${i.steps.map(s=>`<li class="${s.status}">${ic(s.status)}<span>${words(s.id)}${s.n>1?` <span class="mut">ran ${s.n} times</span>`:''}</span><span class="mut">${s.n?dur(s.time):''}</span></li>`).join('')}</ul>
+<dl>${i.block.length?`<dt>Waits for</dt><dd>${names(i.block)}</dd>`:''}${i.next.length?`<dt>Then</dt><dd>${names(i.next)}</dd>`:''}</dl></div>`}
+function layout(S,W,H,GX,GY){const by=S.by,d={},cols=[];const dep=i=>d[i.id]??=i.deps.length?1+Math.max(...i.deps.map(x=>dep(by[x]))):0
+ S.items.forEach(i=>(cols[dep(i)]??=[]).push(i));const pos={},hmax=Math.max(...cols.map(c=>c.length))*(H+GY)-GY
+ cols.forEach((c,k)=>{if(k)c.sort((a,b)=>m(a)-m(b));const off=(hmax-(c.length*(H+GY)-GY))/2;c.forEach((i,j)=>pos[i.id]={x:k*(W+GX),y:off+j*(H+GY)})})
+ function m(i){return i.deps.reduce((s,x)=>s+pos[x].y,0)/i.deps.length}
+ return{pos,w:cols.length*(W+GX)-GX,h:hmax}}
+const edge=(a,b,c,dim)=>`<path d="M${a.x} ${a.y}C${(a.x+b.x)/2} ${a.y} ${(a.x+b.x)/2} ${b.y} ${b.x} ${b.y}" fill="none" stroke="${c}" stroke-width="1.5" class="${dim}"/>`
+// ---------- A: dependency graph, item in a side panel ----------
+function A(S){const sel=S.by?.[ui.item];let g
+ if(S.items){const W=182,H=48,L=layout(S,W,H,52,12);const near=sel&&new Set([sel.id,...sel.deps,...sel.next.map(n=>n.id)])
+  g=`<div class="canvas" style="height:${L.h+24}px"><svg class="e" width="${L.w}" height="${L.h+4}">${S.items.flatMap(i=>i.deps.map(d=>{const a=L.pos[d],b=L.pos[i.id],p=S.by[d];return edge({x:a.x+W,y:a.y+H/2+2},{x:b.x,y:b.y+H/2+2},p.status==='gaveup'?'var(--you)':'var(--edge)',sel&&d!==sel.id&&i.id!==sel.id?'dim':'')})).join('')}</svg>
+  ${S.items.map(i=>`<button data-item="${i.id}" class="gn ${i.status} ${sel===i?'sel':near&&!near.has(i.id)?'dim':''}" style="left:${L.pos[i.id].x+0}px;top:${L.pos[i.id].y+2}px;width:${W}px;height:${H}px">${ic(i.status)}<span>${i.title}${i.status==='running'||i.status==='gaveup'?`<small class="t-${i.status}">${i.wait?'waiting to merge':i.text}</small>`:''}</span></button>`).join('')}</div>`
+ }else g=`<div class="canvas" style="height:${S.tops.length*68}px"><svg class="e" width="300" height="${S.tops.length*68}">${S.tops.slice(1).map((_,k)=>`<path d="M110 ${k*68+50}V${k*68+70}" stroke="var(--edge)" stroke-width="1.5"/>`).join('')}</svg>${S.tops.map((n,k)=>`<div class="gn ${n.status}" style="left:2px;top:${k*68+2}px;width:220px;height:48px">${ic(n.status)}<span>${n.title}${n.status==='running'||n.status==='asking'?`<small class="t-${n.status}">${n.status==='asking'?'waiting for your answers':n.text}</small>`:''}</span></div>`).join('')}</div>`
+ return `<div class="A ${sel?'open':''}"><div class="main"><div class="top"><div><h1>${S.say}</h1><div class="mut">${S.sub}</div></div>${btn(S)}</div>${S.items?strip(S):''}${g}</div>${sel?`<aside><button data-close class="mut" style="float:right">Close</button>${detail(sel)}</aside>`:''}</div>`}
+// ---------- B: one list top to bottom, dependency lines in the margin, item opens in place ----------
+function B(S){
+ const topRow=n=>`<div class="row wide ${n.status}">${ic(n.status)}<span class="ti">${n.title}</span><span class="r t-${n.status}">${n.status==='asking'?'waiting for your answers':n.text||''}</span></div>`
+ const fold=(a,l)=>a.every(n=>n.status==='done')&&S.items?`<div class="row wide done">${ic('done')}<span class="ti">${l}</span><span class="r mut">${names(a)}</span></div>`:a.map(topRow).join('')
+ let mid='';if(S.items){const G=74,ord=[...S.items],idx={};let y=0;ord.forEach(i=>{idx[i.id]=y+16;y+=32+(ui.item===i.id?ui.dh||0:0)})
+  mid=`<div class="rows" style="padding-left:${G}px;margin:8px 0"><svg width="${G}" height="${y}">${ord.flatMap(i=>i.deps.map(d=>{const a=idx[d],b=idx[i.id],h=Math.min(G-6,10+Math.abs(b-a)/9),p=S.by[d],hot=ui.item===i.id||ui.item===d;return `<path d="M${G-2} ${a}C${G-h*1.3} ${a} ${G-h*1.3} ${b} ${G-2} ${b}" fill="none" stroke="${hot?'var(--ink)':p.status==='gaveup'?'var(--you)':p.status==='done'?'var(--line)':'var(--faint)'}" stroke-width="1.5"/>`})).join('')}</svg>
+  ${ord.map(i=>`<button class="row ${i.status}" data-item="${i.id}">${ic(i.status)}<span class="ti">${i.title}</span>${i.status==='running'||i.status==='gaveup'?track(i)+`<span class="r t-${i.status}">${i.wait?'waiting to merge':words(i.at)+(i.status==='running'?' · '+i.text.split(' · ').slice(1).join(' · '):' failed')}</span>`:`<span class="r mut" style="grid-column:3/5;overflow:hidden;text-overflow:ellipsis;font-weight:400">${i.text}</span>`}</button>${ui.item===i.id?detail(i,1):''}`).join('')}</div>`}
+ return `<div class="wrap B"><div class="top"><div><h1>${S.say}</h1><div class="mut">${S.sub}</div></div>${btn(S)}</div><div style="margin-top:22px">${fold(S.pre,'Setup')}</div>${mid}<div>${S.post.map(topRow).join('')}</div></div>`}
+// ---------- C: board. what needs you, what waits, what is worked on, what is merged ----------
+function C(S){const it=S.items||S.tops,f=(...s)=>it.filter(i=>s.includes(i.status)),stuck=f('gaveup','asking')
+ const w=f('pending','held'),r=S.items&&S.cur?[...f('running'),S.cur]:f('running'),d=f('done'),pick=i=>i.top?'':`data-item="${i.id}"`
+ return `<div class="wrap"><h1>${S.r.name}</h1><div class="mut">${S.state==='finished'?S.say+' '+S.sub:`${d.length} of ${it.length} done, ${dur(S.t)} so far`}</div>
+ ${stuck.map(i=>`<div class="need"><div><b>${i.top?'Waiting for your answers':i.title+' gave up'}</b><div>${i.top?'3 questions before the spec can be written.':(S.state==='waiting'?'The run is waiting for you to fix it.':'Nothing to do yet. It will need you once the run pauses.')+(S.held.length?' Held back: '+names(S.held)+'.':'')}</div></div>${S.state==='waiting'?btn(S):`<button ${pick(i)}><u>Details</u></button>`}</div>`).join('')}
+ ${S.items?strip(S):''}<div class="cols"><section><h2>Waiting (${w.length})</h2>${w.map(i=>`<button class="cd" ${pick(i)}>${i.title}<small>${i.text||''}</small></button>`).join('')}</section>
+ <section><h2>Working (${r.length})</h2>${r.map(i=>`<button class="cd running" ${pick(i)}><b>${i.title}</b><small>${i.text}</small>${i.steps?`<span class="lab">${i.steps.map(s=>`<span class="${s.status}">${s.status==='done'?'✓ ':''}${words(s.id)}${s.n>1?' ×'+s.n:''}</span>`).join('')}</span>`:''}</button>`).join('')}</section>
+ <section><h2>Done (${d.length})</h2>${d.map(i=>`<button class="cd done" ${pick(i)}>✓ ${i.title}</button>`).join('')}</section></div></div>`}
+// ---------- D: one sentence, a tiny graph of dots, and only what is moving. An item takes over the page ----------
+function D(S){const sel=S.by?.[ui.item];if(sel)return `<div class="D" style="padding-top:28px"><button data-close class="mut">‹ ${S.r.name}</button><div style="height:22px"></div>${detail(sel)}</div>`
+ const col={done:'var(--ok)',running:'var(--run)',gaveup:'var(--you)',asking:'var(--you)',pending:'var(--bg)',held:'var(--bg)'},R=8
+ const dot=(i,p)=>`<circle ${i.top?'':`data-item="${i.id}" tabindex="0"`} cx="${p.x+R+3}" cy="${p.y+R+3}" r="${i.status==='running'||i.status==='gaveup'||i.status==='asking'?R+1:R-2}" fill="${col[i.status]}" stroke="${i.status==='held'?'var(--you)':i.status==='pending'?'var(--faint)':'none'}" stroke-width="1.5" ${i.status==='held'?'stroke-dasharray="3 2"':''}><title>${i.title}${i.text?': '+i.text:''}</title></circle>`
+ let g;if(S.items){const L=layout(S,16,16,Math.min(110,90),10);g=`<svg width="${L.w+8}" height="${L.h+8}">${S.items.flatMap(i=>i.deps.map(d=>{const a=L.pos[d],b=L.pos[i.id];return edge({x:a.x+R+3,y:a.y+R+3},{x:b.x+R+3,y:b.y+R+3},S.by[d].status==='gaveup'?'var(--you)':'var(--edge)','')})).join('')}${S.items.map(i=>dot(i,L.pos[i.id])).join('')}</svg>`}
+ else g=`<svg width="${S.tops.length*70}" height="24"><path d="M11 11H${(S.tops.length-1)*70+11}" stroke="var(--edge)" stroke-width="1.5"/>${S.tops.map((n,k)=>dot(n,{x:k*70,y:0})).join('')}</svg>`
+ const list=S.items?[...S.gave,...S.run]:[];if(S.cur)list.push(S.cur)
+ return `<div class="D"><h1>${S.say}</h1><p class="sub">${S.sub}</p>${S.btn?`<p style="margin:20px 0 0">${btn(S)}</p>`:''}<div class="dots">${g}</div><div class="nowl">${S.state==='finished'?'':list.map(i=>`<button ${i.top?'':`data-item="${i.id}"`}><span>${i.title}</span><span class="t-${i.status}">${i.wait?'waiting to merge':i.status==='asking'?'your turn':i.text}</span></button>`).join('')}</div></div>`}
+// ---------- prototype shell ----------
+const V={A:[A,'Graph'],B:[B,'List with lines'],C:[C,'Board'],D:[D,'One sentence']},ui={v:'A',s:2,t:0,item:null,play:false}
+function read(){const p=new URLSearchParams(location.hash.slice(1));ui.v=V[p.get('variant')]?p.get('variant'):'A';ui.s=SCENES[p.get('scene')]?+p.get('scene'):2;ui.t=Math.min(SCENES[ui.s][2],RUNS[SCENES[ui.s][1]].end);ui.item=null}
+const go=(v,s)=>{location.hash=`variant=${v}&scene=${s}`}
+function draw(){const r=RUNS[SCENES[ui.s][1]],S=snap(r,ui.t),app=document.getElementById('app'),dlg=document.getElementById('dlg')
+ const sx=document.querySelector('.canvas,.dots')?.scrollLeft||0
+ ui.waiting=S.state==='waiting';ui.dh=0;app.innerHTML=V[ui.v][0](S);if(ui.v==='B'&&ui.item){const e=app.querySelector('.B .det');if(e){ui.dh=e.offsetHeight+18;app.innerHTML=B(S)}}
+ const c=document.querySelector('.canvas,.dots');if(c)c.scrollLeft=sx
+ if(ui.v==='C'&&ui.item){dlg.innerHTML=`<button data-close class="mut" style="float:right">Close</button>`+detail(S.by[ui.item]);if(!dlg.open)dlg.showModal()}else if(dlg.open)dlg.close()}
+function bar(){const r=RUNS[SCENES[ui.s][1]];document.getElementById('bar').innerHTML=`<div><button data-step="-1" aria-label="Previous variant">←</button>${Object.entries(V).map(([k,[,n]])=>`<button data-v="${k}" class="${k===ui.v?'on':''}">${k} ${n}</button>`).join('')}<button data-step="1" aria-label="Next variant">→</button></div><div style="margin-top:2px">${SCENES.map((s,k)=>`<button data-s="${k}" class="${k===ui.s?'on':''}">${s[0]}</button>`).join('')}</div><div style="margin-top:2px"><button data-play>${ui.play?'Pause':'Play'}</button><input type="range" aria-label="Time in the run" min="0" max="${r.end}" step="0.1" value="${ui.t}"></div>`}
+const step=n=>{const k=Object.keys(V);go(k[(k.indexOf(ui.v)+n+k.length)%k.length],ui.s)}
+addEventListener('hashchange',()=>{read();draw();bar();scrollTo(0,0)})
+addEventListener('click',e=>{const b=e.target.closest('[data-item],[data-close],[data-v],[data-s],[data-step],[data-play]');if(!b)return;const d=b.dataset
+ if(d.v)go(d.v,ui.s);else if(d.s)go(ui.v,d.s);else if(d.step)step(+d.step);else if('play'in d){ui.play=!ui.play;bar()}else{ui.item='close'in d||ui.item==d.item?null:+d.item;draw();document.querySelector('.gn.sel')?.scrollIntoView({block:'nearest',inline:'nearest'})}})
+document.getElementById('dlg').addEventListener('close',()=>{ui.item=null})
+addEventListener('input',e=>{if(e.target.type==='range'){ui.t=+e.target.value;if(ui.item&&!RUNS[SCENES[ui.s][1]].by)ui.item=null;draw()}})
+addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1);if(e.key==='Enter'&&e.target.matches('circle'))e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))})
+setInterval(()=>{if(!ui.play)return;const r=RUNS[SCENES[ui.s][1]];ui.t=Math.min(r.end,ui.t+.4);if(ui.t>=r.end){ui.play=false;bar()}draw();document.querySelector('#bar input').value=ui.t},250)
+read();draw();bar()
+</script>
