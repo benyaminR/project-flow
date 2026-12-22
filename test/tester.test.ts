@@ -1,0 +1,296 @@
+// The tester: a `test` node walks the approved test paths in the real app on an iOS simulator, on video,
+// and only reports. The simulator tools are fakes first on PATH: `xcrun` and `agent-device`.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { RunState } from '../src/store.ts'
+import { isAlive, TestRepo, waitFor } from './test-repo.ts'
+
+const readState = (repo: TestRepo, runId: string): RunState => JSON.parse(repo.runFile(runId, 'state.json'))
+
+/** A flow whose `test` node walks `testPaths`, which its first node keeps in the run home. */
+function writeTesterFlow(repo: TestRepo, testPaths: unknown, extra = ''): void {
+  repo.write('test-paths.json', JSON.stringify(testPaths))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'test paths')
+  repo.writeFlow('tests', `
+run_branch: pf/tests
+nodes:
+  - id: paths
+    shell: "cp test-paths.json {{run.home}}/test-paths.json"
+  - id: test
+    label: Test
+    test: Walk the test path.
+    start_app: Read the test setup.
+    test_paths: "{{run.home}}/test-paths.json"
+${extra}`)
+}
+
+/** A repo with a git-ignored `.env` in the developer's checkout, and the simulator fakes. */
+function newTesterRepo(): TestRepo {
+  const repo = new TestRepo()
+  repo.write('.gitignore', '.env\n')
+  repo.write('.env', 'API=http://localhost:3000\n')
+  repo.fakeSimulator()
+  return repo
+}
+
+
+/** The start session's answer: how to build the app, and which git-ignored files to copy in. The build keeps the `.env` it saw in `built-env`. */
+const startApp = (repo: TestRepo): string => JSON.stringify({
+  copy: ['.env'], build: `mkdir -p build/Shop.app && cat .env > ${join(repo.claudeDir, 'built-env')}`, app: 'build/Shop.app', bundle: 'com.example.shop',
+})
+
+/** A fake session that writes `content` to `file` in the folder the tester gave it. */
+const writesInTestFolder = (file: string, content: string): { run: string } => ({
+  run: `printf '%s' '${content}' > "$PROJECT_FLOW_TEST_DIR/${file}"`,
+})
+
+const EXPORT_PATH = {
+  id: 'export-orders', title: 'Export your orders', needs: 'Signed in as the test customer.',
+  steps: [{ do: 'Open Orders', see: 'Your two orders' }, { do: 'Tap Export', see: 'A CSV file with two rows' }],
+}
+
+test('a test path is walked in a Release build on the newest iOS, on one iPhone in light mode, and reported', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    { run: `started=$(cat '${join(repo.claudeDir, 'record-started')}'); printf '{"steps":[{"step":1,"result":"passed","retried":false,"started_at":%s},{"step":2,"result":"passed","retried":true,"started_at":%s}],"mismatches":[]}' "$((started + 3))" "$((started + 12))" > "$PROJECT_FLOW_TEST_DIR/report.json"` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const xcrun = repo.simulatorCalls('xcrun')
+  assert.ok(xcrun.some((c) => /^simctl create .+ com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-17 com\.apple\.CoreSimulator\.SimRuntime\.iOS-27-3$/.test(c)), xcrun.join('\n'))
+  assert.ok(xcrun.includes('simctl boot FAKE-UDID'))
+  assert.ok(xcrun.includes('simctl ui FAKE-UDID appearance light'))
+  // A Release build of the run branch, with the git-ignored file the test setup names copied in.
+  const install = xcrun.find((c) => c.startsWith('simctl install FAKE-UDID '))!
+  assert.ok(install, xcrun.join('\n'))
+  assert.match(install, /\/build\/Shop\.app$/)
+  assert.equal(readFileSync(join(repo.claudeDir, 'built-env'), 'utf8'), 'API=http://localhost:3000\n')
+
+  const [start, walk] = repo.claudeSessions()
+  assert.match(start.prompt, /Read the test setup\./)
+  assert.match(walk.prompt, /Walk the test path\./)
+  assert.match(walk.prompt, /Export your orders/)
+  assert.match(walk.prompt, /FAKE-UDID/)
+  const report = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output)
+  const [path] = report.paths
+  assert.equal(path.id, 'export-orders')
+  assert.equal(path.result, 'passed')
+  assert.deepEqual(path.steps.map((s: { result: string, retried: boolean }) => [s.result, s.retried]), [['passed', false], ['passed', true]])
+  assert.ok(path.steps[1].video_at >= 11 && path.steps[1].video_at <= 12, String(path.steps[1].video_at))
+  assert.equal(readFileSync(path.video, 'utf8'), 'video\n')
+  // The session's own state folder, and the recording stopped once it ended.
+  const device = repo.simulatorCalls('agent-device').filter((c) => c.startsWith(walk.env.AGENT_DEVICE_STATE_DIR + ' '))
+  assert.ok(walk.env.AGENT_DEVICE_STATE_DIR)
+  assert.deepEqual(device.map((c) => c.split(' ').slice(1, 3).join(' ')).slice(-3), ['record stop', 'close', 'daemon stop'])
+  // Nothing is left: the simulator is gone.
+  assert.ok(xcrun.includes('simctl delete FAKE-UDID'))
+})
+
+/** A walk session that reports every step of `path` passed. */
+const passesEveryStep = (steps: number): { run: string } => writesInTestFolder('report.json', JSON.stringify({
+  steps: Array.from({ length: steps }, (_, i) => ({ step: i + 1, result: 'passed', retried: false })), mismatches: [],
+}))
+
+test('before the first path a tap is shown to arrive; if not, the simulator is restarted and tried again', () => {
+  const repo = newTesterRepo()
+  // The first tap is lost; the restart makes taps arrive again.
+  writeFileSync(join(repo.claudeDir, 'taps-lost'), '')
+  const xcrun = join(repo.claudeDir, 'bin', 'xcrun')
+  writeFileSync(xcrun, readFileSync(xcrun, 'utf8').replace('exit 0\n', `[ "$1 $2" = "simctl shutdown" ] && rm -f '${join(repo.claudeDir, 'taps-lost')}'\nexit 0\n`))
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const calls = repo.simulatorCalls('xcrun')
+  const restart = calls.indexOf('simctl shutdown FAKE-UDID')
+  assert.ok(restart > 0 && calls[restart + 1] === 'simctl boot FAKE-UDID', calls.join('\n'))
+  const presses = repo.simulatorCalls('agent-device').filter((c) => / press /.test(c))
+  assert.equal(presses.length, 2)
+  assert.match(repo.runFile('tests', 'events.log'), /a tap did not arrive · restarting the simulator/)
+  const report = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output)
+  assert.equal(report.paths[0].result, 'passed')
+})
+
+test('when taps still don\'t arrive after the restart, every path is not tested, with the reason', () => {
+  const repo = newTesterRepo()
+  writeFileSync(join(repo.claudeDir, 'taps-lost'), '')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo))] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeSessions().length, 1)
+  const report = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output)
+  assert.equal(report.paths[0].result, 'not-tested')
+  assert.match(report.paths[0].not_tested_because, /taps don't arrive on the simulator, also after a restart/)
+})
+
+test('a path that can\'t be finished is not tested, with the reason, and the next one goes on', () => {
+  const repo = newTesterRepo()
+  const signIn = { id: 'sign-in', title: 'Sign in as an admin', needs: 'An admin login.', missing: ['an admin login'], steps: [{ do: 'Sign in', see: 'The admin page' }] }
+  const search = { id: 'search', title: 'Search orders', needs: 'Two orders.', steps: [{ do: 'Type 42', see: 'Order 42' }] }
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH, signIn, search] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    { result: 'failure', text: 'the session crashed' },
+    passesEveryStep(1),
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const report = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output)
+  assert.deepEqual(report.paths.map((p: { id: string, result: string }) => [p.id, p.result]), [['export-orders', 'not-tested'], ['sign-in', 'not-tested'], ['search', 'passed']])
+  assert.match(report.paths[0].not_tested_because, /the session ended with failure/)
+  assert.match(report.paths[1].not_tested_because, /needs an admin login, which the test setup doesn't have/)
+  // The path that needs what is missing gets no session; the one whose session failed still had its video finished.
+  assert.equal(repo.claudeSessions().length, 3)
+  const first = repo.claudeSessions()[1].env.AGENT_DEVICE_STATE_DIR
+  assert.ok(repo.simulatorCalls('agent-device').includes(`${first} record stop`))
+})
+
+test('the backend the test setup names runs while the paths are walked, with its test data, and nothing is left running after', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = { ...JSON.parse(startApp(repo)), backend: `echo $$ > ${d}/backend.pid; exec sleep 600`, ready: `test -s ${d}/backend.pid`, seed: `echo seeded > ${d}/seeded` }
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', JSON.stringify(start)),
+    { run: `kill -0 "$(cat ${d}/backend.pid)" && cat ${d}/seeded > "$PROJECT_FLOW_TEST_DIR/seen" && printf '{"steps":[{"step":1,"result":"passed"},{"step":2,"result":"passed"}]}' > "$PROJECT_FLOW_TEST_DIR/report.json"` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const report = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output)
+  assert.equal(report.paths[0].result, 'passed')
+  assert.equal(isAlive(Number(readFileSync(join(d, 'backend.pid'), 'utf8'))), false)
+})
+
+test('only one run tests at a time on a Mac: the next one waits until the tester is free', async () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+  // Another run, alive, is testing on this Mac.
+  const lock = join(repo.home, '.project-flow', 'tester.lock')
+  mkdirSync(join(repo.home, '.project-flow'), { recursive: true })
+  writeFileSync(lock, String(process.pid))
+
+  const live = repo.spawnCli('start', 'tests')
+  await waitFor('the run to wait for the tester', () => repo.runFileExists('tests', 'events.log') && /test#1 +wait +another run is testing on this Mac/.test(repo.runFile('tests', 'events.log')))
+  assert.equal(repo.simulatorCalls('xcrun').length, 0)
+  rmSync(lock)
+  const r = await live.done
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output).paths[0].result, 'passed')
+  // The tester is free again once the run is done.
+  assert.equal(existsSync(lock), false)
+})
+
+test('a run stopped while a path is walked leaves nothing running: the video is finished, the backend stopped and the simulator gone', { timeout: 60_000 }, async () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = { ...JSON.parse(startApp(repo)), backend: `echo $$ > ${d}/backend.pid; exec sleep 600` }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), { isHanging: true }] })
+
+  const live = repo.spawnCli('start', 'tests')
+  await waitFor('the walk session to hang', () => existsSync(join(d, 'hang-1.pid')))
+  live.child.kill('SIGINT')
+  const r = await live.done
+
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+  assert.equal(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.status, 'interrupted')
+  const walk = repo.claudeSessions()[1].env.AGENT_DEVICE_STATE_DIR
+  const device = repo.simulatorCalls('agent-device')
+  for (const call of ['record stop', 'close', 'daemon stop --clean']) assert.ok(device.includes(`${walk} ${call}`), device.join('\n'))
+  assert.ok(repo.simulatorCalls('xcrun').includes('simctl delete FAKE-UDID'))
+  assert.equal(isAlive(Number(readFileSync(join(d, 'backend.pid'), 'utf8'))), false)
+  assert.equal(isAlive(Number(readFileSync(join(d, 'hang-1.pid'), 'utf8'))), false)
+  assert.equal(existsSync(join(repo.home, '.project-flow', 'tester.lock')), false)
+})
+
+test('screens are compared with their design; without a design, only whether things work is checked', () => {
+  const repo = newTesterRepo()
+  const design = join(repo.home, 'orders.html')
+  writeFileSync(design, '<h1>Orders</h1>')
+  writeFileSync(join(repo.home, 'design.json'), JSON.stringify({ screens: [{ id: 'orders', title: 'Orders', file: design, from: 'picked' }, { id: 'cart', title: 'Cart', file: null, from: 'agents' }] }))
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] }, `    design: "${join(repo.home, 'design.json')}"\n`)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const walk = repo.claudeSessions()[1].prompt
+  assert.ok(walk.includes(`Orders: ${design}`), walk)
+  assert.match(walk, /Cart: no design; check only whether it works/)
+
+  const plain = newTesterRepo()
+  writeTesterFlow(plain, { test_paths: [EXPORT_PATH] })
+  plain.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(plain)), passesEveryStep(2)] })
+  assert.equal(plain.cli('start', 'tests').code, 0)
+  assert.match(plain.claudeSessions()[1].prompt, /There is no design: check only whether things work\./)
+})
+
+test('a dry run prints the tester and touches no simulator', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+
+  const r = repo.cli('start', 'tests', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /STUBBED .*test .*tester: walk the test paths in .*test-paths\.json/)
+  assert.deepEqual(repo.simulatorCalls('xcrun'), [])
+  assert.deepEqual(repo.claudeSessions(), [])
+})
+
+test('a mismatch is reported with its kind, what was expected and seen, its screenshot and where the difference is in both pictures', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const where = { app: { x: 10, y: 120, width: 370, height: 44 }, design: { x: 12, y: 118, width: 366, height: 44 } }
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    writesInTestFolder('report.json', JSON.stringify({
+      steps: [{ step: 1, result: 'mismatch', retried: true }, { step: 2, result: 'not-tested', not_tested_because: 'Export is missing, as step 1 showed' }],
+      mismatches: [{ step: 1, kind: 'differs-from-design', expected: 'The heading "Your orders"', seen: 'The heading "Orders"', screenshot: 'step-1.png', design: '/designs/orders.html', where }],
+    })),
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [path] = JSON.parse(JSON.parse(repo.runFile('tests', 'state.json')).nodes.test.output).paths
+  assert.equal(path.result, 'mismatch')
+  assert.deepEqual(path.steps.map((s: { result: string, retried: boolean, not_tested_because?: string }) => [s.result, s.retried, s.not_tested_because]), [['mismatch', true, undefined], ['not-tested', false, 'Export is missing, as step 1 showed']])
+  const [mismatch] = path.mismatches
+  assert.equal(mismatch.kind, 'differs-from-design')
+  assert.equal(mismatch.expected, 'The heading "Your orders"')
+  assert.equal(mismatch.seen, 'The heading "Orders"')
+  assert.equal(mismatch.screenshot, join(repo.runHome('tests'), 'tests', 'test-1', 'path-1', 'step-1.png'))
+  assert.deepEqual(mismatch.where, where)
+  // The report is kept in the run home too.
+  assert.deepEqual(JSON.parse(repo.runFile('tests', 'tests/test-1/report.json')).paths[0].mismatches, path.mismatches)
+})
+
+test('with nothing to test, the tester is skipped and says why', () => {
+  const repo = new TestRepo()
+  writeTesterFlow(repo, { test_paths: [], no_test_paths: 'This plan changes no screen.' })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readState(repo, 'tests').nodes.test.status, 'skipped')
+  assert.match(repo.runFile('tests', 'events.log'), /test#1 +skip +nothing to test · This plan changes no screen\./)
+  assert.deepEqual(repo.claudeSessions(), [])
+})

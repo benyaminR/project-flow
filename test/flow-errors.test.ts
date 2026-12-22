@@ -870,3 +870,27 @@ nodes:
   - { id: approve, ask: { question: "Merge?" }, kind: changes, gaps: decide, retry_from: fix, pr_merge: nope }
 `, /node "approve": pr_merge: no gate named "nope"/)
 })
+
+test('a test node needs its test paths, runs once per run, and is never a handler', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: test, test: Walk it., start_app: Start it. }
+`, /node "test": a test node needs test_paths, the JSON file with the test paths/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo '[]'" }
+  - id: each
+    for_each: "{{list.output}}"
+    nodes:
+      - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json }
+`, /node "test": a test node runs once per run, so it can't be inside a for-each/)
+  assertRefused(`
+run_branch: pf/bad
+handlers:
+  - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json }
+nodes:
+  - { id: a, shell: "touch ran" }
+`, /node "test": a handler can't be a test node/)
+})

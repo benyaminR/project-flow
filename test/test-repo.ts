@@ -133,6 +133,53 @@ exit 0
     chmodSync(gh, 0o755)
   }
 
+  /**
+   * Fake `xcrun` and `agent-device`, first on PATH: each logs its calls, one line each, to
+   * `xcrun-calls.log` and `agent-device-calls.log`, the second with its state folder first. The
+   * simulator has iOS 26.5 and 27.3, and the newest runtime of all is a watchOS one. `record start`
+   * writes the video and the second it started, to `record-started`; a tap fails while `taps-lost` is there.
+   */
+  fakeSimulator(): void {
+    const d = this.claudeDir
+    const runtimes = {
+      runtimes: [
+        { identifier: 'com.apple.CoreSimulator.SimRuntime.iOS-26-5', platform: 'iOS', version: '26.5', isAvailable: true, supportedDeviceTypes: [{ identifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-16', productFamily: 'iPhone' }] },
+        { identifier: 'com.apple.CoreSimulator.SimRuntime.watchOS-28-0', platform: 'watchOS', version: '28.0', isAvailable: true, supportedDeviceTypes: [{ identifier: 'com.apple.CoreSimulator.SimDeviceType.Apple-Watch-11', productFamily: 'Apple Watch' }] },
+        { identifier: 'com.apple.CoreSimulator.SimRuntime.iOS-27-3', platform: 'iOS', version: '27.3', isAvailable: true, supportedDeviceTypes: [
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13', productFamily: 'iPad' },
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-17', productFamily: 'iPhone' },
+        ] },
+      ],
+    }
+    writeFileSync(join(d, 'runtimes.json'), JSON.stringify(runtimes))
+    const xcrun = join(d, 'bin', 'xcrun')
+    writeFileSync(xcrun, `#!/bin/sh
+echo "$*" >> '${join(d, 'xcrun-calls.log')}'
+case "$1 $2 $3" in
+  "simctl list runtimes") cat '${join(d, 'runtimes.json')}' ;;
+  "simctl create "*) echo FAKE-UDID ;;
+esac
+exit 0
+`)
+    chmodSync(xcrun, 0o755)
+    const agentDevice = join(d, 'bin', 'agent-device')
+    writeFileSync(agentDevice, `#!/bin/sh
+echo "$AGENT_DEVICE_STATE_DIR $*" >> '${join(d, 'agent-device-calls.log')}'
+case "$1 $2" in
+  "record start") echo video > "$3"; date +%s > '${join(d, 'record-started')}' ;;
+  "press "*) if [ -f '${join(d, 'taps-lost')}' ]; then echo 'no usable touchscreen HID service' >&2; exit 1; fi ;;
+esac
+exit 0
+`)
+    chmodSync(agentDevice, 0o755)
+  }
+
+  /** Every call to the fake `xcrun` or `agent-device` so far, one line each. */
+  simulatorCalls(tool: 'xcrun' | 'agent-device'): string[] {
+    const path = join(this.claudeDir, `${tool}-calls.log`)
+    return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : []
+  }
+
   /** The run branch has a pull request on the fake GitHub, with this description. */
   openPr(body: string): void {
     writeFileSync(join(this.claudeDir, 'pr-body.md'), body)

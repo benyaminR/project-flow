@@ -17,6 +17,7 @@ import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOp
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
+import { runTester } from './tester.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
 
@@ -393,7 +394,7 @@ function findResumeIndex(body: TopLevelNode[], nodes: Record<string, NodeState>)
   return at === -1 ? body.length : at
 }
 
-interface RunContext {
+export interface RunContext {
   flow: Flow, repo: string, runHome: string, state: RunState, store: Store
   sessionLauncher: SessionLauncher, supervisor: Supervisor, stopSignal: AbortSignal
   /** A dry run stubs every node but `dry_run: run` shells, and prints a trace through `trace`. */
@@ -450,7 +451,7 @@ function isStopping(run: RunContext): boolean {
  * The caller: where a node runs, top-level in the run worktree or for one item in its item worktree.
  * `startSha` is where an item started, for gate path filters; top-level nodes have none.
  */
-interface Caller {
+export interface Caller {
   item: string, worktree: string, nodes: Record<string, NodeState>, scope: () => Record<string, unknown>, startSha?: string
   /** The item branch a merge merges into the run branch; top-level nodes have none. */
   branch?: string
@@ -533,6 +534,17 @@ async function runNode(
   if (when.ok && when.stubbed) run.printTrace(formatTraceLine('STUBBED', item, node.id, `when ${node.when} renders stub output · taken as true`))
   if (run.isDryRun) return dryRunNode(run, node, caller, scope, whenError, pass, fail)
   if ('ask' in node) return runAsk(run, node, caller, n, scope, whenError, isReopened, pass, fail)
+  if ('test' in node) {
+    const skip = (text: string): 'skipped' => {
+      nodeState.status = 'skipped'
+      nodeState.endedAt = new Date().toISOString()
+      store.appendEvent({ item, node: node.id, n, mark: 'skip', text })
+      store.writeState(state)
+      return 'skipped'
+    }
+    if (whenError !== undefined) return fail(`not rendered · ${whenError}`, whenError)
+    return runTester(run, node, caller, n, scope, { pass, fail, skip, interrupt })
+  }
   const logFolder = store.makeLogFolder(item, node.id, n)
   const commitMessage = `${node.id}: ${item === RUN_ITEM ? state.id : `${state.id}/${item}`}`
   if ('gate' in node) {
@@ -1483,6 +1495,13 @@ async function dryRunNode(
     trace('STUBBED', asked.join('\n'))
     nodeState.isStubbed = true
     return pass(node.retry_from === undefined ? 'stubbed' : 'approved')
+  }
+  if ('test' in node) {
+    const paths = render(node.test_paths, scope)
+    if (!paths.ok) return failed(paths.error)
+    trace('STUBBED', `tester: walk the test paths in ${paths.text} on an iOS simulator · no simulator is touched`)
+    nodeState.isStubbed = true
+    return pass('stubbed')
   }
   if ('gate' in node) {
     trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)

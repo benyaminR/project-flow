@@ -72,7 +72,20 @@ export interface AskNode extends NodeCommon {
   pr_merge?: string
 }
 
-export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
+/**
+ * The tester: walks the approved test paths in the real app on an iOS simulator, on video, and only
+ * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
+ * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
+ */
+export interface TestNode extends NodeCommon {
+  test: string, prompt: string, start_app: string, startPrompt: string
+  /** The JSON file with the approved test paths: `{ test_paths: [...], no_test_paths? }`. */
+  test_paths: string
+  /** The design file, `{ screens: [{ id, title, file }] }`, that the screens are compared with. */
+  design?: string
+}
+
+export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode | TestNode
 
 /** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
 export interface LockBlock { id: string, label?: string, lock: string, nodes: FlowNode[] }
@@ -127,7 +140,7 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
-const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask']
+const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
   agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions', 'can_ask'],
@@ -135,6 +148,7 @@ const NODE_KEYS: Record<string, string[]> = {
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
   ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
+  test: ['id', 'label', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -227,6 +241,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     const label = `node "${String(node.id)}"`
     if ('nodes' in node) errors.push(`${label}: a handler can't be a block`)
     if ('ask' in node) errors.push(`${label}: a handler can't ask`)
+    if ('test' in node) errors.push(`${label}: a handler can't be a test node`)
     for (const key of ['retry_from', 'on_failure', 'lock']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
   }
   /** A retry_from sends work back to an earlier node of the same body, to run on from there in the same worktree. */
@@ -328,13 +343,28 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     }
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
+    /** A prompt as written: inline, or a `.md` file (one word) relative to the flow file, which is read. */
+    const readPrompt = (key: string): string | undefined => {
+      const value = node[key]
+      if (typeof value !== 'string') {
+        errors.push(`${label}: ${key} must be a prompt or a .md prompt file`)
+        return undefined
+      }
+      if (!isPromptFileRead || !/^\S+\.md$/.test(value.trim())) return value
+      const file = resolve(dirname(path), value.trim())
+      if (existsSync(file)) return readFileSync(file, 'utf8')
+      errors.push(`${label}: no prompt file ${file}`)
+      return undefined
+    }
+    if (type === 'test') {
+      node.prompt = readPrompt('test')
+      node.startPrompt = readPrompt('start_app')
+      if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
+      if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
+      if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
+    }
     if (type === 'agent') {
-      if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
-      else if (isPromptFileRead && /^\S+\.md$/.test(node.agent.trim())) {
-        const file = resolve(dirname(path), node.agent.trim())
-        if (existsSync(file)) node.prompt = readFileSync(file, 'utf8')
-        else errors.push(`${label}: no prompt file ${file}`)
-      } else node.prompt = node.agent
+      node.prompt = readPrompt('agent')
       if (node.writes_questions !== undefined && typeof node.writes_questions !== 'boolean') errors.push(`${label}: writes_questions must be true or false`)
       if (node.can_ask !== undefined && typeof node.can_ask !== 'boolean') errors.push(`${label}: can_ask must be true or false`)
       if (node.can_ask === true && node.writes_questions === true) errors.push(`${label}: can_ask and writes_questions can't both be true`)
@@ -618,6 +648,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       for (const value of [node.ask.question, node.ask.title, ...Array.isArray(node.ask.show) ? node.ask.show : []]) check(value, label, RUN_FIELDS, earlier, forEach)
     }
     check(node.plan, label, RUN_FIELDS, earlier, forEach)
+    for (const value of [node.startPrompt, node.test_paths, node.design]) check(value, label, RUN_FIELDS, earlier, forEach)
     for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
   }
   check(doc.base, '"base"', ['id'], new Set())
