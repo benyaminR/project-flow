@@ -243,11 +243,12 @@ async function checkTools(env: Record<string, string>): Promise<ToolProblem | nu
   return null
 }
 
-/** The shell's environment, or the problem that keeps new work from starting, sent to the app. */
+/** The shell's environment, or null when a tool problem keeps new runs from starting. Either way the
+ * app is sent the tool problem, or none, so that a problem fixed since it was shown goes away. */
 async function readCheckedEnvironment(): Promise<Record<string, string> | null> {
   const env = await readShellEnvironment()
   const problem = env ? await checkTools(env) : { sentence: `Your shell ${SHELL} didn't answer within ${SHELL_TIMEOUT_MS / 1000} seconds.`, command: null }
-  if (problem) send({ type: 'tools', problem })
+  send({ type: 'tools', problem })
   return problem ? null : env
 }
 
@@ -287,10 +288,13 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   closeSync(stderr)
   let exitCode: number | null = null
   child.on('exit', (code) => { exitCode = code ?? 1 })
+  // A run that could not be spawned at all says why on the start screen, and the helper goes on.
+  let spawnError: string | null = null
+  child.on('error', (error) => { spawnError = error.message; exitCode = 1 })
   child.unref()
   while (!existsSync(join(runHome, 'state.json')) && exitCode === null) await new Promise((r) => setTimeout(r, 50))
   if (existsSync(join(runHome, 'state.json'))) send({ type: 'opened', repo, run: runId.runId })
-  else refuse(readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean))
+  else refuse([...(spawnError ? [spawnError] : []), ...readFileSync(errorsPath, 'utf8').split('\n').filter(Boolean)])
   rmSync(errorsFolder, { recursive: true, force: true })
 }
 
@@ -345,7 +349,7 @@ function receive(line: string): void {
   if (message?.type === 'start' && typeof message.repo === 'string' && typeof message.flow === 'string') {
     void startFlow(message.repo, message.flow, (message.inputs ?? {}) as Record<string, unknown>)
   }
-  if (message?.type === 'check-tools') void readCheckedEnvironment().then((env) => { if (env) send({ type: 'tools', problem: null }) })
+  if (message?.type === 'check-tools') void readCheckedEnvironment()
   if (message?.type === 'list-flows' && typeof message.repo === 'string') send({ type: 'flows', repo: message.repo, flows: listFlows(message.repo) })
 }
 

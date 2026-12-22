@@ -207,7 +207,8 @@ private final class Lines: @unchecked Sendable {
     if m.type == "error" { error = m.text }
     if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
-    if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; isStartingRun = false }
+    // A start that passed the tool check goes on starting; one that failed it stops here.
+    if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
   }
 

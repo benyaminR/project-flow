@@ -431,6 +431,25 @@ test('a logged-out tool is named with the command that logs in, and Check again 
   await endHelper(helper)
 })
 
+test('a start that finds a tool problem fixed says so, so the problem goes away without Check again', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  repo.scriptClaude({ isLoggedOut: true })
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: {} })
+  const refused = await helper.waitForMessage('the refused start', (m) => m.type === 'tools')
+  repo.scriptClaude({})
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: {} })
+  const fixed = await helper.waitForMessage('the passed tool check', (m) => m.type === 'tools' && m !== refused)
+  await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+
+  assert.deepEqual(refused.problem, { sentence: 'Claude Code isn\'t logged in.', command: 'claude auth login' })
+  assert.deepEqual(fixed, { type: 'tools', problem: null })
+  await endHelper(helper)
+})
+
 test('with every tool there and logged in, Check again finds no problem', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const helper = startHelper(repo)
