@@ -219,7 +219,7 @@ test('a message that is not JSON is refused in one sentence, and the helper goes
   await endHelper(helper)
 })
 
-test('a run that starts to need you while the helper is open sends one notification that names it', { timeout: 60_000 }, async () => {
+test('a run that starts to need you while the helper is open sends one needs-you message that names it', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -244,7 +244,7 @@ nodes:
   await endHelper(helper)
 })
 
-test('a run that already needed you when the helper opens counts, but sends no notification', { timeout: 60_000 }, async () => {
+test('a run that already needed you when the helper opens is flagged, but sends no needs-you message', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello

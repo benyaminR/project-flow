@@ -19,9 +19,10 @@ function buildRunRow({ state }: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(state), line: describeRun(state) }
 }
 
-/** A waiting run, whatever it waits for, or a run that stopped unexpectedly: only the user can move it on. */
+/** A run that waits because something broke, or that stopped unexpectedly: only the user can move it on.
+ * This is the one place that decides it. */
 function isNeedingYou(state: RunState): boolean {
-  return state.status === 'waiting' || (state.status === 'stopped' && state.reason === 'crashed')
+  return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
 /** One line on what the run is doing, or why it isn't. */

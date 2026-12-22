@@ -12,8 +12,9 @@ import UserNotifications
 
 @MainActor final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
   let helper = Helper()
+  // The notification delegate is set before launching ends, so a click that launched the app reaches it.
+  func applicationWillFinishLaunching(_ n: Notification) { UNUserNotificationCenter.current().delegate = self }
   func applicationDidFinishLaunching(_ n: Notification) {
-    UNUserNotificationCenter.current().delegate = self
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
@@ -69,12 +70,17 @@ struct MainView: View {
       } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }
-    .onChange(of: helper.opened, initial: true) {
-      guard let opened = helper.opened else { return }
-      helper.opened = nil
-      if let repo = helper.repos.first(where: { $0.path == opened.repo && $0.runs.contains { $0.id == opened.run } }) {
-        picked = Picked(repo: repo.id, run: opened.run)
-      }
+    .onChange(of: helper.opened, initial: true) { showOpened() }
+    // A click that launched the app comes before the first run list; the run is shown once the list is here.
+    .onChange(of: helper.repos.map(\.id)) { showOpened() }
+  }
+
+  /** Selects the run a clicked notification asks for, once the helper has sent the runs. */
+  private func showOpened() {
+    guard let opened = helper.opened, !helper.repos.isEmpty else { return }
+    helper.opened = nil
+    if let repo = helper.repos.first(where: { $0.path == opened.repo && $0.runs.contains { $0.id == opened.run } }) {
+      picked = Picked(repo: repo.id, run: opened.run)
     }
   }
 }
