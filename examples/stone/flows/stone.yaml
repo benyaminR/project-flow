@@ -2,8 +2,9 @@
 # (.spec-run/profile.mjs), without the design review.
 #
 # Per Unit: implement → gate → review → gate → simplify → merge under a lock → full gate.
-# After every Unit merged green: spec review, naming audit and architecture review, one after
-# the other, then the PR.
+# After every Unit merged green: the names are fixed (and undone if the full gate is red), then the
+# spec review and the architecture review, then one session checks every finding and writes the
+# gaps as a list of questions, then the PR.
 #
 # In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
 # then run
@@ -161,6 +162,11 @@ nodes:
       - id: review_gate
         gate: unit
         retry_from: review
+      # What the review chose not to fix goes through the same check as the final reviews.
+      - id: keep_review
+        shell: 'mkdir -p "{{run.home}}/reviews" && printf "%s\n" "$REVIEW" > "{{run.home}}/reviews/{{item.id}}.md"'
+        env:
+          REVIEW: "{{review.output}}"
 
       # Simplify never fails a Unit: if its gate is red, the Unit merges the reviewed code.
       - id: complexity                       # prints true when the changed files have complexity findings
@@ -197,17 +203,41 @@ nodes:
         shell: 'gh issue close {{item.id}} --comment "Merged into {{run.branch}} as {{merge.merged_sha}} by project-flow."'
         continue_on_error: true
 
-  # Reports change no code. They run one after the other once every Unit has merged green.
+  # Names that break the repo's rules are fixed before the other final reviews, without asking.
+  # A red full gate, or a failed session, undoes every rename.
+  - id: pre_naming
+    shell: "git rev-parse HEAD"
+  - id: naming_fix
+    agent: prompts/naming-fix.md
+    continue_on_error: true
+  - id: renamed                              # prints true when the naming session changed anything
+    shell: '[ "$(git rev-parse HEAD)" != "{{pre_naming.output}}" ] && echo true || echo false'
+  - id: naming_gate
+    gate: full
+    when: "{{renamed.output}}"
+    continue_on_error: true
+  - id: keep_named
+    shell: |
+      if [ "{{renamed.output}}" != true ]; then echo "not needed: nothing was renamed"
+      elif [ "{{naming_fix.status}}" = done ] && [ "{{naming_gate.status}}" = done ]; then echo kept
+      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
+      fi
+
+  # Reports change no code. They run one after the other, on the fixed names.
   - id: spec_review
     agent: prompts/spec-review.md
     continue_on_error: true
 
-  - id: naming_audit
-    agent: prompts/naming-audit.md
-    continue_on_error: true
-
   - id: architecture_review
     agent: prompts/architecture-review.md
+    continue_on_error: true
+
+  # One session tries to disprove every finding, merges duplicates and sorts the rest: its output is
+  # the gaps as a list of questions; the minor points and the disproved findings go to findings.md
+  # in the run home, for the PR's first comment.
+  - id: check_findings
+    agent: prompts/check-findings.md
+    writes_questions: true
     continue_on_error: true
 
   - id: pr                                   # push, open or update the PR; never auto-merge
@@ -217,7 +247,10 @@ nodes:
       UNITS: "{{discover.output}}"
       SPEC_REVIEW: "{{spec_review.output}}"                   # empty unless the review is done
       SPEC_REVIEW_STATUS: "{{spec_review.status}}"            # done | failed | skipped
-      NAMING_AUDIT: "{{naming_audit.output}}"
-      NAMING_AUDIT_STATUS: "{{naming_audit.status}}"
+      NAMING_FIX: "{{naming_fix.output}}"
+      NAMING_FIX_STATUS: "{{naming_fix.status}}"
       ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
       ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
+      GAPS: "{{check_findings.output}}"                       # the list of questions, or empty
+      GAPS_STATUS: "{{check_findings.status}}"
+      FINDINGS: "{{run.home}}/findings.md"                    # minor points and disproved findings
