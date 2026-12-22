@@ -58,7 +58,7 @@ flow file        # the list of steps
 - [ ] **4. Some settings are refused on groups of steps.** The spec allows them.
 - [ ] **5. A finished run can't be started again** until you delete the old one. The spec allows it.
 
-**Settle them with Claude.** Paste this into Claude Code. It explains each point, asks what you want, then makes the changes.
+<details><summary><b>Settle them with Claude</b>: open, copy, and paste into Claude Code</summary>
 
 ```text
 Help me settle the open gaps in this pull request:
@@ -88,6 +88,7 @@ After the last gap, list my decisions and ask if you can start. Then:
   fixed, left as it is, or not a real gap.
 - Tell me if the PR is ready to merge. Don't merge it yourself.
 ```
+</details>
 
 ## Merge Danger
 
