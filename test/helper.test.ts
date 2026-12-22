@@ -606,6 +606,23 @@ test('a start that finds a tool problem fixed says so, so the problem goes away 
   await endHelper(helper)
 })
 
+test('a gh older than 2.99, which can\'t upload test videos, is named with the command that updates it', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.setGhVersion('2.98.1')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'check-tools' })
+  const old = await helper.waitForMessage('the tool check', (m) => m.type === 'tools')
+  repo.setGhVersion('2.99.0')
+  helper.send({ type: 'check-tools' })
+  const updated = await helper.waitForMessage('the second check', (m) => m.type === 'tools' && m !== old)
+
+  assert.deepEqual(old.problem, { sentence: 'The GitHub CLI, gh, is 2.98.1: it needs 2.99 or newer to upload test videos.', command: 'brew upgrade gh' })
+  assert.deepEqual(updated, { type: 'tools', problem: null })
+  await endHelper(helper)
+})
+
 test('with every tool there and logged in, Check again finds no problem', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const helper = startHelper(repo)

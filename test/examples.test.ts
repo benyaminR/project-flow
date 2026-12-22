@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NAMES } from '../src/names.ts'
-import { TestRepo } from './test-repo.ts'
+import { TestRepo, waitFor } from './test-repo.ts'
 
 const STONE_EXAMPLE = join(dirname(fileURLToPath(import.meta.url)), '..', 'examples', 'stone')
 
@@ -111,7 +111,7 @@ if (/^Implement issue/.test(kind)) {
   writeFileSync(findings, '## Minor points\\n\\n1. The total is computed twice.\\n\\n## Not real\\n\\n1. "No receipt": the receipt is sent in orders.txt.\\n')
   console.log('<questions>\\n' + JSON.stringify([GAP]) + '\\n</questions>')
 }
-`.replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
+`.replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)).replace('RECORD_STARTED', JSON.stringify(join(repo.claudeDir, 'record-started'))))
   repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
   return repo
 }
@@ -131,6 +131,34 @@ const save = () => writeFileSync(file, JSON.stringify(github, null, 2))
 const flag = (name) => args[args.indexOf(name) + 1]
 const field = () => { const f = args[args.indexOf('-f') + 1]; return f.slice(f.indexOf('=') + 1) }
 const issues = github.issues ?? []
+// A description from --body-file (a file, or stdin for "-") or --body. Files given with --attach are
+// uploaded: one named in $HOME/gh-refuses is refused and nothing at all is posted, as gh does with a file
+// too big; the others are kept in \`uploads\` and the description's ./<name> points at them. One named in
+// $HOME/gh-loses fails while the rest is posted: its ./<name> stays, and gh ends with 1 after printing the URL.
+let lost = false
+const bodyFile = () => flag('--body-file') === '-' ? readFileSync(0, 'utf8') : readFileSync(flag('--body-file'), 'utf8')
+const describe = () => {
+  let body = args.includes('--body-file') ? bodyFile() : flag('--body')
+  const attached = args.flatMap((a, i) => args[i - 1] === '--attach' ? [a.split('#')[0]] : [])
+  const refuses = existsSync(${JSON.stringify(join(h, 'gh-refuses'))}) ? readFileSync(${JSON.stringify(join(h, 'gh-refuses'))}, 'utf8').split('\\n').filter(Boolean) : []
+  for (const a of attached) {
+    const name = a.split('/').at(-1)
+    if (refuses.includes(name)) { console.error('failed to upload ' + a + ': file too large'); process.exit(1) }
+  }
+  const loses = existsSync(${JSON.stringify(join(h, 'gh-loses'))}) ? readFileSync(${JSON.stringify(join(h, 'gh-loses'))}, 'utf8').split('\\n').filter(Boolean) : []
+  for (const a of attached) {
+    const name = a.split('/').at(-1)
+    if (loses.includes(name)) { lost = true; console.error('failed to upload ' + a); continue }
+    const at = require('node:path').resolve(args.includes('--body-file') && flag('--body-file') !== '-' ? require('node:path').dirname(flag('--body-file')) : '.', a)
+    github.uploads = { ...github.uploads, [name]: readFileSync(at, 'utf8') }
+    const url = 'https://github.com/user-attachments/assets/' + name
+    // A video becomes a bare link on its own line, which GitHub turns into a player.
+    const ref = '](' + a + ')'
+    body = body.includes(ref) ? body.split('\\n').map((line) => !line.includes(ref) ? line : name.endsWith('.mp4') ? url : line.replace(ref, '](' + url + ')')).join('\\n') : body + '\\n\\n' + url
+  }
+  return body
+}
+if (args[0] === 'repo' && args[1] === 'view') console.log('example/stone')
 // An issue GitHub holds is printed as JSON, or as its title for \`--jq .title\`; any other is 'A spec'.
 const viewed = issues.find((i) => i.number === Number(args[2]))
 if (args[0] === 'issue' && args[1] === 'view') console.log(!viewed ? 'A spec' : args.includes('--jq') ? viewed.title : JSON.stringify(viewed))
@@ -150,9 +178,10 @@ if (args[0] === 'pr' && args[1] === 'list') {
   console.log(JSON.stringify(github.prs.filter((pr) => pr.state === 'open' && pr.head === flag('--head')).map((pr) => ({ number: pr.number, url: 'https://github.com/example/stone/pull/' + pr.number }))))
 }
 if (args[0] === 'pr' && args[1] === 'create') {
-  github.prs.push({ number: 7, head: flag('--head'), base: flag('--base'), state: 'open', isDraft: args.includes('--draft'), title: flag('--title'), body: flag('--body') })
+  github.prs.push({ number: 7, head: flag('--head'), base: flag('--base'), state: 'open', isDraft: args.includes('--draft'), title: flag('--title'), body: describe() })
   save()
   console.log('https://github.com/example/stone/pull/7')
+  if (lost) process.exit(1)
 }
 // A pull request is named by its number or its branch.
 const named = () => github.prs.find((p) => String(p.number) === args[2] || p.head === args[2])
@@ -164,8 +193,9 @@ if (args[0] === 'pr' && args[1] === 'view') {
 if (args[0] === 'pr' && args[1] === 'edit') {
   const pr = named()
   if (args.includes('--title')) pr.title = flag('--title')
-  pr.body = flag('--body-file') === '-' ? readFileSync(0, 'utf8') : flag('--body')
+  pr.body = describe()
   save()
+  if (lost) { console.log('https://github.com/example/stone/pull/' + pr.number); process.exit(1) }
 }
 if (args[0] === 'pr' && args[1] === 'ready') { named().isDraft = false; save() }
 if (args[0] === 'pr' && args[1] === 'merge') { named().state = 'merged'; save() }
@@ -201,7 +231,7 @@ if (args[0] === 'api') {
 `
 
 /** What GitHub holds after a run, as the fake `gh` kept it. */
-interface GitHub { issues?: { number: number, title: string, body: string, state: string, labels?: { name: string }[], parent?: number, blockedBy?: number[] }[], prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
+interface GitHub { uploads?: Record<string, string>, issues?: { number: number, title: string, body: string, state: string, labels?: { name: string }[], parent?: number, blockedBy?: number[] }[], prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
 const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
 
 const STONE_DESCRIPTION = [
@@ -636,9 +666,18 @@ if (/^Settle how the screens/.test(kind)) {
   writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/start.json', JSON.stringify({ build: 'mkdir -p build/Shop.app', app: 'build/Shop.app', bundle: 'com.example.shop' }))
   console.log('The app builds with xcodebuild.')
 } else if (/^Walk one test path/.test(kind)) {
-  // Exporting shows an empty file; the new customer can't be tried, as the simulator lost its network.
+  // Exporting shows an empty file, 4 seconds into the video; the new customer can't be tried, as the simulator lost its network.
+  const startedAt = Number(readFileSync(RECORD_STARTED, 'utf8')) + 4
+  if (existsSync(h + '/design-gap') && /Export your orders/.test(prompt)) {
+    // The heading differs from the design: the session keeps the app's screenshot and its picture of the design.
+    writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/heading.png', 'the app')
+    writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/heading-design.png', 'the design')
+    writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/report.json', JSON.stringify({ steps: [{ step: 1, result: 'mismatch', retried: true, started_at: startedAt }], mismatches: [{ step: 1, kind: 'differs-from-design', expected: 'The heading Your orders', seen: 'The heading Orders', screenshot: 'heading.png', design: 'orders.html', design_screenshot: 'heading-design.png' }] }))
+    console.log('Walked.')
+    process.exit(0)
+  }
   const report = /Export your orders/.test(prompt)
-    ? { steps: [{ step: 1, result: 'mismatch', retried: true }], mismatches: [{ step: 1, kind: 'does-not-work', expected: 'A CSV file with two rows', seen: 'An empty CSV file', screenshot: 'export.png' }] }
+    ? { steps: [{ step: 1, result: 'mismatch', retried: true, started_at: startedAt }], mismatches: [{ step: 1, kind: 'does-not-work', expected: 'A CSV file with two rows', seen: 'An empty CSV file', screenshot: 'export.png' }] }
     : { steps: [{ step: 1, result: 'not-tested', retried: false, not_tested_because: 'the simulator lost its network' }], mismatches: [] }
   writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/report.json', JSON.stringify(report))
   console.log('Walked.')
@@ -647,13 +686,17 @@ if (/^Settle how the screens/.test(kind)) {
   console.log('## 1. Customers can be charged twice\\n\\nA test taps Order twice.')
 } else if (/^Check every finding/.test(kind)) {
   writeFileSync(prompt.match(/\`([^\`]*findings\\.md)\`/)[1], '## Minor points\\n\\nNone.\\n')
-  console.log('<questions>\\n' + JSON.stringify([GAP]) + '\\n</questions>')
+  // With $HOME/design-gap, the tester's heading that differs from the design is the gap, its screenshot the evidence.
+  const screenshot = existsSync(h + '/design-gap') && prompt.match(/"screenshot":"([^"]*heading\\.png)"/)[1]
+  const stoneGap = GAP
+  const gap = screenshot ? { ...stoneGap, title: 'The orders have the wrong heading', summary: 'The heading says Orders, not Your orders.', evidence: [{ file: screenshot, line: 1, quote: 'Export your orders: expected Your orders, seen Orders' }] } : stoneGap
+  console.log('<questions>\\n' + JSON.stringify([gap]) + '\\n</questions>')
 } else if (/^Describe the change/.test(kind)) {
   console.log(DESCRIPTION)
 } else {
   console.log('Nothing to report.')
 }
-`.replace('SUGGESTION', JSON.stringify(PLANNING_SUGGESTION)).replace('TICKETS', JSON.stringify(MAP_TICKETS)).replace('PLAN', JSON.stringify(plan)).replace('ROUND', JSON.stringify(PLANNING_ROUND)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
+`.replace('SUGGESTION', JSON.stringify(PLANNING_SUGGESTION)).replace('TICKETS', JSON.stringify(MAP_TICKETS)).replace('PLAN', JSON.stringify(plan)).replace('ROUND', JSON.stringify(PLANNING_ROUND)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)).replace('RECORD_STARTED', JSON.stringify(join(repo.claudeDir, 'record-started'))))
   repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
   return repo
 }
@@ -935,6 +978,90 @@ test('in the guided flow, the tester walks the approved paths after the reviews:
   assert.match(evidence, /- \*\*Seen working in the app:\*\* 0 of 2 test paths passed on an iPhone simulator, on video\./)
   assert.match(evidence, /- \*\*Not tested:\*\* Export without orders: the simulator lost its network\./)
   assert.doesNotMatch(evidence, /This flow has no tester/)
+})
+
+/** The fold of one test path under the PR's Evidence, from its `<details>` to its `</details>`. */
+function pathFold(body: string, title: string): string {
+  const start = body.indexOf(`<details><summary>${title}:`)
+  assert.ok(start >= 0, `no fold for ${title} in:\n${body}`)
+  return body.slice(start, body.indexOf('</details>', start))
+}
+
+test('in the guided flow, the PR lists every test path with its result, each unfolding to its video, uploaded by gh, and the times of its steps', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const { prs, uploads } = github(repo)
+  const body = prs[0].body
+  const evidence = body.slice(body.indexOf('## Evidence'), body.indexOf('## To do'))
+  const exported = pathFold(evidence, 'Export your orders')
+  assert.match(exported, /^<details><summary>Export your orders: a mismatch<\/summary>/)
+  // The copy for the PR is uploaded, never the original, and plays where the description named it.
+  assert.match(exported, /\n\nhttps:\/\/github\.com\/user-attachments\/assets\/path-1\.mp4\n\n/)
+  assert.match(uploads!['path-1.mp4'], /^copy of .*\/tests\/test-1\/path-1\/video\.mp4/)
+  assert.match(exported, /1\. `0:0[34]` Open Orders, then tap Export: a mismatch, on the second try/)
+  const empty = pathFold(evidence, 'Export without orders')
+  assert.match(empty, /^<details><summary>Export without orders: not tested<\/summary>/)
+  assert.match(empty, /1\. Open Orders: not tested, because the simulator lost its network/)
+  assert.ok(existsSync(join(repo.runHome(GUIDED_RUN), 'tests', 'test-1', 'path-1', 'video.mp4')), 'the original stays in the run home')
+})
+
+test('in the guided flow, a gap that differs from its design shows the app next to the design under its gap', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'design-gap'), '')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const { prs, uploads } = github(repo)
+  const body = prs[0].body
+  const todo = body.slice(body.indexOf('## To do'), body.indexOf('<details><summary><b>Settle them'))
+  assert.match(todo, /- \[ \] \*\*1\. The orders have the wrong heading\.\*\* The heading says Orders, not Your orders\.\n\n {2}\| The app \| The design \|\n {2}\| - \| - \|\n {2}\| !\[The app\]\(https:\/\/github\.com\/user-attachments\/assets\/gap-1-app\.png\) \| !\[The design\]\(https:\/\/github\.com\/user-attachments\/assets\/gap-1-design\.png\) \|/)
+  assert.equal(uploads!['gap-1-app.png'], 'the app')
+  assert.equal(uploads!['gap-1-design.png'], 'the design')
+})
+
+test('in the guided flow, a video gh refuses leaves it out: the PR is posted once, without it, and says the video is only in the app', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  // The first video is refused, so that nothing is posted; the second is lost while the rest is posted.
+  writeFileSync(join(repo.home, 'gh-refuses'), 'path-1.mp4\n')
+  writeFileSync(join(repo.home, 'gh-loses'), 'path-2.mp4\n')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  assert.equal(JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).nodes.pr.status, 'done', 'the run is not held up')
+  const { prs, uploads } = github(repo)
+  assert.equal(prs.length, 1, 'nothing is posted twice')
+  const body = prs[0].body
+  assert.match(pathFold(body, 'Export your orders'), /\n\n_The video is only in the app\._\n\n/)
+  assert.match(pathFold(body, 'Export without orders'), /\n\n_The video is only in the app\._\n\n/)
+  assert.doesNotMatch(body, /\]\(\.\//, 'no reference to a file that was not uploaded is left')
+  assert.equal(uploads?.['path-1.mp4'], undefined)
+  assert.equal(uploads?.['path-2.mp4'], undefined)
+})
+
+test('in the guided flow, a decision written to the PR keeps its videos', { timeout: 180_000 }, async () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+  const videos = (body: string) => body.match(/^https:\/\/github\.com\/user-attachments\/assets\/path-\d\.mp4$/gm)
+  assert.equal(videos(github(repo).prs[0].body)?.length, 2)
+
+  answerGuided(repo, 'decide-1', { answers: ['Leave it as it is'] })
+  repo.cli('resume', GUIDED_RUN)
+
+  await waitFor('the decision on the PR', () => /\*\*Decision:\*\* Leave it as it is/.test(github(repo).prs[0].body))
+  assert.equal(videos(github(repo).prs[0].body)?.length, 2)
 })
 
 test('in the guided flow, with nothing to test the tester is skipped and the PR says so', { timeout: 180_000 }, () => {

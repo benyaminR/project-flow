@@ -351,3 +351,59 @@ test('a simulator an earlier attempt left behind, when its orchestrator was kill
   assert.ok(deleted >= 0 && deleted < calls.findIndex((c) => c.startsWith('simctl create')), calls.join('\n'))
   assert.equal(calls.includes('simctl delete OTHER-UDID'), false)
 })
+
+test('each video gets a copy for the pull request, made by the video command at the recording\'s full length, and the original stays in the run home', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  // The session takes a second; the recorder may have stopped writing long before, when nothing moved.
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), { run: `sleep 1 && ${passesEveryStep(2).run}` }] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [path] = readTestReport(repo).paths
+  const pathDir = join(repo.runHome('tests'), 'tests', 'test-1', 'path-1')
+  assert.equal(path.video, join(pathDir, 'video.mp4'))
+  assert.equal(readFileSync(path.video!, 'utf8'), 'video\n', 'the original stays as it was recorded')
+  assert.equal(path.pr_video, join(pathDir, 'video-pr.mp4'))
+  assert.equal(readFileSync(path.pr_video!, 'utf8'), `copy of ${path.video}\n`)
+  const [call] = repo.videoCalls()
+  const [original, copy, length] = call.split(' ')
+  assert.deepEqual([original, copy], [path.video, path.pr_video])
+  assert.ok(Number(length) >= 1, `the copy keeps the recording's full length: ${call}`)
+})
+
+test('a video the video command can\'t copy stays only in the run home, and the path\'s result is unchanged', () => {
+  const repo = newTesterRepo()
+  writeFileSync(join(repo.claudeDir, 'video-fails'), '')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [path] = readTestReport(repo).paths
+  assert.equal(path.result, 'passed')
+  assert.ok(existsSync(path.video!))
+  assert.equal(path.pr_video, undefined)
+  assert.match(path.tool_failures.join('\n'), /the video could not be copied for the pull request: Cannot decode/)
+})
+
+test('a mismatch with its design keeps the session\'s picture of the design beside the app\'s screenshot', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    { run: `touch "$PROJECT_FLOW_TEST_DIR/step-1.png" "$PROJECT_FLOW_TEST_DIR/design-1.png" && ${writesInTestFolder('report.json', JSON.stringify({
+      steps: [{ step: 1, result: 'mismatch', retried: true }, { step: 2, result: 'passed' }],
+      mismatches: [{ step: 1, kind: 'differs-from-design', expected: 'The heading "Your orders"', seen: 'The heading "Orders"', screenshot: 'step-1.png', design: '/designs/orders.html', design_screenshot: 'design-1.png' }],
+    })).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [mismatch] = readTestReport(repo).paths[0].mismatches
+  assert.equal(mismatch.design_screenshot, join(repo.runHome('tests'), 'tests', 'test-1', 'path-1', 'design-1.png'))
+  assert.match(repo.claudeSessions()[1].prompt, /"design_screenshot"/, 'the session is told to hand in its picture of the design')
+})
