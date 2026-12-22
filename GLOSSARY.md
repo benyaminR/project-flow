@@ -9,12 +9,24 @@ A YAML definition of a harness: the nodes to run and the deterministic rules for
 _Avoid_: Workflow, pipeline, profile
 
 **Guided flow**:
-The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/` instead of starting, because the gates are the repo's own: the developer fills them in there and commits the copy. Its one field (`start`) takes an idea in the user's own words, a file (its path, or the file dropped on the field; the run reads its text), a link, which the planning session reads, or a spec issue, by its link or its number; a link to an open pull request a run opened opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused. Its run branch is `project-flow/<run id>`.
+The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/` instead of starting, because the gates are the repo's own: the developer fills them in there and commits the copy. Its one field (`start`) takes an idea in the user's own words, a file (its path, or the file dropped on the field; the run reads its text), a link, which the planning session reads, a map, by its link or its number, which planning goes on with at its next open ticket, or a spec issue, by its link or its number; a link to an open pull request a run opened opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused. Its run branch is `project-flow/<run id>`.
 _Avoid_: Default flow, main flow, wizard
 
 **Spec**:
 A GitHub issue that says what to build as a whole; its issues are the GitHub issues whose `## Parent` names it, each with the issues it is blocked by, and each becomes an item of the build. The guided flow writes the spec when a run starts without one, gives a spec without issues its issues, and puts both on GitHub before the plan is shown; a change asked for at the plan edits what the run created and closes an issue taken out of the plan as not planned, and never touches what existed before the run.
 _Avoid_: Epic, PRD, story
+
+**Map**:
+A plan worked out as the `wayfinder` skill charts it: an issue labelled `wayfinder:map` whose sub-issues are its tickets, one decision each, with GitHub's own blocking between them. A ticket's `wayfinder:` label says its kind: questions (`grilling`), something to try (`prototype`), something the AI looks up alone (`research`), or something to do first (`task`), which is a short checklist when only the user can do it. For an idea started without a spec, the guided flow asks first whether to plan on a map or in plain grilling, with the AI's suggestion recommended; a map is charted by one session, then each open ticket gets a new session, in a for-each that reads the map again from GitHub after each session and lets the user choose the next ticket. A closed ticket is done, with what was decided as the map's `## Decisions so far` says it. When no ticket is open, the plan writes the spec from the map; a ticket still open when the last session ended is settled by the plan first.
+_Avoid_: Roadmap, board, planning graph
+
+**Ticket**:
+One sub-issue of a map: one decision, worked out in its own session, as an item of the guided flow's `tickets` for-each. It is open until it is settled; then its answer is a comment on it, it is closed, and the map's `## Decisions so far` has a line for it.
+_Avoid_: Card, subtask
+
+**Plain grilling**:
+Planning in one session that asks, with the `grilling` skill, until nothing that changes the product is open; the plan is then written from what it settled. It can end by suggesting a map: told yes, the run charts one and plans on it.
+_Avoid_: Interview, Q&A session
 
 **Plan approval**:
 The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ spec?: { number?, title, body }, summary, decided?, issues: [{ id, number?, title, body, depends_on }], screens?, design?, test_paths?, no_test_paths?, test_setup? }`, where an issue that exists has its `number` and a new one gets it once the run creates it). It shows the spec, what you get, the issues as a graph, the design, whose pages must be in the run home, the test paths, or why there are none, a new test setup, and the planning: every question the `retry_from` agent asked in its rounds with the user's answer, and the small things it decided, as kept or changed (`planning`). It offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again; a No may instead, or as well, change earlier answers or small things decided (`changed`), which the planning agent is told and the next plan shows. Test paths changed, added or removed on the plan screen go with a Yes or Later (`test_paths` in the answer) and are written into the plan file. A plan whose test paths have no steps, that has none and doesn't say why, or whose test setup names an address that is not on this Mac, is not shown, and goes back to the plan like any failure.
@@ -109,7 +121,7 @@ A node's readable name, given in the flow with `label:`; the app shows it instea
 _Avoid_: Title, display name, stage name
 
 **Run view**:
-What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph with a panel for the item clicked; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
+What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph, with a bar of how many are done, and a panel for the item clicked, each box saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says; while the run asks something, the graph stays in view and the questions are answered in a panel beside it; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
 **Strip**:
@@ -177,7 +189,7 @@ The project-flow engine that executes a run; it alone sequences nodes, commits, 
 _Avoid_: Runner, engine, harness
 
 **Helper**:
-The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on.
+The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. While the run the app shows waits for the user inside a growing list whose next item they choose, such as a map, the helper continues it once a minute, so that the list is read again and what changed on GitHub shows up; not while an item of that list was given up, which continuing would start again.
 _Avoid_: Server, daemon, backend
 
 **Added repo**:
@@ -225,7 +237,7 @@ Where a node runs, and so where a handler runs in its place: the item and its wo
 _Avoid_: Place, context, scope
 
 **For-each**:
-A group of nodes that runs once per item of a list, items in parallel where their dependencies allow. Its list is read once and saved, unless it has `reread: true`: then it is a growing list, read again after each item so that work added while it runs is picked up. With `choose_next: true`, the user chooses which of two or more ready items starts next, in an ordinary question (`questions/run/<for-each>-<n>.json`) with the first ready item recommended; until it is answered no other item starts, and a dry run takes the recommended one.
+A group of nodes that runs once per item of a list, items in parallel where their dependencies allow. Its list is read once and saved, unless it has `reread: true`: then it is a growing list, read again after each item so that work added while it runs is picked up. With `choose_next: true`, the user chooses which of two or more ready items starts next, in an ordinary question (`questions/run/<for-each>-<n>.json`) with the first ready item recommended; until it is answered no other item starts, and a dry run takes the recommended one. A question left unanswered while a growing list changed what is ready is asked again, with what is ready now, and so is one answered with an item that is no longer ready.
 _Avoid_: Fan-out, loop, map
 
 **Body**:
@@ -233,7 +245,7 @@ The nodes and lock blocks of a for-each, run once per item in list order.
 _Avoid_: Children, steps, pipeline
 
 **Item**:
-One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item. When a growing list is read again, new items are added, an item that never started takes its new fields and dependencies or is dropped when it is gone from the list, and an item that started is kept.
+One entry of a for-each's list: an object with an `id` and an optional `depends_on` list of other items' ids, its other fields readable as `item.*`; an entry with `done: true`, such as a closed ticket of a map, starts done and never runs. An item is `pending`, `running`, `done` or `quarantined`; `when` skips a for-each as a whole, never one item. When a growing list is read again, new items are added, an item that never started takes its new fields and dependencies or is dropped when it is gone from the list, and an item that started is kept; one that is done takes its new fields, such as what was decided, and keeps its dependencies.
 _Avoid_: Unit, task, entry
 
 **Growing list**:

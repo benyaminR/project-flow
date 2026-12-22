@@ -175,10 +175,22 @@ if (args[0] === 'issue' && args[1] === 'edit') {
   if (args.includes('--body')) issue.body = flag('--body')
   save()
 }
-if (args[0] === 'issue' && args[1] === 'close') { github.closed = [...github.closed ?? [], Number(args[2])]; save() }
+if (args[0] === 'issue' && args[1] === 'close') {
+  github.closed = [...github.closed ?? [], Number(args[2])]
+  const closing = issues.find((i) => i.number === Number(args[2]))
+  if (closing) closing.state = 'CLOSED'
+  save()
+}
 if (args[0] === 'api') {
   const method = args.includes('-X') ? flag('-X') : 'GET'
   const path = args.find((a) => a.startsWith('repos/'))
+  // A map's tickets are its sub-issues, and what blocks a ticket is its blocked_by, as GitHub's REST API has them.
+  const asRest = (i) => ({ id: 9000 + i.number, number: i.number, title: i.title, body: i.body, state: i.state.toLowerCase(), labels: (i.labels ?? []).map((l) => ({ name: l.name })) })
+  const subIssues = path.match(/issues\\/(\\d+)\\/sub_issues(\\?.*)?$/)
+  const blockedBy = path.match(/issues\\/(\\d+)\\/dependencies\\/blocked_by(\\?.*)?$/)
+  if (method === 'GET' && subIssues) console.log(JSON.stringify(issues.filter((i) => i.parent === Number(subIssues[1])).map(asRest)))
+  if (method === 'GET' && blockedBy) console.log(JSON.stringify((issues.find((i) => i.number === Number(blockedBy[1]))?.blockedBy ?? []).map((b) => asRest(issues.find((i) => i.number === b)))))
+  if (subIssues || blockedBy) process.exit(0)
   const onPr = path.match(/issues\\/(\\d+)\\/comments$/)
   const one = path.match(/issues\\/comments\\/(\\d+)$/)
   if (method === 'GET' && onPr) for (const c of github.comments.filter((c) => c.pr === Number(onPr[1]))) console.log(JSON.stringify({ id: c.id, body: c.body }))
@@ -189,7 +201,7 @@ if (args[0] === 'api') {
 `
 
 /** What GitHub holds after a run, as the fake `gh` kept it. */
-interface GitHub { issues?: { number: number, title: string, body: string, state: string }[], prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
+interface GitHub { issues?: { number: number, title: string, body: string, state: string, labels?: { name: string }[], parent?: number, blockedBy?: number[] }[], prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
 const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
 
 const STONE_DESCRIPTION = [
@@ -544,6 +556,37 @@ if (/^Settle how the screens/.test(kind)) {
   writeFileSync(readFileSync(h + '/design-path', 'utf8'), JSON.stringify({ screens: [{ id: 'orders', title: 'Orders', file: designs + '/round-1/b/orders.html', from: 'picked' }] }))
   rmSync(h + '/designing')
   console.log('Version B.\\n<finished/>')
+} else if (/^Suggest how to plan/.test(kind)) {
+  console.log('A small idea.\\n<questions>\\n' + JSON.stringify([SUGGESTION]) + '\\n</questions>')
+} else if (/^Chart the map/.test(kind)) {
+  // Charting creates the map and its tickets on GitHub, and says which issue the map is.
+  const github = JSON.parse(readFileSync(h + '/github.json', 'utf8'))
+  const map = Math.max(...github.issues.map((i) => i.number)) + 1
+  github.issues.push({ number: map, title: 'Map: export orders', body: '## Destination\\n\\nA spec.\\n\\n## Decisions so far\\n', state: 'OPEN', labels: [{ name: 'wayfinder:map' }] })
+  for (const [k, title, kind, blockedBy] of TICKETS) github.issues.push({ number: map + k, title, body: '## Question\\n\\n' + title, state: 'OPEN', labels: [{ name: 'wayfinder:' + kind }], parent: map, blockedBy: blockedBy.map((b) => map + b) })
+  writeFileSync(h + '/github.json', JSON.stringify(github, null, 2))
+  writeFileSync(prompt.match(/\`([^\`]*map\\.json)\`/)[1], JSON.stringify({ map }))
+  console.log('Charted.\\n<finished/>')
+} else if (/^Work on ticket #(\\d+)/.test(kind)) {
+  // A session resolves its ticket: it closes it, notes the decision on the map, and may add a ticket.
+  const n = Number(kind.match(/#(\\d+)/)[1])
+  const github = JSON.parse(readFileSync(h + '/github.json', 'utf8'))
+  const ticket = github.issues.find((i) => i.number === n)
+  const map = github.issues.find((i) => i.number === ticket.parent)
+  ticket.state = 'CLOSED'
+  map.body += '- [' + ticket.title + '](https://github.com/example/stone/issues/' + n + '): decided ' + n + '\\n'
+  if (existsSync(h + '/adds-' + n)) github.issues.push({ ...JSON.parse(readFileSync(h + '/adds-' + n, 'utf8')), state: 'OPEN', parent: map.number })
+  writeFileSync(h + '/github.json', JSON.stringify(github, null, 2))
+  console.log('decided ' + n + '\\n<finished/>')
+} else if (/^Grill the user/.test(kind) && existsSync(h + '/grill-suggests-map')) {
+  // The idea turns out bigger than one session: the grilling suggests a map, with a button.
+  writeFileSync(h + '/grilling', '')
+  console.log('This is bigger than it looked.\\n<questions>\\n' + JSON.stringify([{ title: 'Plan on a map?', question: 'Exports touch billing, privacy and the admin panel. Plan it on a map?', options: [{ label: 'On a map', explanation: 'One ticket per decision.' }, { label: 'Keep grilling', explanation: 'Go on here.' }], recommended: 'On a map', why: 'Three areas, each with its own decisions.' }]) + '\\n</questions>')
+} else if (/^The user answered your questions/.test(kind) && existsSync(h + '/grilling')) {
+  rmSync(h + '/grilling')
+  console.log((/On a map/.test(prompt) ? 'On a map\\n' : '') + 'Settled so far: customers get a CSV file.\\n<finished/>')
+} else if (/^Grill the user/.test(kind)) {
+  console.log('Settled: customers get a CSV file of all their orders.\\n<finished/>')
 } else if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The user answered your questions/.test(kind) && !existsSync(h + '/asking'))) {
   // A change asked for at the plan comes back to the same session, which knows where its plan is.
   if (/^Make the plan/.test(kind)) writeFileSync(h + '/plan-path', prompt.match(/\`([^\`]*plan\\.json)\`/)[1])
@@ -599,9 +642,23 @@ if (/^Settle how the screens/.test(kind)) {
 } else {
   console.log('Nothing to report.')
 }
-`.replace('PLAN', JSON.stringify(plan)).replace('ROUND', JSON.stringify(PLANNING_ROUND)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
+`.replace('SUGGESTION', JSON.stringify(PLANNING_SUGGESTION)).replace('TICKETS', JSON.stringify(MAP_TICKETS)).replace('PLAN', JSON.stringify(plan)).replace('ROUND', JSON.stringify(PLANNING_ROUND)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
   repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
   return repo
+}
+
+/** The tickets the charting session puts on the map, by how far their number is from the map's: title, kind, and the tickets that block them. */
+const MAP_TICKETS = [
+  [1, 'Who can export?', 'grilling', []],
+  [2, 'Which file format?', 'research', []],
+  [3, 'Allow exports in the admin panel', 'task', [1]],
+]
+
+/** How the AI suggests to plan a small idea: plain grilling, with a map as the other button. */
+const PLANNING_SUGGESTION = {
+  title: 'How to plan', question: 'This idea fits in one session. How do you want to plan it?',
+  options: [{ label: 'On a map', explanation: 'Sessions on GitHub tickets, one decision each.' }, { label: 'Plain grilling', explanation: 'One session asks until nothing is open.' }],
+  recommended: 'Plain grilling', why: 'Exporting orders is one decision deep.',
 }
 
 /** The round the planning session asks first, when `$HOME/asks-first` is there. */
@@ -864,16 +921,25 @@ function answerRun(repo: TestRepo, runId: string, question: string, body: unknow
   writeFileSync(join(answers, `${question}.json`), JSON.stringify(body))
 }
 
+/** Starts the guided flow from `start`, and chooses plain grilling; returns the run's id. */
+function startPlainGrilling(repo: TestRepo, start: string): string {
+  const asked = repo.cli('start', 'guided', '--start', start)
+  assert.equal(asked.code, 4, asked.stderr + asked.stdout)
+  const runId = onlyRunId(repo)
+  answerRun(repo, runId, 'choose_planning-1', { answers: ['Plain grilling'] })
+  const grilled = repo.cli('resume', runId)
+  assert.equal(grilled.code, 4, grilled.stderr + grilled.stdout)
+  return runId
+}
+
 test('the guided flow starts from an idea: the planning session asks with grilling, then the spec and its issues are created on GitHub before the plan is shown, with the answers and what was decided', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'asks-first'), '')
 
-  const asked = repo.cli('start', 'guided', '--start', 'Customers can export their orders, so that they can keep them')
+  const runId = startPlainGrilling(repo, 'Customers can export their orders, so that they can keep them')
 
-  assert.equal(asked.code, 4, asked.stderr + asked.stdout)
-  const runId = onlyRunId(repo)
   assert.match(runId, /^guided-customers-can-export-their-orders-so-[0-9a-f]{6}$/)
-  const [session] = repo.claudeSessions()
+  const session = repo.claudeSessions().find((s) => /^Make the plan/.test(s.prompt))!
   assert.match(session.prompt, /Customers can export their orders, so that they can keep them/)
   assert.match(session.prompt, /`grilling`/)
   const round = JSON.parse(repo.runFile(runId, 'questions/run/plan-1.1.json'))
@@ -923,8 +989,7 @@ test('a change at the plan updates the issues the run created: one taken out of 
 test('an earlier answer and a small thing decided changed on the plan screen go back to the planning session, and the plan is shown again with them', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'asks-first'), '')
-  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
-  const runId = onlyRunId(repo)
+  const runId = startPlainGrilling(repo, 'Customers can export their orders')
   answerRun(repo, runId, 'plan-1.1', { answers: ['CSV'], decided: ['The file is named orders.csv'] })
   assert.equal(repo.cli('resume', runId).code, 4)
 
@@ -949,12 +1014,10 @@ test('the guided flow starts from a file: the planning session gets its text, an
   mkdirSync(dirname(notes), { recursive: true })
   writeFileSync(notes, '# Export\n\nCustomers want their orders as a spreadsheet.\n')
 
-  const r = repo.cli('start', 'guided', '--start', notes)
+  const runId = startPlainGrilling(repo, notes)
 
-  assert.equal(r.code, 4, r.stderr + r.stdout)
-  const runId = onlyRunId(repo)
   assert.match(runId, /^guided-.*export-ideas-md-[0-9a-f]{6}$/)
-  const [session] = repo.claudeSessions()
+  const session = repo.claudeSessions().find((s) => /^Make the plan/.test(s.prompt))!
   assert.match(session.prompt, /"from":"file"/)
   assert.match(session.prompt, /Customers want their orders as a spreadsheet\./)
   assert.equal(github(repo).issues![1].title, 'Spec: export orders', 'the spec is created from the plan')
@@ -977,9 +1040,7 @@ const SCREEN_PLAN = { ...GUIDED_PLAN, screens: [{ id: 'orders', title: 'Orders',
 test('when the plan changes a screen, the guided flow asks how it looks before the plan is shown: three versions kept in the run home, and the picked one is on the plan and reaches the agents that build it', { timeout: 180_000 }, () => {
   const repo = guidedRepo({ plan: SCREEN_PLAN })
 
-  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
-
-  const runId = onlyRunId(repo)
+  const runId = startPlainGrilling(repo, 'Customers can export their orders')
   const round = JSON.parse(repo.runFile(runId, 'questions/run/design-1.1.json'))
   const designs = join(repo.runHome(runId), 'designs')
   assert.deepEqual(round.questions[0].attachments, ['a', 'b', 'c'].map((v) => join(designs, 'round-1', v, 'orders.html')))
@@ -1003,12 +1064,8 @@ test('when the plan changes a screen, the guided flow asks how it looks before t
 test('a prototype picked while planning is the design: the guided flow does not ask again, and the plan shows it', { timeout: 120_000 }, () => {
   const repo = guidedRepo({ plan: SCREEN_PLAN })
   writeFileSync(join(repo.home, 'prototype-picked'), '')
-
-  const r = repo.cli('start', 'guided', '--start', 'Customers can export their orders')
-
-  assert.equal(r.code, 4, r.stderr + r.stdout)
-  const runId = onlyRunId(repo)
-  assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Make the plan'])
+  const runId = startPlainGrilling(repo, 'Customers can export their orders')
+  assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Suggest how to', 'Grill the user', 'Make the plan'])
   const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0].plan
   assert.deepEqual(plan.design.screens, [{ id: 'orders', title: 'Orders', file: join(repo.runHome(runId), 'designs', 'prototype', 'orders.html'), from: 'picked' }])
 })
@@ -1028,4 +1085,123 @@ test('the design goes back on a plan written again after a No, and a plan that n
   writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), screens: [] }))
   assert.equal(attach(), 'no design: the plan changes no screen')
   assert.equal(JSON.parse(readFileSync(planPath, 'utf8')).design, undefined)
+})
+
+test('from an idea, the AI suggests a map or plain grilling, and you choose with a button before anything is planned', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+
+  const r = repo.cli('start', 'guided', '--start', 'Customers can export their orders')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const runId = onlyRunId(repo)
+  const [session] = repo.claudeSessions()
+  assert.match(session.prompt, /^Suggest how to plan/)
+  assert.match(session.prompt, /Customers can export their orders/)
+  const asked = JSON.parse(repo.runFile(runId, 'questions/run/choose_planning-1.json'))
+  assert.equal(asked.label, 'Map or grilling')
+  assert.deepEqual(asked.questions[0].options.map((o: { label: string }) => o.label), ['On a map', 'Plain grilling'])
+  assert.equal(asked.questions[0].recommended, 'Plain grilling')
+  assert.deepEqual(sessionsOf(repo), ['Suggest how to plan this: on a map, or in plain grilling.'])
+})
+
+test('plain grilling: one session asks until nothing is open, and the plan is written from what it settled', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
+  const runId = onlyRunId(repo)
+
+  answerRun(repo, runId, 'choose_planning-1', { answers: ['Plain grilling'] })
+  const r = repo.cli('resume', runId)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Suggest how to', 'Grill the user', 'Make the plan'])
+  const grill = repo.claudeSessions().find((s) => /^Grill the user/.test(s.prompt))!
+  assert.match(grill.prompt, /`grilling`/)
+  assert.match(grill.prompt, /Customers can export their orders/)
+  assert.match(grill.argv[grill.argv.indexOf('--append-system-prompt') + 1], /<finished\/>/, 'the grilling session can ask')
+  const plan = repo.claudeSessions().find((s) => /^Make the plan/.test(s.prompt))!
+  assert.match(plan.prompt, /Settled: customers get a CSV file of all their orders\./)
+  assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)
+})
+
+test('on a map: the run charts it, each open ticket gets a new session, the next is suggested and any ready one can be chosen, and the spec is written when none is open', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  // The grilling ticket adds a ticket the map didn't have.
+  writeFileSync(join(repo.home, 'adds-42'), JSON.stringify({ number: 45, title: 'Name the file', body: '## Question\n\nWhat is the file called?', labels: [{ name: 'wayfinder:grilling' }] }))
+  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
+  const runId = onlyRunId(repo)
+
+  answerRun(repo, runId, 'choose_planning-1', { answers: ['On a map'] })
+  const charted = repo.cli('resume', runId)
+
+  assert.equal(charted.code, 4, charted.stderr + charted.stdout)
+  const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
+  assert.match(chart.prompt, /`wayfinder`/)
+  assert.match(chart.prompt, /Customers can export their orders/)
+  const first = JSON.parse(repo.runFile(runId, 'questions/run/tickets-1.json'))
+  assert.deepEqual(first.questions[0].options, [{ label: '42', explanation: 'Who can export?' }, { label: '43', explanation: 'Which file format?' }])
+  assert.equal(first.questions[0].recommended, '42', 'the next one is suggested')
+
+  answerRun(repo, runId, 'tickets-1', { answers: ['43'] })
+  const worked = repo.cli('resume', runId)
+
+  assert.equal(worked.code, 4, worked.stderr + worked.stdout)
+  const tickets = (): string[] => sessionsOf(repo).filter((s) => /^Work on ticket/.test(s)).map((s) => s.match(/#(\d+)/)![1])
+  assert.deepEqual(tickets(), ['43', '42'], 'the chosen ticket first, then the only one ready')
+  const second = JSON.parse(repo.runFile(runId, 'questions/run/tickets-2.json'))
+  assert.deepEqual(second.questions[0].options.map((o: { label: string }) => o.label), ['44', '45'], 'the ticket added on GitHub shows up after the session')
+
+  answerRun(repo, runId, 'tickets-2', { answers: ['45'] })
+  const planned = repo.cli('resume', runId)
+
+  assert.equal(planned.code, 4, planned.stderr + planned.stdout)
+  assert.deepEqual(tickets(), ['43', '42', '45', '44'])
+  const sessions = repo.claudeSessions().filter((s) => /^Work on ticket/.test(s.prompt))
+  assert.ok(sessions.every((s) => !s.argv.includes('--resume')), 'each ticket gets a new session')
+  assert.match(sessions.find((s) => /#44/.test(s.prompt))!.prompt, /task/)
+  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.tickets.items
+  assert.deepEqual(Object.keys(items).sort(), ['42', '43', '44', '45'])
+  assert.deepEqual([items['42'].status, items['42'].fields.kind, items['42'].fields.decided], ['done', 'grilling', 'decided 42'])
+  assert.equal(sessionsOf(repo).at(-1)!.split(' ').slice(0, 3).join(' '), 'Make the plan', 'when no ticket is open, the spec is written')
+  assert.match(repo.claudeSessions().at(-1)!.prompt, /"map":41,"tickets":\[\{"id":42,.*"decided":"decided 42"/, "the plan gets the map as last read")
+  assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)
+})
+
+test('plain grilling can end by suggesting a map: told yes, the run charts it and goes on on the map', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'grill-suggests-map'), '')
+  const runId = startPlainGrilling(repo, 'Customers can export their orders')
+  const suggested = JSON.parse(repo.runFile(runId, 'questions/run/grill-1.1.json'))
+  assert.deepEqual(suggested.questions[0].options.map((o: { label: string }) => o.label), ['On a map', 'Keep grilling'])
+
+  answerRun(repo, runId, 'grill-1.1', { answers: ['On a map'] })
+  const r = repo.cli('resume', runId)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
+  assert.match(chart.prompt, /Settled so far: customers get a CSV file\./, 'the map is charted from what the grilling settled')
+  assert.equal(repo.runFileExists(runId, 'questions/run/tickets-1.json'), true)
+  assert.ok(!sessionsOf(repo).some((s) => /^Make the plan/.test(s)), 'no plan before the map is worked through')
+})
+
+test('a link to an existing map continues at its next open ticket, with what was decided on it before', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  const github0 = github(repo)
+  const ticket = (number: number, title: string, state: string, blockedBy: number[]) => ({ number, title, body: `## Question\n\n${title}`, state, labels: [{ name: 'wayfinder:grilling' }], parent: 50, blockedBy })
+  github0.issues!.push(
+    { number: 50, title: 'Map: export orders', body: '## Destination\n\nA spec.\n\n## Decisions so far\n\n- [Who can export?](https://github.com/example/stone/issues/51): only the account owner\n', state: 'OPEN', labels: [{ name: 'wayfinder:map' }] },
+    ticket(51, 'Who can export?', 'CLOSED', []),
+    ticket(52, 'Which file format?', 'OPEN', [51]),
+    ticket(53, 'Name the file', 'OPEN', [52]),
+  )
+  writeFileSync(join(repo.home, 'github.json'), JSON.stringify(github0))
+
+  const r = repo.cli('start', 'guided', '--start', 'https://github.com/example/stone/issues/50')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const runId = onlyRunId(repo)
+  assert.deepEqual(sessionsOf(repo).map((s) => s.split(':')[0]), ['Work on ticket #52 of the map #50', 'Work on ticket #53 of the map #50', 'Make the plan for what the user wants to build, and write it to `' + join(repo.runHome(runId), 'plan.json') + '`.'])
+  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.tickets.items
+  assert.deepEqual([items['51'].status, items['51'].nodes.session.runs, items['51'].fields.decided], ['done', 0, 'only the account owner'])
+  assert.equal(JSON.parse(repo.runFile(runId, 'state.json')).nodes.chart.status, 'skipped', 'the map is not charted again')
+  assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)
 })

@@ -257,3 +257,142 @@ nodes:
   assert.ok(r.stdout.indexOf('echo a') < r.stdout.indexOf('echo b'), 'a went first')
   assert.match(r.stdout, /dry run ok/)
 })
+
+test('an entry the list says is done starts done and never runs, and the items that wait for it can start', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('grow', `
+run_branch: pf/grow
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","done":true},{"id":"b","depends_on":["a"]}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: work
+        shell: echo {{item.id}} >> ${repo.home}/order
+`)
+
+  const r = repo.cli('start', 'grow')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const items = readState(repo, 'grow').nodes.units.items!
+  assert.equal(items.a.status, 'done')
+  assert.equal(items.a.nodes.work.runs, 0)
+  assert.equal(items.b.status, 'done')
+  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['b'])
+})
+
+test('read again, an item that is done takes what the list now says of it, such as what was decided, and keeps its dependencies', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","depends_on":["a"]}]')
+  repo.writeFlow('grow', `
+run_branch: pf/grow
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    nodes:
+      - id: work
+        shell: |
+          [ {{item.id}} = a ] && echo '[{"id":"a","title":"Who can join?","done":true,"decided":"Anyone with the link"},{"id":"b","depends_on":["a"]}]' > ${list}
+          true
+`)
+
+  const r = repo.cli('start', 'grow')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const items = readState(repo, 'grow').nodes.units.items!
+  assert.equal(items.a.status, 'done')
+  assert.equal(items.a.fields.decided, 'Anyone with the link')
+  assert.equal(items.a.nodes.work.runs, 1)
+  assert.equal(items.b.status, 'done')
+})
+
+test('with choose_next and reread, a resumed run whose list now has other ready items asks again which comes next, with all of them', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a"},{"id":"b"}]')
+  repo.writeFlow('pick', `
+run_branch: pf/pick
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    choose_next: true
+    nodes:
+      - id: work
+        shell: echo {{item.id}} >> ${repo.home}/order
+`)
+  assert.equal(repo.cli('start', 'pick').code, 4)
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c"}]')
+
+  const r = repo.cli('resume', 'pick')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const again = JSON.parse(repo.runFile('pick', 'questions/run/units-2.json'))
+  assert.deepEqual(again.questions[0].options.map((o: { label: string }) => o.label), ['a', 'b', 'c'])
+  const s = readState(repo, 'pick')
+  assert.equal(s.status, 'waiting')
+  assert.equal(s.reason, 'question')
+
+  answer(repo, 'pick', 'run/units-2', { answers: ['c'] })
+  assert.equal(repo.cli('resume', 'pick').code, 4)
+  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['c'])
+})
+
+test('with choose_next and reread, a resumed run whose ready items did not change keeps the question it asked', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('pick', `
+run_branch: pf/pick
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    choose_next: true
+    nodes:
+      - { id: work, shell: "echo {{item.id}}" }
+`)
+  assert.equal(repo.cli('start', 'pick').code, 4)
+
+  const r = repo.cli('resume', 'pick')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  assert.equal(repo.runFileExists('pick', 'questions/run/units-2.json'), false)
+  assert.equal(readState(repo, 'pick').reason, 'question')
+})
+
+test('with choose_next and reread, an item chosen that is no longer ready once the list is read again is not started, and which comes next is asked again', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c"}]')
+  repo.writeFlow('pick', `
+run_branch: pf/pick
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    choose_next: true
+    nodes:
+      - id: work
+        shell: echo {{item.id}} >> ${repo.home}/order
+`)
+  assert.equal(repo.cli('start', 'pick').code, 4)
+  answer(repo, 'pick', 'run/units-1', { answers: ['c'] })
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c","depends_on":["a"]}]')
+
+  const r = repo.cli('resume', 'pick')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const again = JSON.parse(repo.runFile('pick', 'questions/run/units-2.json'))
+  assert.deepEqual(again.questions[0].options.map((o: { label: string }) => o.label), ['a', 'b'])
+  assert.equal(readState(repo, 'pick').nodes.units.items!.c.status, 'pending')
+})

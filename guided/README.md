@@ -1,6 +1,6 @@
 # The guided flow
 
-[`flows/guided.yaml`](flows/guided.yaml) takes an idea, a file, a link or a spec issue to a merged
+[`flows/guided.yaml`](flows/guided.yaml) takes an idea, a file, a link, a map or a spec issue to a merged
 pull request in one run, and stops only where you have to decide something. project-flow ships it; the start screen offers it
 first.
 
@@ -11,8 +11,11 @@ they are filled in, the run stops at its first gate and says so.
 
 | Step | Nodes |
 | --- | --- |
-| What you start from: an idea, a file (its text), a link, or a spec issue with its open issues from GitHub | `read_start` → [`read-start.mjs`](scripts/guided/read-start.mjs) |
-| Ask with `grilling` until nothing that changes the product is open, deciding the small things itself, and fill in what is missing: the spec, when there is none, and its issues, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` (`can_ask`, [prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
+| What you start from: an idea, a file (its text), a link, a map, or a spec issue with its open issues from GitHub | `read_start` → [`read-start.mjs`](scripts/guided/read-start.mjs) |
+| Without a spec or a map: the AI suggests a map or plain grilling, and you choose with a button | `suggest` ([prompt](flows/guided/suggest.md)), `choose_planning` |
+| Plain grilling: one session asks until nothing that changes the product is open; it can end by suggesting a map | `grill` (`can_ask`, [prompt](flows/guided/grill.md)), [`planning.mjs`](scripts/guided/planning.mjs) |
+| On a map: one session charts it with `wayfinder`, then each open ticket gets a new session; the map is read again from GitHub after each one, the next ticket is suggested, and any open, unblocked one can be chosen | `chart` ([prompt](flows/guided/chart.md)), `read_map` → [`read-map.mjs`](scripts/guided/read-map.mjs), `tickets` (`session`, [prompt](flows/guided/session.md)) |
+| Ask with `grilling` until nothing that changes the product is open, after the grilling or the map, deciding the small things itself, and fill in what is missing: the spec, when there is none, and its issues, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` (`can_ask`, [prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
 | When the plan changes a screen, how it looks: attach a design, pick one of three clickable versions made to look like the app (say what to change for another round; earlier rounds stay), or leave it to the agents, with a warning that the tester can't check it. A design attached at the start or a prototype picked while planning counts, and isn't asked again; a spec issue without a design gets one suggested version, approved with the plan. Designs live in the run home, in `designs/` and `design.json`, never in the repo, and the agents that build those screens read them from there | `needs_design` → [`needs-design.mjs`](scripts/guided/needs-design.mjs), `design` (`can_ask`, [prompt](flows/guided/design.md)), `attach_design` → [`attach-design.mjs`](scripts/guided/attach-design.mjs) |
 | Put the spec and its new issues on GitHub, each issue with `## Parent` and `## Blocked by`; after a change, edit what the run created and close what left the plan | `publish` → [`publish-plan.mjs`](scripts/guided/publish-plan.mjs) |
 | The plan screen, with your answers and the small things decided: approve and start, approve and start later, or ask for a change, also to an earlier answer | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
@@ -24,6 +27,12 @@ they are filled in, the run stops at its first gate and says so.
 | Fix the names, then the spec and architecture reviews, then check every finding | `naming_fix` … `check_findings`, `describe` |
 | The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
 | Close the spec and its issues | `close_spec` |
+
+A map is an issue labelled `wayfinder:map`, as the `wayfinder` skill charts it: its tickets are its
+sub-issues, one decision each, blocked by others with GitHub's own blocking. Starting from a map's link
+or number goes on at its next open ticket; a closed ticket is done, with what the map's `## Decisions
+so far` says was decided. While the app shows a run waiting on its map, it reads the map again once a
+minute. When no ticket is open, the plan writes the spec from the map.
 
 Nothing is built before the plan is approved, but the spec and its issues are on GitHub before the
 plan is shown. A change asked for at the plan, also to an earlier answer or a small thing decided, goes back

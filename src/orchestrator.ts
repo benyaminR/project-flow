@@ -1625,7 +1625,8 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const owner = branch.ok ? branchOwners.get(branch.text) : undefined
     if (branch.ok && (owner === undefined || owner === id)) branchOwners.set(branch.text, id)
     return {
-      status: 'pending',
+      // An entry the list says is done, such as a ticket closed on GitHub, never runs.
+      status: fields.done === true ? 'done' : 'pending',
       fields,
       dependsOn,
       branch: branch.ok ? branch.text : '',
@@ -1709,6 +1710,10 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       } else if (known.startSha === undefined && known.status !== 'running' && JSON.stringify(known.fields) !== JSON.stringify(listed.fields)) {
         items[listed.id] = buildItem(listed)
         changed.push(listed.id)
+      } else if (known.status === 'done' && JSON.stringify(known.fields) !== JSON.stringify(listed.fields)) {
+        // A done item stays done, with its dependencies, and shows what the list now says of it.
+        known.fields = listed.fields
+        changed.push(listed.id)
       }
     }
     // A list that changed may let an item given up before it started start after all, as when the
@@ -1784,15 +1789,27 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       const asked = `${RUN_ITEM}/${block.id}-${blockState.nextAsked}`
       const { questions } = JSON.parse(readFileSync(buildQuestionPath(runHome, asked), 'utf8')) as { questions: Question[] }
       const answer = readAnswer(runHome, asked, questions)
-      if (answer === null) return undefined
-      delete blockState.isAskingNext
-      const [first] = answer.ok ? answer.answers : []
-      const chosen = (Array.isArray(first) ? first : [first]).find((id): id is string => typeof id === 'string' && ready.includes(id))
-      // An answer that names no ready item, in the user's own words, takes the recommended one.
-      const next = chosen ?? ready[0]
-      if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
-      store.writeState(state)
-      return next
+      if (answer === null) {
+        const offered = ((questions[0].options ?? []) as { label: string }[]).map((o) => o.label)
+        if (JSON.stringify([...offered].sort()) === JSON.stringify([...ready].sort())) return undefined
+        // Unanswered while the list changed what is ready: it is asked again, with what is ready now.
+        delete blockState.isAskingNext
+      } else {
+        delete blockState.isAskingNext
+        const [first] = answer.ok ? answer.answers : []
+        const named = (Array.isArray(first) ? first : [first]).filter((id): id is string => typeof id === 'string' && items[id] !== undefined)
+        const chosen = named.find((id) => ready.includes(id))
+        if (chosen === undefined && named.length > 0) {
+          // The item chosen is no longer ready, as when the list changed since: it is asked again.
+          store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `${named.join(', ')} no longer ready · asking again` })
+        } else {
+          // An answer that names no item, in the user's own words, takes the recommended one.
+          const next = chosen ?? ready[0]
+          if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
+          store.writeState(state)
+          return next
+        }
+      }
     }
     if (ready.length < 2) return ready[0]
     const options = ready.map((id) => ({ label: id, ...typeof items[id].fields.title === 'string' && { explanation: items[id].fields.title as string } }))

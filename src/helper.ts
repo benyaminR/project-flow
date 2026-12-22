@@ -12,7 +12,7 @@ import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
-import { buildRunView, describeOpenQuestions } from './run-view.ts'
+import { buildRunView, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
 
@@ -643,6 +643,26 @@ async function readPrState(repo: string, branch: string): Promise<string | null>
   })
 }
 
+/** How often the list of the run the app shows is read again while the run waits for you in it. */
+const LIST_REREAD_MS = 60_000
+
+/** When each shown run's list was last read again, by repo and id. */
+const listsReadAgain = new Map<string, number>()
+
+/**
+ * While the run the app shows waits for you inside a growing list whose next item you choose, such as a
+ * map of planning sessions whose tickets change on GitHub, it is continued every so often: the list is read again, what
+ * changed shows up, and the run waits for you again.
+ */
+function readShownListAgain(runs: (StoredRun & { repoKey: string })[]): void {
+  const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
+  if (run === undefined || !isWaitingInGrowingList(run) || readLiveOrchestratorPid(run.runHome, run.state) !== null) return
+  const key = JSON.stringify([shown!.repo, run.state.id])
+  if (Date.now() - (listsReadAgain.get(key) ?? 0) < LIST_REREAD_MS) return
+  listsReadAgain.set(key, Date.now())
+  void continueRun(shown!.repo, run.state.id, false)
+}
+
 /** Writes a file whole, as it is read at any moment. */
 function writeFileAtomically(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true })
@@ -716,6 +736,7 @@ function sendRuns(): void {
   continueAfterReset(runs)
   writeUnwrittenChecklists(runs)
   watchMergingPrs(runs)
+  readShownListAgain(runs)
   // An answer saved just as its run decided to wait is not lost: the run is continued with it.
   for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)
