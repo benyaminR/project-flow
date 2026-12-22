@@ -23,17 +23,17 @@ if (!Number.isInteger(map)) {
 const gh = (...args) => JSON.parse(execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
 
 /** What was decided on each closed ticket, by its number: the map's `- [title](…/issues/<n>): gist` lines. */
-function readDecisions(body) {
-  const decided = new Map()
-  for (const m of String(body ?? '').matchAll(/^\s*[-*]\s*\[[^\]]*\]\([^)]*\/issues\/(\d+)[^)]*\)\s*:\s*(.+)$/gm)) decided.set(Number(m[1]), m[2].trim())
-  return decided
+function readDecided(body) {
+  const byTicket = new Map()
+  for (const m of String(body ?? '').matchAll(/^\s*[-*]\s*\[.*?\]\([^)]*\/issues\/(\d+)[^)]*\)\s*:\s*(.+)$/gm)) byTicket.set(Number(m[1]), m[2].trim())
+  return byTicket
 }
 
-const decisions = readDecisions(gh('issue', 'view', String(map), '--json', 'body').body)
+const decided = readDecided(gh('issue', 'view', String(map), '--json', 'body').body)
 // GitHub keeps at most 100 sub-issues per issue.
-const children = gh('api', `repos/{owner}/{repo}/issues/${map}/sub_issues?per_page=100`)
-const numbers = new Set(children.map((c) => c.number))
-const tickets = children
+const subIssues = gh('api', `repos/{owner}/{repo}/issues/${map}/sub_issues?per_page=100`)
+const numbers = new Set(subIssues.map((c) => c.number))
+const tickets = subIssues
   .map((c) => {
     const blockers = gh('api', `repos/{owner}/{repo}/issues/${c.number}/dependencies/blocked_by?per_page=100`)
     const kind = (c.labels ?? []).map((l) => l.name).find((name) => name.startsWith('wayfinder:'))?.slice('wayfinder:'.length) ?? 'grilling'
@@ -41,7 +41,7 @@ const tickets = children
     return {
       id: c.number, title: c.title, kind, body: c.body ?? '',
       depends_on: blockers.map((b) => b.number).filter((b) => numbers.has(b)),
-      done, ...done && decisions.has(c.number) && { decided: decisions.get(c.number) },
+      done, ...done && decided.has(c.number) && { decided: decided.get(c.number) },
     }
   })
   .sort((a, b) => a.id - b.id)

@@ -17,8 +17,12 @@ A GitHub issue that says what to build as a whole; its issues are the GitHub iss
 _Avoid_: Epic, PRD, story
 
 **Map**:
-A plan worked out as the `wayfinder` skill charts it: an issue labelled `wayfinder:map` whose sub-issues are its tickets, one decision each, with GitHub's own blocking between them. A ticket's `wayfinder:` label says its kind: questions (`grilling`), something to try (`prototype`), something the AI looks up alone (`research`), or something to do first (`task`), which is a short checklist when only the user can do it. For an idea started without a spec, the guided flow asks first whether to plan on a map or in plain grilling, with the AI's suggestion recommended; a map is charted by one session, then each open ticket gets a new session, in a for-each that reads the map again from GitHub after each session and lets the user choose the next ticket. A closed ticket is done, with what was decided as the map's `## Decisions so far` says it. When no ticket is open, the plan writes the spec from the map.
+A plan worked out as the `wayfinder` skill charts it: an issue labelled `wayfinder:map` whose sub-issues are its tickets, one decision each, with GitHub's own blocking between them. A ticket's `wayfinder:` label says its kind: questions (`grilling`), something to try (`prototype`), something the AI looks up alone (`research`), or something to do first (`task`), which is a short checklist when only the user can do it. For an idea started without a spec, the guided flow asks first whether to plan on a map or in plain grilling, with the AI's suggestion recommended; a map is charted by one session, then each open ticket gets a new session, in a for-each that reads the map again from GitHub after each session and lets the user choose the next ticket. A closed ticket is done, with what was decided as the map's `## Decisions so far` says it. When no ticket is open, the plan writes the spec from the map; a ticket still open when the last session ended is settled by the plan first.
 _Avoid_: Roadmap, board, planning graph
+
+**Ticket**:
+One sub-issue of a map: one decision, worked out in its own session, as an item of the guided flow's `tickets` for-each. It is open until it is settled; then its answer is a comment on it, it is closed, and the map's `## Decisions so far` has a line for it.
+_Avoid_: Card, subtask
 
 **Plain grilling**:
 Planning in one session that asks, with the `grilling` skill, until nothing that changes the product is open; the plan is then written from what it settled. It can end by suggesting a map: told yes, the run charts one and plans on it.
@@ -113,7 +117,7 @@ A node's readable name, given in the flow with `label:`; the app shows it instea
 _Avoid_: Title, display name, stage name
 
 **Run view**:
-What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph with a progress bar and a panel for the item clicked, each box saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says; while the run asks something, the graph stays in view and the questions are answered in a panel beside it; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
+What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph, with a bar of how many are done, and a panel for the item clicked, each box saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says; while the run asks something, the graph stays in view and the questions are answered in a panel beside it; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
 **Strip**:
@@ -181,7 +185,7 @@ The project-flow engine that executes a run; it alone sequences nodes, commits, 
 _Avoid_: Runner, engine, harness
 
 **Helper**:
-The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. While the run the app shows waits for the user inside a growing list, such as a map, the helper continues it once a minute, so that the list is read again and what changed on GitHub shows up.
+The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. While the run the app shows waits for the user inside a growing list whose next item they choose, such as a map, the helper continues it once a minute, so that the list is read again and what changed on GitHub shows up; not while an item of that list was given up, which continuing would start again.
 _Avoid_: Server, daemon, backend
 
 **Added repo**:
@@ -229,7 +233,7 @@ Where a node runs, and so where a handler runs in its place: the item and its wo
 _Avoid_: Place, context, scope
 
 **For-each**:
-A group of nodes that runs once per item of a list, items in parallel where their dependencies allow. Its list is read once and saved, unless it has `reread: true`: then it is a growing list, read again after each item so that work added while it runs is picked up. With `choose_next: true`, the user chooses which of two or more ready items starts next, in an ordinary question (`questions/run/<for-each>-<n>.json`) with the first ready item recommended; until it is answered no other item starts, and a dry run takes the recommended one. A question left unanswered while a growing list changed what is ready is asked again, with what is ready now.
+A group of nodes that runs once per item of a list, items in parallel where their dependencies allow. Its list is read once and saved, unless it has `reread: true`: then it is a growing list, read again after each item so that work added while it runs is picked up. With `choose_next: true`, the user chooses which of two or more ready items starts next, in an ordinary question (`questions/run/<for-each>-<n>.json`) with the first ready item recommended; until it is answered no other item starts, and a dry run takes the recommended one. A question left unanswered while a growing list changed what is ready is asked again, with what is ready now, and so is one answered with an item that is no longer ready.
 _Avoid_: Fan-out, loop, map
 
 **Body**:

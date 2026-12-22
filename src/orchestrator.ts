@@ -1777,12 +1777,18 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       } else {
         delete blockState.isAskingNext
         const [first] = answer.ok ? answer.answers : []
-        const chosen = (Array.isArray(first) ? first : [first]).find((id): id is string => typeof id === 'string' && ready.includes(id))
-        // An answer that names no ready item, in the user's own words, takes the recommended one.
-        const next = chosen ?? ready[0]
-        if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
-        store.writeState(state)
-        return next
+        const named = (Array.isArray(first) ? first : [first]).filter((id): id is string => typeof id === 'string' && items[id] !== undefined)
+        const chosen = named.find((id) => ready.includes(id))
+        if (chosen === undefined && named.length > 0) {
+          // The item chosen is no longer ready, as when the list changed since: it is asked again.
+          store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `${named.join(', ')} no longer ready · asking again` })
+        } else {
+          // An answer that names no item, in the user's own words, takes the recommended one.
+          const next = chosen ?? ready[0]
+          if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
+          store.writeState(state)
+          return next
+        }
       }
     }
     if (ready.length < 2) return ready[0]

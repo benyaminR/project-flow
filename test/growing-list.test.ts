@@ -367,3 +367,32 @@ nodes:
   assert.equal(repo.runFileExists('pick', 'questions/run/units-2.json'), false)
   assert.equal(readState(repo, 'pick').reason, 'question')
 })
+
+test('with choose_next and reread, an item chosen that is no longer ready once the list is read again is not started, and which comes next is asked again', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c"}]')
+  repo.writeFlow('pick', `
+run_branch: pf/pick
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    choose_next: true
+    nodes:
+      - id: work
+        shell: echo {{item.id}} >> ${repo.home}/order
+`)
+  assert.equal(repo.cli('start', 'pick').code, 4)
+  answer(repo, 'pick', 'run/units-1', { answers: ['c'] })
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c","depends_on":["a"]}]')
+
+  const r = repo.cli('resume', 'pick')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const again = JSON.parse(repo.runFile('pick', 'questions/run/units-2.json'))
+  assert.deepEqual(again.questions[0].options.map((o: { label: string }) => o.label), ['a', 'b'])
+  assert.equal(readState(repo, 'pick').nodes.units.items!.c.status, 'pending')
+})

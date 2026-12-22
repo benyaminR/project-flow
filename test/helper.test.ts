@@ -1360,10 +1360,10 @@ test('a box of the graph says what kind of item it is, as its list says, and onc
   repo.writeFlow('map', `
 run_branch: pf/map
 nodes:
-  - id: tickets
+  - id: read_map
     shell: echo '[{"id":"a","title":"Who can join?","kind":"grilling","done":true,"decided":"Anyone with the link"},{"id":"b","title":"Which format?","kind":"research","depends_on":["a"]},{"id":"c","title":"Plain"}]'
-  - id: map
-    for_each: "{{tickets.output}}"
+  - id: tickets
+    for_each: "{{read_map.output}}"
     nodes:
       - { id: session, shell: "true" }
 `)
@@ -1377,24 +1377,24 @@ nodes:
   await endHelper(helper)
 })
 
-test('while a run waits for you in a list it reads again, such as a map of planning sessions, the helper reads the list again every so often, so that what changed shows up', { timeout: 60_000 }, async () => {
+test('while a run waits for you in a list it reads again and whose next item you choose, such as a map of planning sessions, the helper reads the list again every so often, so that what changed shows up', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const list = join(repo.home, 'list.json')
   writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"}]')
   repo.writeFlow('map', `
 run_branch: pf/map
 nodes:
-  - id: tickets
+  - id: read_map
     shell: cat ${list}
-  - id: map
-    for_each: "{{tickets.output}}"
+  - id: tickets
+    for_each: "{{read_map.output}}"
     reread: true
     choose_next: true
     nodes:
       - { id: session, shell: "true" }
 `)
   assert.equal(repo.cli('start', 'map').code, 4)
-  // A ticket added on GitHub while the run waits for your choice.
+  // A ticket added on GitHub while the run waits for you to choose the next one.
   writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name the file"}]')
 
   const helper = startHelper(repo)
@@ -1402,7 +1402,7 @@ nodes:
 
   assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
   const asked = await helper.waitForMessage('the question with every ready ticket', (m) => m.type === 'run' && m.id === 'map' && (m.questions as { questions: { options: unknown[] }[] }[])[0]?.questions[0].options.length === 3)
-  assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/map-2'])
+  assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/tickets-2'])
   await endHelper(helper)
 })
 

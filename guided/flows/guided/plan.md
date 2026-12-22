@@ -32,10 +32,13 @@ What a grilling session settled with the user, when there was one; empty otherwi
 
 The map it was planned on, as last read from GitHub, when it was planned on one; empty otherwise. Its
 closed tickets hold what was decided: read the map issue (`map`) and its tickets' answers with
-`gh issue view`, and write the spec from them.
+`gh issue view`, and write the spec from them. **The spec is written only when no ticket is open**:
+read the map's sub-issues again on GitHub first, and settle each ticket still open with the user in
+your rounds, then record it as its session would have: its answer as a comment, the ticket closed,
+and its line in the map's `## Decisions so far`.
 
 ```json
-{{tickets.output}}
+{{read_map.output}}
 ```
 
 ## Ask until nothing is open

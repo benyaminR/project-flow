@@ -16,7 +16,7 @@ import { resolve } from 'node:path'
 
 const start = String(process.env.START ?? '').trim()
 if (!start) {
-  console.error('usage: START=<an idea, a file, a link or a spec issue> node read-start.mjs')
+  console.error('usage: START=<an idea, a file, a link, a map or a spec issue> node read-start.mjs')
   process.exit(2)
 }
 
@@ -38,22 +38,22 @@ const readIssueNumbers = (text) => [...new Set([...text.matchAll(/#(\d+)/g)].map
  * The issue a number or link names: a map, which planning goes on with, or a spec issue with its open
  * issues, as GitHub has them.
  */
-function readIssue(spec) {
-  const specIssue = gh('issue', 'view', String(spec), '--json', 'number,title,body,state,labels')
-  if ((specIssue.labels ?? []).some((label) => label.name === 'wayfinder:map')) {
-    return { from: 'map', number: null, title: specIssue.title, body: specIssue.body, map: specIssue.number }
+function readIssue(number) {
+  const named = gh('issue', 'view', String(number), '--json', 'number,title,body,state,labels')
+  if ((named.labels ?? []).some((label) => label.name === 'wayfinder:map')) {
+    return { from: 'map', number: null, title: named.title, body: named.body, map: named.number }
   }
-  if (specIssue.state !== 'OPEN') {
-    console.error(`spec #${spec} is not open`)
+  if (named.state !== 'OPEN') {
+    console.error(`spec #${number} is not open`)
     process.exit(1)
   }
   const open = gh('issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,title,body')
-  const children = open.filter((issue) => readIssueNumbers(readSection(issue.body, '## Parent'))[0] === spec)
+  const children = open.filter((issue) => readIssueNumbers(readSection(issue.body, '## Parent'))[0] === number)
   const numbers = new Set(children.map((issue) => issue.number))
   const issues = children
     .map((issue) => ({ id: issue.number, title: issue.title, body: issue.body, depends_on: readIssueNumbers(readSection(issue.body, '## Blocked by')).filter((b) => numbers.has(b)) }))
     .sort((a, b) => a.id - b.id)
-  return { from: 'spec', number: specIssue.number, title: specIssue.title, body: specIssue.body, issues, map: null }
+  return { from: 'spec', number: named.number, title: named.title, body: named.body, issues, map: null }
 }
 
 /** The file a path names, with `~` as the home folder, or null when there is none. */

@@ -1061,20 +1061,20 @@ test('on a map: the run charts it, each open ticket gets a new session, the next
   const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
   assert.match(chart.prompt, /`wayfinder`/)
   assert.match(chart.prompt, /Customers can export their orders/)
-  const first = JSON.parse(repo.runFile(runId, 'questions/run/map-1.json'))
+  const first = JSON.parse(repo.runFile(runId, 'questions/run/tickets-1.json'))
   assert.deepEqual(first.questions[0].options, [{ label: '42', explanation: 'Who can export?' }, { label: '43', explanation: 'Which file format?' }])
   assert.equal(first.questions[0].recommended, '42', 'the next one is suggested')
 
-  answerRun(repo, runId, 'map-1', { answers: ['43'] })
+  answerRun(repo, runId, 'tickets-1', { answers: ['43'] })
   const worked = repo.cli('resume', runId)
 
   assert.equal(worked.code, 4, worked.stderr + worked.stdout)
   const tickets = (): string[] => sessionsOf(repo).filter((s) => /^Work on ticket/.test(s)).map((s) => s.match(/#(\d+)/)![1])
   assert.deepEqual(tickets(), ['43', '42'], 'the chosen ticket first, then the only one ready')
-  const second = JSON.parse(repo.runFile(runId, 'questions/run/map-2.json'))
+  const second = JSON.parse(repo.runFile(runId, 'questions/run/tickets-2.json'))
   assert.deepEqual(second.questions[0].options.map((o: { label: string }) => o.label), ['44', '45'], 'the ticket added on GitHub shows up after the session')
 
-  answerRun(repo, runId, 'map-2', { answers: ['45'] })
+  answerRun(repo, runId, 'tickets-2', { answers: ['45'] })
   const planned = repo.cli('resume', runId)
 
   assert.equal(planned.code, 4, planned.stderr + planned.stdout)
@@ -1082,7 +1082,7 @@ test('on a map: the run charts it, each open ticket gets a new session, the next
   const sessions = repo.claudeSessions().filter((s) => /^Work on ticket/.test(s.prompt))
   assert.ok(sessions.every((s) => !s.argv.includes('--resume')), 'each ticket gets a new session')
   assert.match(sessions.find((s) => /#44/.test(s.prompt))!.prompt, /task/)
-  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.map.items
+  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.tickets.items
   assert.deepEqual(Object.keys(items).sort(), ['42', '43', '44', '45'])
   assert.deepEqual([items['42'].status, items['42'].fields.kind, items['42'].fields.decided], ['done', 'grilling', 'decided 42'])
   assert.equal(sessionsOf(repo).at(-1)!.split(' ').slice(0, 3).join(' '), 'Make the plan', 'when no ticket is open, the spec is written')
@@ -1103,7 +1103,7 @@ test('plain grilling can end by suggesting a map: told yes, the run charts it an
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
   assert.match(chart.prompt, /Settled so far: customers get a CSV file\./, 'the map is charted from what the grilling settled')
-  assert.equal(repo.runFileExists(runId, 'questions/run/map-1.json'), true)
+  assert.equal(repo.runFileExists(runId, 'questions/run/tickets-1.json'), true)
   assert.ok(!sessionsOf(repo).some((s) => /^Make the plan/.test(s)), 'no plan before the map is worked through')
 })
 
@@ -1124,7 +1124,7 @@ test('a link to an existing map continues at its next open ticket, with what was
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const runId = onlyRunId(repo)
   assert.deepEqual(sessionsOf(repo).map((s) => s.split(':')[0]), ['Work on ticket #52 of the map #50', 'Work on ticket #53 of the map #50', 'Make the plan for what the user wants to build, and write it to `' + join(repo.runHome(runId), 'plan.json') + '`.'])
-  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.map.items
+  const items = JSON.parse(repo.runFile(runId, 'state.json')).nodes.tickets.items
   assert.deepEqual([items['51'].status, items['51'].nodes.session.runs, items['51'].fields.decided], ['done', 0, 'only the account owner'])
   assert.equal(JSON.parse(repo.runFile(runId, 'state.json')).nodes.chart.status, 'skipped', 'the map is not charted again')
   assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)

@@ -1,10 +1,10 @@
-Work on ticket #{{item.id}} of the map #{{tickets.output.map}}: {{item.title}}
+Work on ticket #{{item.id}} of the map #{{read_map.output.map}}: {{item.title}}
 
 This is one planning session on a map charted as the `wayfinder` skill does it: one ticket, resolved
 with the user, as that skill's "Work through the map" steps say. The user chose this ticket. **Never
 resolve another ticket**, and build nothing: don't change a file of the repo, and don't commit.
 
-Read the map with `gh issue view {{tickets.output.map}}`, and zoom into any closed ticket you need. Read
+Read the map with `gh issue view {{read_map.output.map}}`, and zoom into any closed ticket you need. Read
 `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words. Its `## Notes` name the
 skills every session uses.
 

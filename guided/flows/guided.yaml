@@ -66,7 +66,7 @@ nodes:
     shell: "node .project-flow/scripts/guided/planning.mjs grilling"
     env:
       FROM: "{{read_start.output.from}}"
-      CHOICE: "{{choose_planning.output}}"
+      ANSWER: "{{choose_planning.output}}"
   - id: grill                                # plain grilling: asks until nothing is open, or suggests a map
     label: Grilling
     agent: guided/grill.md
@@ -80,7 +80,7 @@ nodes:
     shell: "node .project-flow/scripts/guided/planning.mjs map"
     env: &planning
       FROM: "{{read_start.output.from}}"
-      CHOICE: "{{choose_planning.output}}"
+      ANSWER: "{{choose_planning.output}}"
       GRILL: "{{grill.output}}"
   - id: to_chart
     shell: "node .project-flow/scripts/guided/planning.mjs chart"
@@ -90,12 +90,12 @@ nodes:
     agent: guided/chart.md
     can_ask: true
     when: "{{to_chart.output}}"
-  - id: tickets
+  - id: read_map
     shell: "node .project-flow/scripts/guided/read-map.mjs {{read_start.output.map}} {{run.home}}/map.json"
     when: "{{on_map.output}}"
-  - id: map
-    label: Map
-    for_each: "{{tickets.output.tickets}}"
+  - id: tickets
+    label: Tickets
+    for_each: "{{read_map.output.tickets}}"
     when: "{{on_map.output}}"
     reread: true
     choose_next: true

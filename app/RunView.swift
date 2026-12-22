@@ -28,7 +28,7 @@ struct GraphItem: Decodable, Equatable, Identifiable {
   /** What the box says under its name: what was decided, else what kind of session it is and where it is. */
   var small: String {
     if let decided { return decided }
-    let kinds = ["grilling": "Questions", "prototype": "Something to try", "research": "The AI looks this up", "task": "Only you can do this"]
+    let kinds = ["grilling": "Questions", "prototype": "Something to try", "research": "The AI looks this up", "task": "Something to do first"]
     return [kind.map { kinds[$0] ?? $0 }, now.isEmpty ? nil : now].compactMap { $0 }.joined(separator: " · ")
   }
 }
@@ -121,7 +121,7 @@ struct RunViewScreen: View {
       } else if let changes = r.changes {
         ChangesAtWorkView(changes: changes)
       } else if let g = r.graph, !r.questions.isEmpty {
-        // A map stays in view while you answer in a panel beside it.
+        // The graph, such as a map, stays in view while you answer in a panel beside it.
         HStack(spacing: 0) {
           VStack(alignment: .leading, spacing: 0) { strip(r); progress(g); canvas(r) }
           Divider()
