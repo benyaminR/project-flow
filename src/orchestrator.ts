@@ -461,17 +461,17 @@ async function runNode(
     store.appendEvent({ item, node: node.id, n, mark: 'start', text: isContinuing ? 'agent session · continuing' : 'agent session' })
     const timeout = node.timeout ?? flow.defaults.timeout
     const timeoutMs = timeout === undefined ? undefined : parseDuration(timeout)!
-    const launch = async (text: string, folder: string, resumeSessionId?: string): Promise<AgentResult> => {
+    const launch = async (text: string, folder: string, continuedSessionId?: string): Promise<AgentResult> => {
       const result = await sessionLauncher.run({ prompt: text, cwd: caller.worktree, env, logFolder: folder, timeoutMs,
         onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
         signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
-        supervisor, item, node: node.id, writesQuestions: node.writes_questions, resumeSessionId,
+        supervisor, item, node: node.id, writesQuestions: node.writes_questions, continuedSessionId,
       })
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
       return result
     }
     let session = await launch(prompt.text, logFolder)
-    // An unreadable list goes back to the same session with the reason, a limited number of times.
+    // An unreadable question list goes back to the same session with what was wrong, at most MAX_QUESTION_CORRECTIONS times.
     let questions: QuestionsRead | undefined
     for (let correction = 1; session.outcome === 'success' && node.writes_questions; correction++) {
       questions = readQuestions(session.output, caller.worktree)

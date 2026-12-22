@@ -80,6 +80,14 @@ _Avoid_: Conversation, agent run, chat
 The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask, or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format.
 _Avoid_: System prompt, header
 
+**Question list**:
+The JSON array of questions an agent node with `writes_questions` ends its turn with, between a `<questions>` line and a `</questions>` line; once it reads, it is the node's output, and an empty list is valid.
+_Avoid_: Questions block, question batch
+
+**Correction**:
+The message that sends an unreadable question list back to the same session with what was wrong; after two corrections the node fails.
+_Avoid_: Retry, repair, reprompt
+
 **Gate**:
 A deterministic check whose verdict alone decides whether work passes; an agent never decides its own success.
 _Avoid_: Validation, test step

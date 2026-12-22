@@ -25,8 +25,8 @@ export interface AgentRequest {
   node: string
   /** The session ends its turn with a list of questions, so its preamble teaches the format. */
   writesQuestions?: boolean
-  /** Continues this earlier session, with `prompt` as its next message. */
-  resumeSessionId?: string
+  /** The earlier session that `prompt` is the next message of (`claude --resume`), instead of a new session. */
+  continuedSessionId?: string
 }
 
 export type AgentResult = {
@@ -36,7 +36,7 @@ export type AgentResult = {
   output: string
   turns: number | null
   durationMs: number
-  /** The session's id, which a later request can resume. */
+  /** The session's id, which a later request can continue. */
   sessionId?: string
 }
 
@@ -51,7 +51,7 @@ export interface SessionLauncher {
 export function buildPreamble(worktree: string, { writesQuestions = false }: { writesQuestions?: boolean } = {}): string {
   return [
     writesQuestions
-      ? 'You are running non-interactively, driven by an orchestrator: nobody is watching this session.'
+      ? 'You are running non-interactively, driven by an orchestrator: nobody will answer a question while you work, so never use a tool to ask one. Your questions go only in the list that ends your turn.'
       : 'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
     'Do not push, and do not open pull requests.',
@@ -77,7 +77,7 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, resumeSessionId }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, continuedSessionId }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
@@ -85,7 +85,7 @@ export class ClaudeCli implements SessionLauncher {
       '--permission-mode', 'bypassPermissions',
       '--strict-mcp-config',
       '--append-system-prompt', buildPreamble(cwd, { writesQuestions }),
-      ...resumeSessionId === undefined ? [] : ['--resume', resumeSessionId],
+      ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
     const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }

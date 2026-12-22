@@ -12,12 +12,16 @@ nodes:
     shell: "printf '%s' '{{gaps.output}}' > after.json"
 `
 
+const block = (q: unknown): string => `<questions>\n${JSON.stringify([q])}\n</questions>`
+/** The session a call continued, or null for a new session. */
+const continued = (argv: string[]): string | null => argv.includes('--resume') ? argv[argv.indexOf('--resume') + 1] : null
+
 test('an agent that writes questions is taught the format, and its output is the list it wrote', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [{ text: [
     'I checked everything.',
     '<questions>',
-    '[{"title": "Database", "question": "Which one?", "options": [{"label": "SQLite", "explanation": "One file."}, {"label": "Postgres", "explanation": "A server."}], "recommended": "SQLite", "reason": "Simplest."}]',
+    '[{"title": "Database", "question": "Which one?", "options": [{"label": "SQLite", "explanation": "One file."}, {"label": "Postgres", "explanation": "A server."}], "recommended": "SQLite", "why": "Simplest."}]',
     '</questions>',
   ].join('\n') }] })
   repo.writeFlow('gaps', FLOW)
@@ -32,7 +36,8 @@ test('an agent that writes questions is taught the format, and its output is the
   assert.match(preamble, /JSON array/)
   assert.match(preamble, /start of a line/)
   assert.doesNotMatch(preamble, /never ask/)
-  for (const key of ['title', 'question', 'options', 'explanation', 'recommended', 'reason', 'pick_several', 'attachments', 'diagram', 'explain_more', 'label', 'can_skip', 'needs_no_work']) {
+  assert.match(preamble, /never use a tool to ask/)
+  for (const key of ['title', 'question', 'options', 'explanation', 'recommended', 'why', 'pick_several', 'attachments', 'diagram', 'explain_more', 'label', 'can_skip', 'needs_no_work']) {
     assert.ok(preamble.includes(`"${key}"`), `the preamble teaches "${key}"`)
   }
   const state = JSON.parse(repo.runFile('gaps', 'state.json'))
@@ -40,7 +45,7 @@ test('an agent that writes questions is taught the format, and its output is the
   assert.deepEqual(JSON.parse(state.nodes.gaps.output), [{
     title: 'Database', question: 'Which one?',
     options: [{ label: 'SQLite', explanation: 'One file.' }, { label: 'Postgres', explanation: 'A server.' }],
-    recommended: 'SQLite', reason: 'Simplest.',
+    recommended: 'SQLite', why: 'Simplest.',
   }])
   assert.deepEqual(JSON.parse(repo.git('show', 'pf/gaps:after.json')), JSON.parse(state.nodes.gaps.output))
 })
@@ -62,7 +67,20 @@ test('the opening tag counts only at the start of a line, so a reply may mention
   assert.deepEqual(JSON.parse(state.nodes.gaps.output), [{ title: 'Tags', question: 'Is </questions> fine inside a question?' }])
 })
 
-test('an unreadable list goes back to the same session with the reason, and a readable one then passes', () => {
+test('an opening tag at the start of a line counts even with the list on the same line', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ text: 'Done.\n<questions>[{"title": "T", "question": "Q"}]</questions>' }] })
+  repo.writeFlow('gaps', FLOW)
+
+  const r = repo.cli('start', 'gaps')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeSessions().length, 1)
+  const state = JSON.parse(repo.runFile('gaps', 'state.json'))
+  assert.deepEqual(JSON.parse(state.nodes.gaps.output), [{ title: 'T', question: 'Q' }])
+})
+
+test('an unreadable list goes back to the same session with what was wrong, and a readable one then passes', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [
     { text: 'Here are my questions, in prose.' },
@@ -75,17 +93,17 @@ test('an unreadable list goes back to the same session with the reason, and a re
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   const [first, second, third] = repo.claudeSessions()
-  assert.ok(!first.argv.includes('--resume'))
-  assert.equal(second.argv[second.argv.indexOf('--resume') + 1], 'fake-0')
+  assert.equal(continued(first.argv), null)
+  assert.equal(continued(second.argv), 'fake-0')
   assert.match(second.prompt, /did not end with a <questions> block/)
-  assert.equal(third.argv[third.argv.indexOf('--resume') + 1], 'fake-0')
+  assert.equal(continued(third.argv), 'fake-0')
   assert.match(third.prompt, /not valid JSON/)
   const state = JSON.parse(repo.runFile('gaps', 'state.json'))
   assert.equal(state.nodes.gaps.status, 'done')
   assert.deepEqual(JSON.parse(state.nodes.gaps.output), [])
 })
 
-test('a list still unreadable after two corrections fails the node, with the reason', () => {
+test('a list still unreadable after two corrections fails the node, with what was wrong', () => {
   const repo = new TestRepo()
   repo.scriptClaude({ sessions: [{ text: 'No block at all.' }] })
   repo.writeFlow('gaps', FLOW)
@@ -95,7 +113,7 @@ test('a list still unreadable after two corrections fails the node, with the rea
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const sessions = repo.claudeSessions()
   assert.equal(sessions.length, 3)
-  assert.deepEqual(sessions.map((s) => s.argv.includes('--resume') ? s.argv[s.argv.indexOf('--resume') + 1] : null), [null, 'fake-0', 'fake-0'])
+  assert.deepEqual(sessions.map((s) => continued(s.argv)), [null, 'fake-0', 'fake-0'])
   const state = JSON.parse(repo.runFile('gaps', 'state.json'))
   assert.equal(state.nodes.gaps.status, 'failed')
   assert.match(state.nodes.gaps.failure, /did not end with a <questions> block/)
@@ -112,7 +130,7 @@ test('a question holds options, a recommendation, attachments and the optional e
       { label: 'Leave it as it is', explanation: 'Two orders stay possible.', needs_no_work: true },
     ],
     recommended: 'Ignore the second tap',
-    reason: 'Nobody wants two orders.',
+    why: 'Nobody wants two orders.',
     pick_several: false,
     attachments: ['notes.md', 'https://example.com/design.png'],
     diagram: ['Tap', 'Tap', 'Two orders'],
@@ -125,7 +143,7 @@ test('a question holds options, a recommendation, attachments and the optional e
     question: 'Where should it run?',
     options: [{ label: 'iOS', explanation: 'Phones.' }, { label: 'Mac', explanation: 'Desktops.' }, { label: 'Web', explanation: 'Browsers.' }],
     recommended: ['iOS', 'Mac'],
-    reason: 'That is where the users are.',
+    why: 'That is where the users are.',
     pick_several: true,
   }
   const open = { title: 'Name', question: 'What should the app be called?', options: [], recommended: '' }
@@ -142,12 +160,11 @@ test('a question holds options, a recommendation, attachments and the optional e
 
 test('a question without a title, or recommending what it does not offer, is unreadable and goes back to its session', () => {
   const repo = new TestRepo()
-  const block = (q: unknown): string => `<questions>\n${JSON.stringify([q])}\n</questions>`
   const options = [{ label: 'A', explanation: 'First.' }, { label: 'B', explanation: 'Second.' }]
   repo.scriptClaude({ sessions: [
     { text: block({ question: 'No title?' }) },
-    { text: block({ title: 'T', question: 'Q', options, recommended: 'C', reason: 'R' }) },
-    { text: block({ title: 'T', question: 'Q', options, recommended: ['A', 'B'], reason: 'R' }) },
+    { text: block({ title: 'T', question: 'Q', options, recommended: 'C', why: 'R' }) },
+    { text: block({ title: 'T', question: 'Q', options, recommended: ['A', 'B'], why: 'R' }) },
   ] })
   repo.writeFlow('gaps', FLOW)
 
@@ -164,7 +181,6 @@ test('a question without a title, or recommending what it does not offer, is unr
 
 test('an attachment that does not exist, or an extra of the wrong kind, is unreadable', () => {
   const repo = new TestRepo()
-  const block = (q: unknown): string => `<questions>\n${JSON.stringify([q])}\n</questions>`
   repo.scriptClaude({ sessions: [
     { text: block({ title: 'T', question: 'Q', attachments: ['missing.md'] }) },
     { text: block({ title: 'T', question: 'Q', can_skip: 'yes' }) },
@@ -180,6 +196,26 @@ test('an attachment that does not exist, or an extra of the wrong kind, is unrea
   assert.match(third.prompt, /Question 1: "can_skip" must be true or false/)
   const state = JSON.parse(repo.runFile('gaps', 'state.json'))
   assert.match(state.nodes.gaps.failure, /Question 1, option 1: "needs_no_work" must be true or false/)
+})
+
+test('a recommendation without a why, or an attachment outside the worktree, is unreadable', () => {
+  const repo = new TestRepo()
+  const options = [{ label: 'A', explanation: 'First.' }]
+  repo.scriptClaude({ sessions: [
+    { text: block({ title: 'T', question: 'Q', options, recommended: 'A' }) },
+    { text: block({ title: 'T', question: 'Q', attachments: ['../outside.md'] }) },
+    { text: block({ title: 'T', question: 'Q', attachments: ['/etc/hosts'] }) },
+  ] })
+  repo.writeFlow('gaps', FLOW)
+
+  const r = repo.cli('start', 'gaps')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const [, second, third] = repo.claudeSessions()
+  assert.match(second.prompt, /Question 1: a "recommended" needs a "why"/)
+  assert.match(third.prompt, /Question 1: "attachments" names \.\.\/outside\.md, which is not in the worktree/)
+  const state = JSON.parse(repo.runFile('gaps', 'state.json'))
+  assert.match(state.nodes.gaps.failure, /Question 1: "attachments" names \/etc\/hosts, which is not in the worktree/)
 })
 
 test('a dry run gives an agent that writes questions a stub, like any agent', () => {
