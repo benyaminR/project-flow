@@ -53,6 +53,8 @@ export interface AskNode extends NodeCommon {
   ask: AskQuestion | string
   /** What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a time. */
   kind?: 'gaps'
+  /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
+  pr_checklist?: boolean
 }
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
@@ -113,7 +115,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -288,6 +290,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (type === 'ask') checkAsk(node.ask, label)
     if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps') errors.push(`${label}: kind must be gaps`)
     else if (type === 'ask' && node.kind !== undefined && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question`)
+    if (type === 'ask' && node.pr_checklist !== undefined && typeof node.pr_checklist !== 'boolean') errors.push(`${label}: pr_checklist must be true or false`)
+    else if (type === 'ask' && node.pr_checklist === true && node.kind !== 'gaps') errors.push(`${label}: only an ask with kind gaps keeps the PR checklist`)
     // An approval is answered Yes or No, so its options are fixed.
     if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
       for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)

@@ -771,3 +771,20 @@ nodes:
   - { id: a, ask: { question: "Which one?" }, kind: gaps }
 `, /node "a": gaps are a list of questions an earlier agent wrote, so an ask with kind can't be one fixed question/)
 })
+
+test('only an ask of gaps keeps the PR checklist', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?" }, pr_checklist: true }
+`, /node "a": only an ask with kind gaps keeps the PR checklist/)
+})
+
+test('pr_checklist is true or false', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo []" }
+  - { id: a, ask: "{{list.output}}", kind: gaps, pr_checklist: "yes" }
+`, /node "a": pr_checklist must be true or false/)
+})

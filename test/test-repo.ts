@@ -91,13 +91,60 @@ export class TestRepo {
     symlinkSync(process.execPath, join(tools, 'node'))
     symlinkSync(spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), join(tools, 'git'))
     symlinkSync(fakeClaude, join(tools, 'claude'))
-    const gh = join(tools, 'gh')
-    writeFileSync(gh, `#!/bin/sh\nif [ "$1 $2" = "auth status" ] && [ -f '${join(this.claudeDir, 'gh-logged-out')}' ]; then echo 'You are not logged into any GitHub hosts.' >&2; exit 1; fi\nexit 0\n`)
-    chmodSync(gh, 0o755)
+    this.writeFakeGh()
+    symlinkSync(join(this.claudeDir, 'bin', 'gh'), join(tools, 'gh'))
     this.writeShellRc('')
     const shell = join(this.claudeDir, 'login-shell')
     writeFileSync(shell, `#!/bin/sh\n. '${join(this.claudeDir, 'shellrc')}'\nexec /bin/sh -c "$2"\n`)
     chmodSync(shell, 0o755)
+  }
+
+  /**
+   * A fake `gh`, first on PATH for the CLI and in the login shell: it keeps one pull request's
+   * description in `pr-body.md`, which `pr view --json body` prints and `pr edit --body-file -` replaces,
+   * and logs every call to `gh-calls.log`. Everything but `auth status` fails while GitHub is cut off.
+   */
+  private writeFakeGh(): void {
+    const d = this.claudeDir
+    const gh = join(d, 'bin', 'gh')
+    writeFileSync(gh, `#!/bin/sh
+echo "$*" >> '${join(d, 'gh-calls.log')}'
+if [ "$1 $2" = "auth status" ]; then
+  if [ -f '${join(d, 'gh-logged-out')}' ]; then echo 'You are not logged into any GitHub hosts.' >&2; exit 1; fi
+  exit 0
+fi
+if [ -f '${join(d, 'gh-cut-off')}' ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
+if [ "$1 $2" = "pr view" ]; then
+  if [ -f '${join(d, 'pr-body.md')}' ]; then cat '${join(d, 'pr-body.md')}'; echo; exit 0; fi
+  echo "no pull requests found for branch $3" >&2; exit 1
+fi
+if [ "$1 $2" = "pr edit" ]; then cat > '${join(d, 'pr-body.md')}'; exit 0; fi
+exit 0
+`)
+    chmodSync(gh, 0o755)
+  }
+
+  /** The run branch has a pull request on the fake GitHub, with this description. */
+  openPr(body: string): void {
+    writeFileSync(join(this.claudeDir, 'pr-body.md'), body)
+  }
+
+  /** The pull request's description as the fake GitHub holds it now. */
+  prBody(): string {
+    return readFileSync(join(this.claudeDir, 'pr-body.md'), 'utf8')
+  }
+
+  /** Every call to the fake `gh` so far, one line of arguments each. */
+  ghCalls(): string[] {
+    const path = join(this.claudeDir, 'gh-calls.log')
+    return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean) : []
+  }
+
+  /** GitHub can't be reached, or can again. */
+  cutOffGitHub(isCutOff: boolean): void {
+    const path = join(this.claudeDir, 'gh-cut-off')
+    if (isCutOff) writeFileSync(path, '')
+    else rmSync(path, { force: true })
   }
 
   /** The login shell's rc file: `extra` runs after it set PATH, as the developer's own lines would. */

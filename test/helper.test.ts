@@ -1172,3 +1172,108 @@ test('half-made decisions are kept in the run home, and the next helper shows th
   assert.equal(repo.runFileExists('gaps', 'answers/run/decide-1.json'), false)
   await endHelper(next)
 })
+
+const CHECKLIST_GAPS = GAPS.replace('kind: gaps', 'kind: gaps\n    pr_checklist: true')
+
+/** The run's pull request as the PR script writes it, with a line the developer added by hand. */
+const PR_BODY = [
+  '**Not ready to merge: 2 gaps need your decision.**',
+  '',
+  '## To do',
+  '',
+  '**Fix before merging**',
+  '',
+  '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+  '- [ ] **2. Names are hard to change.** Claude keeps working after a crash.',
+  '',
+  'A line the developer added by hand.',
+].join('\n')
+
+/** A run waiting on its gaps, whose ask keeps the PR checklist of an open pull request. */
+function startChecklistGaps(repo: TestRepo): void {
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }] })
+  repo.writeFlow('gaps', CHECKLIST_GAPS)
+  repo.openPr(PR_BODY)
+  assert.equal(repo.cli('start', 'gaps').code, 4)
+}
+
+test('a decided gap is ticked on the PR with its decision under it right away, and nothing else of the description changes', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startChecklistGaps(repo)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft: [{ answer: 'Stop Claude after a crash' }, null] })
+  await waitFor('the decision on the PR', () => repo.prBody().includes('[x]'))
+
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+    '- [x] **1. A crash leaves Claude running.** Claude keeps working after a crash.\n  **Decision:** Stop Claude after a crash',
+  ))
+  await endHelper(helper)
+})
+
+test('changing a decision changes its text on the PR, and a skipped gap stays unticked', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startChecklistGaps(repo)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  const draft = (first: unknown, second: unknown): void => helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft: [first, second] })
+
+  draft({ answer: 'Stop Claude after a crash' }, { answer: 'Leave it as it is' })
+  await waitFor('both decisions on the PR', () => repo.prBody().includes('Leave it as it is'))
+  draft({ answer: 'Warn me, and\nlog it' }, { skipped: true })
+  await waitFor('the changed decision on the PR', () => repo.prBody().includes('Warn me'))
+
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+    '- [x] **1. A crash leaves Claude running.** Claude keeps working after a crash.\n  **Decision:** Warn me, and log it',
+  ))
+  await endHelper(helper)
+})
+
+test('a decision GitHub can\'t take yet holds nothing up, and is written to the PR once GitHub is back', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startChecklistGaps(repo)
+  repo.cutOffGitHub(true)
+  const helper = startHelper(repo)
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'gaps' })
+  await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+  helper.send({ type: 'draft', repo: repo.dir, run: 'gaps', question: 'run/decide-1', draft: [{ answer: 'Stop Claude after a crash' }, null] })
+  await helper.waitForMessage('the view with the draft', (m) => m.type === 'run' && (m.questions as { draft?: unknown }[])[0]?.draft !== undefined)
+  await waitFor('a try to reach GitHub', () => repo.ghCalls().some((call) => call.startsWith('pr view')))
+  assert.equal(repo.prBody(), PR_BODY)
+
+  repo.cutOffGitHub(false)
+  await waitFor('the decision on the PR', () => repo.prBody().includes('[x]'))
+
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **1. A crash leaves Claude running.** Claude keeps working after a crash.',
+    '- [x] **1. A crash leaves Claude running.** Claude keeps working after a crash.\n  **Decision:** Stop Claude after a crash',
+  ))
+  await endHelper(helper)
+})
+
+test('a decision the run could not write to the PR is written by the helper once GitHub is back, and the run went on', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startChecklistGaps(repo)
+  repo.cutOffGitHub(true)
+  const answerPath = join(repo.runHome('gaps'), 'answers', 'run', 'decide-1.json')
+  mkdirSync(join(repo.runHome('gaps'), 'answers', 'run'), { recursive: true })
+  writeFileSync(answerPath, JSON.stringify({ answers: [null, 'Leave it as it is'] }))
+
+  const r = repo.cli('resume', 'gaps')
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.prBody(), PR_BODY)
+
+  repo.cutOffGitHub(false)
+  const helper = startHelper(repo)
+  await waitFor('the decision on the PR', () => repo.prBody().includes('[x]'))
+
+  assert.equal(repo.prBody(), PR_BODY.replace(
+    '- [ ] **2. Names are hard to change.** Claude keeps working after a crash.',
+    '- [x] **2. Names are hard to change.** Claude keeps working after a crash.\n  **Decision:** Leave it as it is',
+  ))
+  await endHelper(helper)
+})

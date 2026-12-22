@@ -161,6 +161,8 @@ export interface OpenQuestion {
   isApproval: boolean
   /** What kind of questions they are, so that the app picks the screen for them. */
   kind?: 'gaps'
+  /** Its gaps are the PR checklist: each decision is written to the run branch's pull request right away. */
+  prChecklist?: true
   questions: Record<string, unknown>[]
   /** The app's half-made answers, as it last saved them; a new ask of the question removes them. */
   draft?: unknown
@@ -172,9 +174,9 @@ export function readOpenQuestions(runHome: string, state: RunState): OpenQuestio
     const path = buildQuestionPath(runHome, id)
     if (!existsSync(path)) return []
     try {
-      const { item, node, label, isApproval, kind, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      const { item, node, label, isApproval, kind, prChecklist, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
       const draft = readDraft(runHome, id)
-      return [{ id, item, node, label, isApproval, ...kind && { kind }, questions, ...draft !== undefined && { draft } }]
+      return [{ id, item, node, label, isApproval, ...kind && { kind }, ...prChecklist && { prChecklist }, questions, ...draft !== undefined && { draft } }]
     } catch {
       return []
     }

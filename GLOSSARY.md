@@ -53,7 +53,7 @@ The user's answer to a gap: one of its options, or their own words. A skipped ga
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:
-The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and never reads it back.
+The list of gaps in the pull request's description, one box per gap with its decision under it. An ask node with `kind: gaps` and `pr_checklist: true` keeps it: plain code, without AI, ticks a decided gap on the run branch's pull request with its decision under it as soon as the decision is made, also while it is only a draft, changes the text when the decision changes, and leaves a skipped gap unticked. Only the gaps' own lines are touched; every other edit to the description stays. It is only ever written, never read back: what the run home holds is written over whatever a gap's lines say on GitHub. A decision GitHub can't take yet waits in the run home as `checklists/<item>/<node>-<n>.json` and is written later, by the helper, and holds nothing up. A dry run never touches a pull request.
 _Avoid_: To-do list, task list
 
 **First comment**:
