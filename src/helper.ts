@@ -256,11 +256,13 @@ function readInputs(declared: Input[], fields: Record<string, unknown>): { ok: t
 }
 
 function readInputValue(type: InputType, field: unknown): InputValue | undefined {
+  // A link to a GitHub issue, such as a spec issue, is its number, also in a text field such as the
+  // guided flow's, so that its link and its number start the same run.
+  const link = typeof field === 'string' ? readGitHubLink(field) : null
+  if (type === 'number' && link?.kind === 'issues') return link.number
+  if (type === 'string' && link?.kind === 'issues') return String(link.number)
   if (typeof field === type) return field as InputValue
   if (typeof field !== 'string') return undefined
-  // A link to a GitHub issue, such as a spec issue, is its number.
-  const link = readGitHubLink(field)
-  if (type === 'number' && link?.kind === 'issues') return link.number
   if (type === 'number') return /^-?\d+(?:\.\d+)?$/.test(field.trim()) ? Number(field) : undefined
   if (type === 'boolean') return field === 'true' ? true : field === 'false' ? false : undefined
   return field
@@ -487,7 +489,7 @@ const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !==
  */
 async function saveAnswer(
   repo: string, id: string, questionId: string,
-  { answers, comment, decided, attachments, decisions, test_paths: testPaths }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, test_paths?: unknown },
+  { answers, comment, decided, attachments, decisions, test_paths: testPaths, changed }: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, test_paths?: unknown, changed?: unknown },
 ): Promise<void> {
   const refuse = (error: string): void => send({ type: 'answer-refused', repo, run: id, question: questionId, errors: [error] })
   const run = findRun(repo, id)
@@ -515,9 +517,16 @@ async function saveAnswer(
     if (!Array.isArray(testPaths) || !testPaths.every(isPath)) return refuse('Give each test path a title and what it needs to start.')
     if (!testPaths.every((path) => Array.isArray(path.steps) && path.steps.length > 0 && path.steps.every(isStep))) return refuse('Give each test path its steps, each with what to do and what you should see.')
   }
+  // An earlier answer of the planning, or a small thing decided there, changed in a round or at the plan approval.
+  if (changed !== undefined) {
+    if (open.isRound !== true && (open.kind !== 'plan' || answers[0] !== 'No')) return refuse('Earlier answers can be changed only in an agent\'s round, or by sending the plan back at its approval.')
+    const isChange = (c: unknown): boolean => typeof c === 'object' && c !== null && typeof (c as { title?: unknown }).title === 'string' && isAnswer((c as { answer?: unknown }).answer)
+    if (!Array.isArray(changed) || !changed.every(isChange)) return refuse('Give each changed answer its "title" and its new "answer".')
+  }
+  const hasChanges = Array.isArray(changed) && changed.length > 0
   const merge = (open.questions[0].merge ?? null) as { offBecause?: string | null } | null
   if (answers[0] === 'Yes' && merge?.offBecause) return refuse(`Merge is off while the gates are red: ${merge.offBecause}.`)
-  if (open.isApproval && answers[0] === 'No' && decisions === undefined && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
+  if (open.isApproval && answers[0] === 'No' && decisions === undefined && !hasChanges && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
   const decidedCount = open.decided?.length ?? 0
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)
   if (attachments !== undefined && open.isRound !== true) return refuse('Files can be attached only to an agent\'s round of questions.')
@@ -530,7 +539,7 @@ async function saveAnswer(
   const copies = files.map((file, i) => join(folder, files.findIndex((f) => basename(f) === basename(file)) === i ? basename(file) : `${i + 1}-${basename(file)}`))
   if (files.length) mkdirSync(folder, { recursive: true })
   files.forEach((file, i) => copyFileSync(file, copies[i]))
-  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions }, ...testPaths !== undefined && { test_paths: testPaths } }
+  const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions }, ...testPaths !== undefined && { test_paths: testPaths }, ...hasChanges && { changed } }
   writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
   continueAnswered(repo, run, true)
 }

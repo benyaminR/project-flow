@@ -1,7 +1,7 @@
 Resolve a merge conflict in this worktree.
 
 A merge is **in progress and conflicted** here. It belongs to issue #{{item.id}} — {{item.title}} —
-of spec #{{inputs.spec}}: either the item branch merging into `{{run.branch}}`, or the last green
+of spec #{{publish.output.spec}}: either the item branch merging into `{{run.branch}}`, or the last green
 commit of `{{run.branch}}` merging into the item branch before a retry. `git status` shows which.
 
 ```
@@ -19,7 +19,7 @@ commit of `{{run.branch}}` merging into the item branch before a retry. `git sta
 
 Both sides are wanted work: `{{run.branch}}` holds sibling issues of the same spec, already merged
 and green. Preserve both intents where they can coexist. Where they truly cannot, keep the one the
-spec asks for. Read #{{item.id}}, the spec (`gh issue view {{inputs.spec}}`) and the sibling issues:
+spec asks for. Read #{{item.id}}, the spec (`gh issue view {{publish.output.spec}}`) and the sibling issues:
 the intent behind each side is written down there. Read `git log` on both sides for the same reason.
 
 A merge can break a test that passed on both sides. Run the tests of the files you resolved, by

@@ -327,3 +327,32 @@ test('an agent stopped while it works on its answers starts fresh on resume, wit
   assert.match(fresh.prompt, /Who uses it\?[\s\S]*Teams[\s\S]*What is it called\?[\s\S]*Potluck/)
   assert.equal(readState(repo, 'grill').nodes.grill.output, 'Spec.')
 })
+
+test('an earlier answer changed with a later round\'s answer goes to the same session with the round\'s answers, and a fresh session sees the answer as changed', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [
+    { text: ROUND },
+    { text: 'One more thing.\n<questions>\n[{ "title": "Colour", "question": "Which colour?" }]\n</questions>' },
+    { text: 'Spec: a private app called Potluck.\n<finished/>' },
+  ] })
+  repo.writeFlow('grill', GRILL)
+  assert.equal(repo.cli('start', 'grill').code, 4)
+  answer(repo, 'grill', 'run/grill-1.1', { answers: ['Teams', 'Potluck'] })
+  assert.equal(repo.cli('resume', 'grill').code, 4)
+
+  assert.deepEqual(JSON.parse(repo.runFile('grill', 'questions/run/grill-1.2.json')).earlier, {
+    answers: [{ title: 'Users', question: 'Who uses it?', answer: 'Teams' }, { title: 'Name', question: 'What is it called?', answer: 'Potluck' }],
+    decided: [],
+  }, 'a later round shows the earlier answers, so that they can be changed')
+
+  answer(repo, 'grill', 'run/grill-1.2', { answers: ['Green'], changed: [{ title: 'Users', answer: 'One person' }] })
+  const r = repo.cli('resume', 'grill')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const last = repo.claudeSessions()[2]
+  assert.ok(continued(last.argv) !== null, 'the same session goes on')
+  assert.match(last.prompt, /1\. Colour: Which colour\?\n\s+Answer: Green/)
+  assert.match(last.prompt, /"Users": Who uses it\? was answered "Teams", and is now "One person"/)
+  const rounds = readState(repo, 'grill').nodes.grill.rounds!
+  assert.deepEqual(rounds[0].answers, ['One person', 'Potluck'])
+})

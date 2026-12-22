@@ -280,7 +280,8 @@ private final class Lines: @unchecked Sendable {
   /** `decided`: the small things an agent decided by itself, kept or changed; `attachments`: files the helper copies into the run home. */
   /** `decisions`: at the merge approval, every gap's decision with one decided or changed there, null for one without. */
   /** `testPaths`: at the plan approval, the test paths as they were changed, added or removed there. */
-  func answer(repo: String, run: String, question: String, answers: [Any], comment: String?, decided: [String]? = nil, attachments: [String] = [], decisions: [Any]? = nil, testPaths: [[String: Any]]? = nil) {
+  /** `changed`: earlier answers of the planning, or small things decided there, changed in a round or at the plan approval. */
+  func answer(repo: String, run: String, question: String, answers: [Any], comment: String?, decided: [String]? = nil, attachments: [String] = [], decisions: [Any]? = nil, testPaths: [[String: Any]]? = nil, changed: [[String: Any]] = []) {
     answerErrors = nil
     var message: [String: Any] = ["type": "answer", "repo": repo, "run": run, "question": question, "answers": answers]
     if let comment { message["comment"] = comment }
@@ -288,6 +289,7 @@ private final class Lines: @unchecked Sendable {
     if let testPaths { message["test_paths"] = testPaths }
     if let decided { message["decided"] = decided }
     if !attachments.isEmpty { message["attachments"] = attachments }
+    if !changed.isEmpty { message["changed"] = changed }
     send(message)
   }
   /** Keeps half-made answers in the run home, so that they survive quitting the app; nothing is sent on to the run. */

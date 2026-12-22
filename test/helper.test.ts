@@ -290,7 +290,7 @@ test('the guided flow is offered first, as the default, also in a repo that has 
   const listed = await helper.waitForMessage('the flows', (m) => m.type === 'flows')
 
   assert.deepEqual(listed.flows, [{ name: 'guided', errors: [], inputs: [
-    { name: 'spec', type: 'number', description: 'The spec issue to build: its link or its number', default: null },
+    { name: 'start', type: 'string', description: 'What do you want to build? An idea in your own words, a file, a link, or a spec issue: its link or its number', default: null },
   ] }])
   assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder)), false, 'listing copies nothing')
   await endHelper(helper)
@@ -301,7 +301,7 @@ test('the first Start of the guided flow in a repo gives the repo its own copy, 
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: '40' } })
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: '40' } })
   const copied = await helper.waitForMessage('the copy', (m) => m.type === 'flow-copied')
 
   const path = join(repo.dir, NAMES.flowsFolder, 'guided.yaml')
@@ -311,7 +311,7 @@ test('the first Start of the guided flow in a repo gives the repo its own copy, 
   })
   assert.match(readFileSync(path, 'utf8'), /Fill in the gates/)
   assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided', 'plan.md')), true)
-  assert.equal(existsSync(join(repo.dir, '.project-flow', 'scripts', 'guided', 'create-issues.mjs')), true)
+  assert.equal(existsSync(join(repo.dir, '.project-flow', 'scripts', 'guided', 'publish-plan.mjs')), true)
   assert.equal(existsSync(repo.runHome('guided-40')), false, 'nothing started')
   assert.equal(helper.messages().some((m) => m.type === 'opened'), false)
   await endHelper(helper)
@@ -367,13 +367,44 @@ nodes:
   await endHelper(helper)
 })
 
+test('the start field takes an idea, which starts a run under a short readable run id, and a spec issue by its link, which opens the run its number started', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
+  repo.writeFlow('plan', `
+inputs:
+  start:
+    type: string
+nodes:
+  - id: show
+    shell: printf '%s' "$START" > "$HOME/started"
+    env:
+      START: "{{inputs.start}}"
+`)
+  assert.equal(repo.cli('start', 'plan', '--start', '78').code, 0)
+  const events = repo.runFile('plan-78', 'events.log')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'plan', inputs: { start: 'https://github.com/example/project/issues/78' } })
+  const byLink = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'plan', inputs: { start: 'Customers can export their orders as a CSV file' } })
+  const byIdea = await helper.waitForMessage('the new run to open', (m) => m.type === 'opened' && m !== byLink)
+
+  assert.deepEqual(byLink, { type: 'opened', repo: repo.dir, run: 'plan-78' })
+  assert.equal(repo.runFile('plan-78', 'events.log'), events, 'the run of #78 is opened, not started again')
+  assert.match(String(byIdea.run), /^plan-customers-can-export-their-orders-as-a-[0-9a-f]{6}$/)
+  await waitFor('the idea\'s run to finish', () => existsSync(join(repo.home, 'started')) && readFileSync(join(repo.home, 'started'), 'utf8').startsWith('Customers'))
+  assert.equal(readFileSync(join(repo.home, 'started'), 'utf8'), 'Customers can export their orders as a CSV file')
+  await endHelper(helper)
+})
+
 test('a link to an issue or a PR of another repo is refused in one sentence, and starts nothing', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/someone/else/issues/78' } })
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'https://github.com/someone/else/issues/78' } })
   const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
 
   assert.deepEqual(refused.errors, ['This link is to someone/else, but this repo is example/project. Paste a link of example/project, or choose its repo.'])
@@ -391,7 +422,7 @@ test('a link to an open PR that a run opened opens that run, and starts nothing'
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'https://github.com/example/project/pull/7' } })
   const opened = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
 
   assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello' })
@@ -408,14 +439,14 @@ test('a link to a PR no run opened, or to one that is no longer open, is refused
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
   repo.setPrHead('someone/else')
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'https://github.com/example/project/pull/7' } })
   const other = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
 
   assert.deepEqual(other.errors, ['This pull request wasn\'t opened by a run of project-flow, so there is nothing to continue. Start from its spec issue instead.'])
 
   repo.setPrHead('pf/hello')
   repo.setPrState('MERGED')
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'https://github.com/example/project/pull/7' } })
   const closed = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== other)
 
   assert.deepEqual(closed.errors, ['This pull request is no longer open. Start from a spec issue instead.'])
@@ -473,15 +504,12 @@ nodes:
 
   helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { name: '', count: 'many', colour: 'red' } })
   const wrongInputs = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
-  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { name: 'a b' } })
-  const wrongId = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== wrongInputs)
   helper.send({ type: 'start', repo: repo.dir, flow: 'broken', inputs: {} })
-  const flowErrors = await helper.waitForMessage('the third refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== wrongId)
+  const flowErrors = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== wrongInputs)
   helper.send({ type: 'start', repo: repo.dir, flow: '../flows/hello', inputs: { name: 'x' } })
-  const outside = await helper.waitForMessage('the fourth refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== wrongId && m !== flowErrors)
+  const outside = await helper.waitForMessage('the third refusal', (m) => m.type === 'start-refused' && m !== wrongInputs && m !== flowErrors)
 
   assert.deepEqual(wrongInputs.errors, ['"name" is required.', '"count" must be a number, not "many".', '"colour" is not an input of this flow.'])
-  assert.deepEqual(wrongId.errors, ['run id "hello-a b" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)'])
   assert.deepEqual(flowErrors.errors, ['node "greet": needs exactly one of agent, shell, gate, merge, ask'])
   assert.deepEqual(outside.errors, [`There is no flow "../flows/hello" in ${repo.dir}.`])
   assert.equal(existsSync(join(repo.home, 'started')), false)
@@ -1788,5 +1816,46 @@ nodes:
   await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
 
   assert.deepEqual(JSON.parse(readFileSync(planFile, 'utf8')).test_paths, [path, added])
+  await endHelper(helper)
+})
+
+test('at the plan approval, an earlier answer changed there is sent without a comment, and the planning session gets the change', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', `
+run_branch: pf/plan
+nodes:
+  - id: write_plan
+    agent: Write the plan.
+    can_ask: true
+  - id: approve_plan
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: write_plan
+`)
+  const plan = { summary: 'You can export your orders.', issues: [{ id: 'csv', title: 'Orders as CSV', depends_on: [] }], no_test_paths: 'This plan changes no screen.' }
+  const writePlan = { run: `node -e "require('fs').writeFileSync(process.argv[1], process.argv[2]); console.log('Planned.\\n<finished/>')" '${join(repo.runHome('plan'), 'plan.json')}' '${JSON.stringify(plan)}'` }
+  repo.scriptClaude({ sessions: [
+    { text: '<questions>\n{"questions": [{"title": "Format", "question": "Which file?"}], "decided": ["The file is named orders.csv"]}\n</questions>' },
+    writePlan, writePlan,
+  ] })
+  assert.equal(repo.cli('start', 'plan').code, 4)
+  mkdirSync(join(repo.runHome('plan'), 'answers', 'run'), { recursive: true })
+  writeFileSync(join(repo.runHome('plan'), 'answers', 'run', 'write_plan-1.1.json'), JSON.stringify({ answers: ['CSV'], decided: ['The file is named orders.csv'] }))
+  assert.equal(repo.cli('resume', 'plan').code, 4)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'plan' })
+  const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+  const [asked] = view.questions as { questions: { planning: unknown }[] }[]
+  assert.deepEqual(asked.questions[0].planning, { answers: [{ title: 'Format', question: 'Which file?', answer: 'CSV' }], decided: ['The file is named orders.csv'] })
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'plan', question: 'run/approve_plan-1', answers: ['No'], changed: [{ title: 'Format', answer: 'Excel' }] })
+  await waitFor('the plan to be asked again', () => repo.runFileExists('plan', 'questions/run/approve_plan-2.json'))
+
+  assert.equal(helper.messages().some((m) => m.type === 'answer-refused'), false)
+  assert.match(repo.claudeSessions()[2].prompt, /"Format": Which file\? was answered "CSV", and is now "Excel"/)
   await endHelper(helper)
 })

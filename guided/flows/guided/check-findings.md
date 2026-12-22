@@ -1,8 +1,8 @@
-Check every finding of the final reviews of `{{run.branch}}`, spec #{{inputs.spec}}, before the user sees any of it.
+Check every finding of the final reviews of `{{run.branch}}`, spec #{{publish.output.spec}}, before the user sees any of it.
 
 The reviews below only report. Reviews are often wrong, and a person will be asked to decide on
 whatever you let through, so **try to disprove each finding** before you keep it. Read the spec with
-`gh issue view {{inputs.spec}}` and the change with `git diff {{run.base}}...{{run.branch}}`.
+`gh issue view {{publish.output.spec}}` and the change with `git diff {{run.base}}...{{run.branch}}`.
 
 **Change no code.** The one file you write is `{{run.home}}/findings.md`, which is outside this
 worktree on purpose: it never reaches the repo.

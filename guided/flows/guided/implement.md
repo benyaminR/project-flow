@@ -1,7 +1,7 @@
-Implement issue #{{item.id}} of spec #{{inputs.spec}} in this repository.
+Implement issue #{{item.id}} of spec #{{publish.output.spec}} in this repository.
 
 You are on the item branch of this issue, cut from the last green commit of `{{run.branch}}`.
-This worktree is yours alone. Read the spec with `gh issue view {{inputs.spec}}`.
+This worktree is yours alone. Read the spec with `gh issue view {{publish.output.spec}}`.
 
 Where the issue is ambiguous, pick the reading that best fits the spec, and record the assumption
 in your report. If the issue or the spec names a skill to use for this work, use it.
@@ -57,7 +57,7 @@ changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
 Then apply it at once, so that the issues that start while you build already get the new text:
 
 ```sh
-node .project-flow/scripts/guided/correct-plan.mjs {{inputs.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
+node .project-flow/scripts/guided/correct-plan.mjs {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
 ```
 
 It updates the spec and its issues on GitHub, and the plan. Don't edit them yourself any other way.

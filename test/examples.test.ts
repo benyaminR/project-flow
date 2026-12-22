@@ -169,6 +169,12 @@ if (args[0] === 'pr' && args[1] === 'edit') {
 }
 if (args[0] === 'pr' && args[1] === 'ready') { named().isDraft = false; save() }
 if (args[0] === 'pr' && args[1] === 'merge') { named().state = 'merged'; save() }
+if (args[0] === 'issue' && args[1] === 'edit') {
+  const issue = issues.find((i) => i.number === Number(args[2]))
+  if (args.includes('--title')) issue.title = flag('--title')
+  if (args.includes('--body')) issue.body = flag('--body')
+  save()
+}
 if (args[0] === 'issue' && args[1] === 'close') { github.closed = [...github.closed ?? [], Number(args[2])]; save() }
 if (args[0] === 'api') {
   const method = args.includes('-X') ? flag('-X') : 'GET'
@@ -480,6 +486,8 @@ function copyInto(repo: TestRepo, from: string, to: string): void {
 }
 
 const GUIDED_PLAN = {
+  // The planning agent writes a spec number of its own; a run that starts without a spec ignores it.
+  spec: { number: 40, title: 'Spec: export orders', body: '## Problem Statement\n\nCustomers can\'t take their orders with them.' },
   summary: 'Customers can export their orders as a CSV file.',
   issues: [
     { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] as string[] },
@@ -520,13 +528,18 @@ const h = ${JSON.stringify(h)}
 const prompt = process.env.FAKE_CLAUDE_PROMPT
 const kind = prompt.split('\\n')[0]
 appendFileSync(h + '/sessions', kind + '\\n')
-if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
+if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The user answered your questions/.test(kind) && !existsSync(h + '/asking'))) {
   // A change asked for at the plan comes back to the same session, which knows where its plan is.
   if (/^Make the plan/.test(kind)) writeFileSync(h + '/plan-path', prompt.match(/\`([^\`]*plan\\.json)\`/)[1])
-  const plan = PLAN
-  if (/Split the button/.test(prompt)) plan.issues.push({ id: 'icon', title: 'Export icon', body: 'An icon.', depends_on: ['button'] })
-  writeFileSync(readFileSync(h + '/plan-path', 'utf8'), JSON.stringify(plan))
-  console.log('Two issues: the CSV, then the button.')
+  if (/^Make the plan/.test(kind) && existsSync(h + '/asks-first')) {
+    console.log('Two things are open.\\n<questions>\\n' + JSON.stringify(ROUND) + '\\n</questions>')
+  } else {
+    const plan = PLAN
+    if (/Split the button/.test(prompt)) plan.issues.push({ id: 'icon', title: 'Export icon', body: 'An icon.', depends_on: ['button'] })
+    if (/Drop the button/.test(prompt)) plan.issues = [{ ...plan.issues[0], title: 'Orders as a CSV file' }]
+    writeFileSync(readFileSync(h + '/plan-path', 'utf8'), JSON.stringify(plan))
+    console.log('Two issues: the CSV, then the button.\\n<finished/>')
+  }
 } else if (/^Implement issue #(\\d+)/.test(kind)) {
   const n = kind.match(/#(\\d+)/)[1]
   // An issue with a wrong-plan-<n> file finds that the plan can't work, and asks that round.
@@ -563,9 +576,19 @@ if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
 } else {
   console.log('Nothing to report.')
 }
-`.replace('PLAN', JSON.stringify(plan)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
+`.replace('PLAN', JSON.stringify(plan)).replace('ROUND', JSON.stringify(PLANNING_ROUND)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
   repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
   return repo
+}
+
+/** The round the planning session asks first, when `$HOME/asks-first` is there. */
+const PLANNING_ROUND = {
+  questions: [{
+    title: 'Format', question: 'Which file do customers get?',
+    options: [{ label: 'CSV', explanation: 'Opens in every spreadsheet.' }, { label: 'Excel', explanation: 'Keeps formatting.' }],
+    recommended: 'CSV', why: 'It opens everywhere.',
+  }],
+  decided: ['The file is named orders.csv'],
 }
 
 const GUIDED_RUN = 'guided-40'
@@ -579,23 +602,31 @@ function answerGuided(repo: TestRepo, question: string, body: unknown): void {
 
 const sessionsOf = (repo: TestRepo): string[] => existsSync(join(repo.home, 'sessions')) ? readFileSync(join(repo.home, 'sessions'), 'utf8').split('\n').filter(Boolean) : []
 
-test('the guided flow plans a spec without issues, shows the plan, and builds nothing before the approval', { timeout: 120_000 }, () => {
+test('the guided flow plans a spec without issues, puts its issues on GitHub before it shows the plan, and builds nothing before the approval', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
 
-  const r = repo.cli('start', 'guided', '--spec', '40')
+  const r = repo.cli('start', 'guided', '--start', '40')
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/approve_plan-1.json'))
   assert.equal(asked.kind, 'plan')
   assert.equal(asked.questions[0].plan.summary, 'Customers can export their orders as a CSV file.')
   assert.deepEqual(asked.questions[0].plan.issues.map((i: { title: string }) => i.title), ['Orders as CSV', 'Export button'])
+  assert.deepEqual(asked.questions[0].plan.issues.map((i: { number: number }) => i.number), [41, 42])
+  assert.equal(asked.questions[0].plan.spec.number, 40)
   assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Make the plan'])
-  assert.equal(github(repo).issues!.length, 1, 'no issue is created before the approval')
+  const [spec, csv, button] = github(repo).issues!
+  assert.deepEqual([spec.number, spec.body], [40, 'Customers can export their orders as a CSV file.'], 'the spec that exists keeps its text')
+  assert.deepEqual([csv.number, csv.title, button.number, button.title], [41, 'Orders as CSV', 42, 'Export button'])
+  assert.match(csv.body, /## Parent\n\n#40/)
+  assert.match(csv.body, /## Blocked by\n\nNone/)
+  assert.match(button.body, /## Blocked by\n\n- #41/)
+  assert.equal(repo.git('branch', '--list', 'project-flow/*-41'), '', 'nothing is built')
 })
 
 test('a change asked for at the plan goes back to the plan, which is shown again with the change', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
 
   answerGuided(repo, 'approve_plan-1', { answers: ['No'], comment: 'Export button: Split the button from its icon.' })
   const r = repo.cli('resume', GUIDED_RUN)
@@ -604,35 +635,33 @@ test('a change asked for at the plan goes back to the plan, which is shown again
   const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/approve_plan-2.json'))
   assert.deepEqual(asked.questions[0].plan.issues.map((i: { title: string }) => i.title), ['Orders as CSV', 'Export button', 'Export icon'])
   assert.equal(sessionsOf(repo).length, 2)
-  assert.equal(github(repo).issues!.length, 1, 'still nothing is created')
+  assert.deepEqual(github(repo).issues!.map((i) => i.title), ['Spec: export orders', 'Orders as CSV', 'Export button', 'Export icon'], 'the issue the change added is created, and none twice')
+  assert.match(github(repo).issues![3].body, /## Blocked by\n\n- #42/)
 })
 
-test('approved and started later, the guided flow waits to be started, then creates the issues with their dependencies', { timeout: 120_000 }, () => {
+test('approved and started later, the guided flow waits to be started, then builds the issues it created', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
 
   answerGuided(repo, 'approve_plan-1', { answers: ['Later'] })
   const later = repo.cli('resume', GUIDED_RUN)
 
   assert.equal(later.code, 4, later.stderr + later.stdout)
   assert.equal(repo.runFileExists(GUIDED_RUN, 'questions/run/start_build-1.json'), true)
-  assert.equal(github(repo).issues!.length, 1)
+  assert.equal(JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).nodes.build.status, 'pending')
 
   answerGuided(repo, 'start_build-1', { answers: ['Start'] })
   const started = repo.cli('resume', GUIDED_RUN)
 
   assert.equal(started.code, 4, started.stderr + started.stdout)
-  const [, csv, button] = github(repo).issues!
-  assert.deepEqual([csv.number, csv.title, button.number, button.title], [41, 'Orders as CSV', 42, 'Export button'])
-  assert.match(csv.body, /## Parent\n\n#40/)
-  assert.match(csv.body, /## Blocked by\n\nNone/)
-  assert.match(button.body, /## Blocked by\n\n- #41/)
+  assert.deepEqual(Object.keys(JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).nodes.build.items).sort(), ['41', '42'])
+  assert.equal(github(repo).issues!.length, 3, 'no issue is created twice')
 })
 
 test('a small spec goes from the issue to a merged PR in the guided flow: the latest main and the gates before the first issue', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   const h = repo.home
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
   repo.pushToRemote('main', 'news.txt', 'news on main\n')
 
   answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
@@ -642,7 +671,7 @@ test('a small spec goes from the issue to a merged PR in the guided flow: the la
   const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
   assert.equal(state.nodes.baseline.status, 'done')
   assert.deepEqual(Object.keys(state.nodes.build.items).sort(), ['41', '42'])
-  const branch = 'project-flow/spec-40'
+  const branch = 'project-flow/guided-40'
   assert.equal(repo.git('show', `${branch}:issue-41.txt`), 'built on the latest main')
   assert.equal(repo.git('show', `${branch}:issue-42.txt`), 'built on the latest main')
   const events = repo.runFile(GUIDED_RUN, 'events.log')
@@ -663,7 +692,7 @@ test('a small spec goes from the issue to a merged PR in the guided flow: the la
 
 test('the guided flow as shipped stops at its first gate and says that its gates have to be filled in', { timeout: 120_000 }, () => {
   const repo = guidedRepo({ isFilledIn: false })
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
 
   answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
   const r = repo.cli('resume', GUIDED_RUN)
@@ -678,11 +707,11 @@ test('the guided flow as shipped stops at its first gate and says that its gates
 test('the guided flow loads with its own prompts and scripts, and its dry run walks from the spec to the merge', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
 
-  const r = repo.cli('start', 'guided', '--spec', '40', '--dry-run')
+  const r = repo.cli('start', 'guided', '--start', '40', '--dry-run')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.match(r.stdout, /RUN\s+run\s+read_spec/)
-  assert.match(r.stdout, /STUBBED\s+run\s+plan\s+agent prompt:\n\s+Make the plan for spec #40/)
+  assert.match(r.stdout, /RUN\s+run\s+read_start/)
+  assert.match(r.stdout, /STUBBED\s+run\s+plan\s+agent prompt:\n\s+Make the plan for what the user wants to build/)
   assert.match(r.stdout, /STUBBED\s+run\s+approve_plan\s+ask: Build this plan\? · taken as approved/)
   assert.match(r.stdout, /STUBBED\s+run\s+baseline\s+gate full/)
   assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
@@ -712,7 +741,7 @@ const WRONG_PLAN_ROUND = `The plan can't work as written.
 function guidedRunAskingAboutThePlan(): TestRepo {
   const repo = guidedRepo({ plan: WRONG_PLAN })
   writeFileSync(join(repo.home, 'wrong-plan-42'), WRONG_PLAN_ROUND)
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
   answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
   const r = repo.cli('resume', GUIDED_RUN)
   assert.equal(r.code, 4, r.stderr + r.stdout)
@@ -780,20 +809,141 @@ test('in the guided flow, the answer to a wrong plan updates the spec and its is
   assert.match(icon.prompt, /An envelope icon on the button\./, 'the issue not yet built is built from the new text')
   assert.doesNotMatch(icon.prompt, /An icon on the button\./)
   assert.ok(repo.claudeSessions().some((s) => /^Implement issue #45/.test(s.prompt)))
-  assert.equal(repo.git('show', 'project-flow/spec-40:issue-41.txt'), 'built', 'nothing is rewound')
+  assert.equal(repo.git('show', 'project-flow/guided-40:issue-41.txt'), 'built', 'nothing is rewound')
 })
 
 test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'plan-changes'), '')
-  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
 
   answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
   const built = repo.cli('resume', GUIDED_RUN)
 
   assert.equal(built.code, 4, built.stderr + built.stdout)
-  assert.equal(repo.git('show', 'project-flow/spec-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
+  assert.equal(repo.git('show', 'project-flow/guided-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
   const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
   assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
   assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
+})
+
+/** The one run of the guided flow in this repo, whatever its id. */
+function onlyRunId(repo: TestRepo): string {
+  const ids = readdirSync(dirname(repo.runHome('guided')))
+  assert.equal(ids.length, 1, `one run: ${ids.join(', ')}`)
+  return ids[0]
+}
+
+/** Answers a question of a run as the helper does: a file in its run home. */
+function answerRun(repo: TestRepo, runId: string, question: string, body: unknown): void {
+  const answers = join(repo.runHome(runId), 'answers', 'run')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, `${question}.json`), JSON.stringify(body))
+}
+
+test('the guided flow starts from an idea: the planning session asks with grilling, then the spec and its issues are created on GitHub before the plan is shown, with the answers and what was decided', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'asks-first'), '')
+
+  const asked = repo.cli('start', 'guided', '--start', 'Customers can export their orders, so that they can keep them')
+
+  assert.equal(asked.code, 4, asked.stderr + asked.stdout)
+  const runId = onlyRunId(repo)
+  assert.match(runId, /^guided-customers-can-export-their-orders-so-[0-9a-f]{6}$/)
+  const [session] = repo.claudeSessions()
+  assert.match(session.prompt, /Customers can export their orders, so that they can keep them/)
+  assert.match(session.prompt, /`grilling`/)
+  const round = JSON.parse(repo.runFile(runId, 'questions/run/plan-1.1.json'))
+  assert.deepEqual(round.questions.map((q: { title: string }) => q.title), ['Format'])
+  assert.deepEqual(round.decided, ['The file is named orders.csv'])
+  assert.equal(github(repo).issues!.length, 1, 'nothing is on GitHub while questions are open')
+
+  answerRun(repo, runId, 'plan-1.1', { answers: ['CSV'], decided: ['The file is named orders.csv'] })
+  const planned = repo.cli('resume', runId)
+
+  assert.equal(planned.code, 4, planned.stderr + planned.stdout)
+  const [, spec, csv, button] = github(repo).issues!
+  assert.deepEqual([spec.number, spec.title], [41, 'Spec: export orders'])
+  assert.match(spec.body, /Customers can't take their orders with them/)
+  assert.deepEqual([csv.number, csv.title, button.number, button.title], [42, 'Orders as CSV', 43, 'Export button'])
+  assert.match(csv.body, /## Parent\n\n#41/)
+  assert.match(button.body, /## Blocked by\n\n- #42/)
+  const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0]
+  assert.equal(plan.plan.spec.number, 41)
+  assert.deepEqual(plan.plan.issues.map((i: { number: number }) => i.number), [42, 43])
+  assert.deepEqual(plan.planning, {
+    answers: [{ title: 'Format', question: 'Which file do customers get?', answer: 'CSV' }],
+    decided: ['The file is named orders.csv'],
+  })
+})
+
+test('a change at the plan updates the issues the run created: one taken out of the plan is closed as not planned, and one changed takes the new text', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['No'], comment: 'Drop the button, a CSV file is enough.' })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/approve_plan-2.json'))
+  assert.deepEqual(asked.questions[0].plan.issues.map((i: { number: number }) => i.number), [41])
+  const [spec, csv, button] = github(repo).issues!
+  assert.equal(spec.title, 'Spec: export orders')
+  assert.equal(csv.title, 'Orders as a CSV file')
+  assert.match(csv.body, /## Parent\n\n#40/)
+  assert.equal(button.title, 'Export button')
+  assert.deepEqual(github(repo).closed, [42])
+  const closing = readFileSync(join(repo.home, 'gh.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[]).find((c) => c[1] === 'close')
+  assert.deepEqual(closing?.slice(0, 5), ['issue', 'close', '42', '--reason', 'not planned'])
+})
+
+test('an earlier answer and a small thing decided changed on the plan screen go back to the planning session, and the plan is shown again with them', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'asks-first'), '')
+  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders').code, 4)
+  const runId = onlyRunId(repo)
+  answerRun(repo, runId, 'plan-1.1', { answers: ['CSV'], decided: ['The file is named orders.csv'] })
+  assert.equal(repo.cli('resume', runId).code, 4)
+
+  answerRun(repo, runId, 'approve_plan-1', { answers: ['No'], changed: [{ title: 'Format', answer: 'Excel' }, { title: 'The file is named orders.csv', answer: 'The file is named my-orders.xlsx' }] })
+  const r = repo.cli('resume', runId)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const sentBack = repo.claudeSessions().at(-1)!
+  assert.ok(sentBack.argv.includes('--resume'), 'the planning session goes on')
+  assert.match(sentBack.prompt, /"Format": Which file do customers get\? was answered "CSV", and is now "Excel"/)
+  assert.match(sentBack.prompt, /"The file is named orders\.csv" is now "The file is named my-orders\.xlsx"/)
+  const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-2.json')).questions[0]
+  assert.deepEqual(plan.planning, {
+    answers: [{ title: 'Format', question: 'Which file do customers get?', answer: 'Excel' }],
+    decided: ['The file is named my-orders.xlsx'],
+  })
+})
+
+test('the guided flow starts from a file: the planning session gets its text, and the spec is written from it', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  const notes = join(repo.home, 'notes', 'export ideas.md')
+  mkdirSync(dirname(notes), { recursive: true })
+  writeFileSync(notes, '# Export\n\nCustomers want their orders as a spreadsheet.\n')
+
+  const r = repo.cli('start', 'guided', '--start', notes)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const runId = onlyRunId(repo)
+  assert.match(runId, /^guided-.*export-ideas-md-[0-9a-f]{6}$/)
+  const [session] = repo.claudeSessions()
+  assert.match(session.prompt, /"from":"file"/)
+  assert.match(session.prompt, /Customers want their orders as a spreadsheet\./)
+  assert.equal(github(repo).issues![1].title, 'Spec: export orders', 'the spec is created from the plan')
+})
+
+test('the guided flow starts from a spec issue\'s link as from its number, and from any other link by handing it to the planning session', { timeout: 120_000 }, () => {
+  const byLink = guidedRepo()
+  assert.equal(byLink.cli('start', 'guided', '--start', 'https://github.com/example/stone/issues/40').code, 4)
+  assert.match(byLink.claudeSessions()[0].prompt, /"from":"spec","number":40/)
+  assert.equal(JSON.parse(byLink.runFile(onlyRunId(byLink), 'questions/run/approve_plan-1.json')).questions[0].plan.spec.number, 40)
+
+  const other = guidedRepo()
+  assert.equal(other.cli('start', 'guided', '--start', 'https://example.com/notes/export').code, 4)
+  assert.match(other.claudeSessions()[0].prompt, /"from":"link","number":null,"url":"https:\/\/example.com\/notes\/export"/)
 })

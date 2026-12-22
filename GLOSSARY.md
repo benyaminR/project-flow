@@ -9,15 +9,15 @@ A YAML definition of a harness: the nodes to run and the deterministic rules for
 _Avoid_: Workflow, pipeline, profile
 
 **Guided flow**:
-The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/` instead of starting, because the gates are the repo's own: the developer fills them in there and commits the copy. Its field takes a spec issue, by its link or its number, or a link to an open pull request a run opened, which opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused.
+The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/` instead of starting, because the gates are the repo's own: the developer fills them in there and commits the copy. Its one field (`start`) takes an idea in the user's own words, a file (its path, or the file dropped on the field; the run reads its text), a link, which the planning session reads, or a spec issue, by its link or its number; a link to an open pull request a run opened opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused. Its run branch is `project-flow/<run id>`.
 _Avoid_: Default flow, main flow, wizard
 
 **Spec**:
-A GitHub issue that says what to build as a whole; its issues are the GitHub issues whose `## Parent` names it, each with the issues it is blocked by, and each becomes an item of the build. The guided flow gives a spec without issues its issues, once its plan is approved.
+A GitHub issue that says what to build as a whole; its issues are the GitHub issues whose `## Parent` names it, each with the issues it is blocked by, and each becomes an item of the build. The guided flow writes the spec when a run starts without one, gives a spec without issues its issues, and puts both on GitHub before the plan is shown; a change asked for at the plan edits what the run created and closes an issue taken out of the plan as not planned, and never touches what existed before the run.
 _Avoid_: Epic, PRD, story
 
 **Plan approval**:
-The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ summary, issues: [{ id, number?, title, body, depends_on }], test_paths?, no_test_paths?, test_setup? }`, where an issue that exists has its `number` and a new one gets it once the run creates it). It shows what you get, the issues as a graph, the test paths, or why there are none, and a new test setup, and offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again. Test paths changed, added or removed on the plan screen go with a Yes or Later (`test_paths` in the answer) and are written into the plan file. A plan whose test paths have no steps, that has none and doesn't say why, or whose test setup names an address that is not on this Mac, is not shown, and goes back to the plan like any failure.
+The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ spec?: { number?, title, body }, summary, decided?, issues: [{ id, number?, title, body, depends_on }], test_paths?, no_test_paths?, test_setup? }`, where an issue that exists has its `number` and a new one gets it once the run creates it). It shows the spec, what you get, the issues as a graph, the test paths, or why there are none, a new test setup, and the planning: every question the `retry_from` agent asked in its rounds with the user's answer, and the small things it decided, as kept or changed (`planning`). It offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again; a No may instead, or as well, change earlier answers or small things decided (`changed`), which the planning agent is told and the next plan shows. Test paths changed, added or removed on the plan screen go with a Yes or Later (`test_paths` in the answer) and are written into the plan file. A plan whose test paths have no steps, that has none and doesn't say why, or whose test setup names an address that is not on this Mac, is not shown, and goes back to the plan like any failure.
 _Avoid_: Plan review, sign-off
 
 **Plan correction**:
@@ -41,7 +41,7 @@ Something a run asks the user, either fixed in the flow by an `ask` node, writte
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, may change an answer of an earlier round or a small thing decided there (`changed`: `[{ title, answer }]`, by the question's title or the decided sentence), and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:
@@ -133,7 +133,7 @@ The JSON array of questions an agent node with `writes_questions` ends its turn 
 _Avoid_: Questions block, question batch
 
 **Round**:
-The questions a `can_ask` agent asks at once, by ending its turn with a `<questions>` block; it may carry the small things the agent decided by itself (`decided`), which the user can change. All of a round is shown and answered together, and the answers go to the same session as its next message; a session that is gone starts fresh with every earlier round. A turn that ends with `<finished/>` instead ends the node, and what comes before the marker is its output: the rounds stay with the agent, and later nodes never see them.
+The questions a `can_ask` agent asks at once, by ending its turn with a `<questions>` block; it may carry the small things the agent decided by itself (`decided`), which the user can change, and a later round carries the earlier rounds' answers and decided things (`earlier`), which the user can change with its answer. All of a round is shown and answered together, and the answers go to the same session as its next message; a session that is gone starts fresh with every earlier round. A turn that ends with `<finished/>` instead ends the node, and what comes before the marker is its output: the rounds stay with the agent, and later nodes never see them.
 _Avoid_: Batch, interview, conversation
 
 **Correction**:
@@ -253,7 +253,7 @@ A `{{ dotted.path }}` in a flow value, rendered before the value is used against
 _Avoid_: Variable, placeholder, interpolation
 
 **Run id**:
-The name a run is addressed by: the flow name, followed by the run's required input values.
+The name a run is addressed by: the flow name, followed by the run's required input values. A value that is longer than 40 characters or not safe in a path, such as an idea or a file's path, is shortened to its first words (a file's: its name's) in lower case, joined by `-`, and the first six characters of a hash of the whole value, so that the run id stays readable and two values that start alike stay apart.
 _Avoid_: Job id, run name
 
 **Run home**:

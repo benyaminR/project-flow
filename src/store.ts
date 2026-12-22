@@ -196,6 +196,8 @@ export interface OpenQuestion {
   isRound?: boolean
   /** The small things a can_ask agent decided by itself in this round, which the user may change. */
   decided?: string[]
+  /** A later round: the agent's earlier questions with their answers, and what it decided, which the user may change with this answer (`changed`). */
+  earlier?: { answers: { title: string, question: string, answer: string | string[] | null }[], decided: string[] }
 }
 
 /** The run's open questions, read from its run home; one that isn't written yet, or can't be read, is left out. */

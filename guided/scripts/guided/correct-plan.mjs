@@ -33,6 +33,8 @@ function readKeptSections(body) {
 const told = []
 if (typeof correction.spec === 'string' && correction.spec.trim()) {
   gh(['issue', 'edit', spec, '--body-file', '-'], correction.spec)
+  // The list is read again by publishing the plan once more, which would put a spec the run created back as the plan had it.
+  if (plan.spec) plan.spec.body = correction.spec
   told.push(`spec #${spec} updated`)
 }
 for (const entry of correction.issues ?? []) {

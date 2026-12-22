@@ -1,7 +1,7 @@
 # The guided flow
 
-[`flows/guided.yaml`](flows/guided.yaml) takes a spec issue to a merged pull request in one run, and
-stops only where you have to decide something. project-flow ships it; the start screen offers it
+[`flows/guided.yaml`](flows/guided.yaml) takes an idea, a file, a link or a spec issue to a merged
+pull request in one run, and stops only where you have to decide something. project-flow ships it; the start screen offers it
 first.
 
 The first time you start it in a repo, the app copies `flows/` into the repo's `.project-flow/flows/`
@@ -11,11 +11,11 @@ they are filled in, the run stops at its first gate and says so.
 
 | Step | Nodes |
 | --- | --- |
-| The spec and its open issues, from GitHub | `read_spec` → [`read-spec.mjs`](scripts/guided/read-spec.mjs) |
-| Fill in what is missing: a spec without issues gets them, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` ([prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
-| The plan screen: approve and start, approve and start later, or ask for a change | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
+| What you start from: an idea, a file (its text), a link, or a spec issue with its open issues from GitHub | `read_start` → [`read-start.mjs`](scripts/guided/read-start.mjs) |
+| Ask with `grilling` until nothing that changes the product is open, deciding the small things itself, and fill in what is missing: the spec, when there is none, and its issues, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` (`can_ask`, [prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
+| Put the spec and its new issues on GitHub, each issue with `## Parent` and `## Blocked by`; after a change, edit what the run created and close what left the plan | `publish` → [`publish-plan.mjs`](scripts/guided/publish-plan.mjs) |
+| The plan screen, with your answers and the small things decided: approve and start, approve and start later, or ask for a change, also to an earlier answer | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
 | The test setup the plan wrote goes into the repo, and the approved test paths are kept in the run home | `test_setup` → [`write-test-setup.mjs`](scripts/guided/write-test-setup.mjs), `keep_test_paths` → [`keep-test-paths.mjs`](scripts/guided/keep-test-paths.mjs) |
-| Create the new issues, each with `## Parent` and `## Blocked by` | `issues` → [`create-issues.mjs`](scripts/guided/create-issues.mjs) |
 | Bring in the latest main, and run the gates before the first issue | `latest_main`, `baseline` |
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
 | A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
@@ -24,13 +24,15 @@ they are filled in, the run stops at its first gate and says so.
 | The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
 | Close the spec and its issues | `close_spec` |
 
-Nothing is built before the plan is approved.
+Nothing is built before the plan is approved, but the spec and its issues are on GitHub before the
+plan is shown. A change asked for at the plan, also to an earlier answer or a small thing decided, goes back
+to the same planning session, and the plan is shown again. The run branch is `project-flow/<run id>`,
+where a long start, such as an idea, is shortened to its first words and a short hash.
 
 When an issue's agent finds during the build that the plan can't work as written, it asks you why
 instead of getting stuck; it never asks about ordinary choices. Your answer goes back to it, and it
 writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies
 what is left after it): the spec and the issues not yet built
-get the new text, and the build's list, read again after each issue, builds them from it. An issue
+get the new text, and the build's list, read again after each issue by publishing the plan once more, builds them from it. An issue
 already merged is never rewound: it gets a new issue, which the build picks up. Issues that don't
-need your answer go on while the question is open. A change asked for at the plan goes back to the same
-planning session, and the plan is shown again.
+need your answer go on while the question is open.
