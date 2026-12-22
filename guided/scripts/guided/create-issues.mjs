@@ -13,6 +13,8 @@ if (!spec || !planPath) {
 }
 
 const plan = JSON.parse(readFileSync(planPath, 'utf8'))
+// An issue that exists has its number as its id, also when the planning agent left out its `number`.
+for (const issue of plan.issues) if (issue.number === undefined && /^\d+$/.test(String(issue.id))) issue.number = Number(issue.id)
 const byId = new Map(plan.issues.map((issue) => [String(issue.id), issue]))
 const savePlan = () => {
   writeFileSync(`${planPath}.tmp`, JSON.stringify(plan, null, 2) + '\n')

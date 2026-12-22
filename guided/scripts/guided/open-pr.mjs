@@ -27,7 +27,7 @@ const REVIEWS = [['naming fix', 'NAMING_FIX'], ['spec review', 'SPEC_REVIEW'], [
 const failedReviews = REVIEWS.filter(([, name]) => statusOf(name) !== 'done').map(([title]) => title)
 const isChecked = statusOf('GAPS') === 'done'
 const gaps = (isChecked ? JSON.parse(process.env.GAPS || '[]') : []).map((gap, i) => ({ ...gap, number: gap.number ?? i + 1 }))
-const units = JSON.parse(process.env.UNITS || '[]')
+const issues = JSON.parse(process.env.ISSUES || '[]')
 
 /** The sections of a Markdown text by their `## ` heading, such as the checking session's findings.md. */
 function sections(text) {
@@ -137,7 +137,7 @@ function buildFooter() {
     'the full reports',
   ].filter(Boolean)
   const list = `${inComment.slice(0, -1).join(', ')} and ${inComment.at(-1)}`
-  return `<sub>Closes #${spec} · ${plural(units.length, 'Unit', 'Units')} · ${list} are in the first comment</sub>`
+  return `<sub>Closes #${spec} · ${plural(issues.length, 'issue', 'issues')} · ${list} are in the first comment</sub>`
 }
 
 const fold = (summary, text) => `<details><summary>${summary}</summary>\n\n${text.trim()}\n\n</details>`

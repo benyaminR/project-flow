@@ -367,7 +367,22 @@ nodes:
   await endHelper(helper)
 })
 
-test('a link to an open PR that a run opened opens that run, and starts nothing', { timeout: 60_000 }, async () => {
+test('a link to an issue or a PR of another repo is refused in one sentence, and starts nothing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/someone/else/issues/78' } })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
+
+  assert.deepEqual(refused.errors, ['This link is to someone/else, but this repo is example/project. Paste a link of example/project, or choose its repo.'])
+  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided.yaml')), false)
+  assert.equal(helper.messages().some((m) => m.type === 'opened' || m.type === 'flow-copied'), false)
+  await endHelper(helper)
+})
+
+test('a link to an open PR that a run opened opens that run, and starts nothing',{ timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', FLOW)
   assert.equal(repo.cli('start', 'hello').code, 0)

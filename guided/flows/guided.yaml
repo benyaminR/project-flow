@@ -168,7 +168,7 @@ nodes:
     label: Pull request
     shell: "node .project-flow/scripts/guided/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
     env:
-      UNITS: "{{issues.output}}"
+      ISSUES: "{{issues.output}}"
       SPEC_REVIEW: "{{spec_review.output}}"
       SPEC_REVIEW_STATUS: "{{spec_review.status}}"
       NAMING_FIX: "{{naming_fix.output}}"
@@ -215,4 +215,4 @@ nodes:
   - id: close_spec                           # the spec and its issues are done
     shell: "node .project-flow/scripts/guided/close-spec.mjs {{inputs.spec}}"
     env:
-      UNITS: "{{issues.output}}"
+      ISSUES: "{{issues.output}}"

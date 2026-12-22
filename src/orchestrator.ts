@@ -817,6 +817,8 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
   try {
     const plan = JSON.parse(readFileSync(rendered.text, 'utf8')) as { summary?: unknown, issues?: unknown }
     if (typeof plan?.summary !== 'string' || !Array.isArray(plan.issues)) return { ok: false, error: `the plan ${rendered.text} needs a "summary" and a list of "issues"` }
+    const isIssue = (issue: { id?: unknown, title?: unknown }): boolean => ['string', 'number'].includes(typeof issue?.id) && typeof issue.title === 'string'
+    if (!plan.issues.every(isIssue)) return { ok: false, error: `each issue of the plan ${rendered.text} needs an "id" and a "title"` }
     return { ok: true, plan }
   } catch (err) {
     return { ok: false, error: `the plan ${rendered.text} is not valid JSON: ${(err as Error).message}` }

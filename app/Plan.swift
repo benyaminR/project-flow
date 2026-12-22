@@ -88,6 +88,7 @@ struct PlanApprovalView: View {
         Button("Send") {
           let comment = issue.isEmpty ? words : "\(issue): \(words)"
           helper.answer(repo: repo, run: run, question: open.id, answers: ["No"], comment: comment)
+          changing = nil
         }.disabled(words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         Button("Cancel") { changing = nil }
       }

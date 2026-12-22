@@ -1,6 +1,6 @@
 // Helper: the process beside the app. It reads every run home and tells the app about them, one
 // JSON message per line on stdout, and takes the app's messages one per line on stdin.
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -259,8 +259,8 @@ function readInputValue(type: InputType, field: unknown): InputValue | undefined
   if (typeof field === type) return field as InputValue
   if (typeof field !== 'string') return undefined
   // A link to a GitHub issue, such as a spec issue, is its number.
-  const issue = field.trim().match(/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/(\d+)\/?(?:[?#].*)?$/)
-  if (type === 'number' && issue) return Number(issue[1])
+  const link = readGitHubLink(field)
+  if (type === 'number' && link?.kind === 'issues') return link.number
   if (type === 'number') return /^-?\d+(?:\.\d+)?$/.test(field.trim()) ? Number(field) : undefined
   if (type === 'boolean') return field === 'true' ? true : field === 'false' ? false : undefined
   return field
@@ -318,17 +318,26 @@ function buildInputFlags(inputs: Record<string, InputValue>): string[] {
  */
 async function startFlow(repo: string, flowName: string, fields: Record<string, unknown>): Promise<void> {
   const refuse = (errors: string[]): void => send({ type: 'start-refused', errors })
-  // A pull request is a starting point only when a run opened it: then that run opens.
-  const prLink = Object.values(fields).find((f): f is string => typeof f === 'string' && PR_LINK.test(f.trim()))
-  if (prLink !== undefined) {
-    const found = await findRunOfPr(repo, prLink.trim())
+  // A link to another repo's issue or pull request would silently build this repo's one of that number.
+  const origin = readOriginRepo(repo)
+  const links = Object.values(fields).filter((f) => typeof f === 'string').map(readGitHubLink).filter((l) => l !== null)
+  const foreign = links.find((l) => origin !== null && l.repo.toLowerCase() !== origin.toLowerCase())
+  if (foreign !== undefined) return refuse([`This link is to ${foreign.repo}, but this repo is ${origin}. Paste a link of ${origin}, or choose its repo.`])
+  // In the guided flow, a pull request is a starting point only when a run opened it: then that run opens.
+  const prLink = links.find((l) => l.kind === 'pull')
+  if (flowName === GUIDED_NAME && prLink !== undefined) {
+    const found = await findRunOfPr(repo, prLink.url)
     return found.ok ? send({ type: 'opened', repo, run: found.run }) : refuse([found.error])
   }
   const path = join(repo, NAMES.flowsFolder, `${flowName}.yaml`)
   // The gates of a repo are its own: the first Start of the guided flow gives the repo its copy to fill in.
   if (flowName === GUIDED_NAME && !existsSync(path)) {
-    cpSync(join(GUIDED, 'flows'), join(repo, NAMES.flowsFolder), { recursive: true, force: false })
-    cpSync(join(GUIDED, 'scripts'), join(repo, NAMES.homeFolder, 'scripts'), { recursive: true, force: false })
+    try {
+      cpSync(join(GUIDED, 'flows'), join(repo, NAMES.flowsFolder), { recursive: true, force: false })
+      cpSync(join(GUIDED, 'scripts'), join(repo, NAMES.homeFolder, 'scripts'), { recursive: true, force: false })
+    } catch (err) {
+      return refuse([`The guided flow couldn't be copied into ${NAMES.homeFolder}/: ${(err as Error).message}`])
+    }
     const text = `This repo now has its own copy of the guided flow, in ${NAMES.homeFolder}/. Fill in its gates in ${NAMES.flowsFolder}/${GUIDED_NAME}.yaml with your repo's checks, commit the copy, then start again.`
     return send({ type: 'flow-copied', repo, flow: GUIDED_NAME, path, text })
   }
@@ -351,8 +360,24 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   else refuse(spawned.errors)
 }
 
-/** A link to a pull request on GitHub. */
-const PR_LINK = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?(?:[?#].*)?$/
+/** A link to an issue or a pull request on GitHub: its repo as `owner/name`, which of the two, and its number. */
+interface GitHubLink { url: string, repo: string, kind: 'issues' | 'pull', number: number }
+
+function readGitHubLink(field: string): GitHubLink | null {
+  const url = field.trim()
+  const match = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/(issues|pull)\/(\d+)\/?(?:[?#].*)?$/)
+  return match ? { url, repo: match[1], kind: match[2] as GitHubLink['kind'], number: Number(match[3]) } : null
+}
+
+/** The GitHub repo of a repo's `origin`, as `owner/name`, or null when its `origin` is not on GitHub. */
+function readOriginRepo(repo: string): string | null {
+  try {
+    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return url.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/)?.[1] ?? null
+  } catch {
+    return null
+  }
+}
 
 /** The run that opened a pull request, by the branch it was opened from: a run's own branch. */
 async function findRunOfPr(repo: string, link: string): Promise<{ ok: true, run: string } | { ok: false, error: string }> {

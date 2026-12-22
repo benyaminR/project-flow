@@ -59,7 +59,7 @@ export interface AskNode extends NodeCommon {
    * `plan` approves the plan its `plan` file holds, to start the build now or later.
    */
   kind?: 'gaps' | 'changes' | 'plan'
-  /** For `kind: plan`: the JSON file with the plan, `{ summary, issues: [{ id, title, depends_on }] }`. */
+  /** For `kind: plan`: the JSON file with the plan, `{ summary, issues: [{ id, number?, title, body, depends_on }] }`. */
   plan?: string
   /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
   pr_checklist?: boolean

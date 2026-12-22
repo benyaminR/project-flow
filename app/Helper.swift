@@ -164,6 +164,8 @@ private final class Lines: @unchecked Sendable {
   var flows: [String: [FlowChoice]] = [:]
   /** Why the last Start was refused: flow errors or wrong inputs. */
   var startErrors: [String] = []
+  /** What the last Start did instead of starting, such as giving the repo its own copy of the guided flow. */
+  var startNote: String?
   /** A tool that is missing or logged out; it keeps new runs from starting, never the runs already there. */
   var toolProblem: ToolProblem?
   var isCheckingTools = false
@@ -228,7 +230,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
     // The first Start of the guided flow gave the repo its own copy, whose gates have to be filled in first.
-    if m.type == "flow-copied" { startErrors = [m.text ?? ""]; isStartingRun = false; if let repo = m.repo { listFlows(repo) } }
+    if m.type == "flow-copied" { startNote = m.text; isStartingRun = false; if let repo = m.repo { listFlows(repo) } }
     // A start that passed the tool check goes on starting; one that failed it stops here.
     if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
@@ -293,7 +295,7 @@ private final class Lines: @unchecked Sendable {
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
   func startRun(repo: String, flow: String, inputs: [String: Any]) {
-    startErrors = []; isStartingRun = true
+    startErrors = []; startNote = nil; isStartingRun = true
     send(["type": "start", "repo": repo, "flow": flow, "inputs": inputs])
   }
 }
