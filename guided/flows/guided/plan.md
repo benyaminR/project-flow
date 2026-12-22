@@ -27,17 +27,17 @@ The spec issue, and the open issues whose `## Parent` names it, each with the is
 ## Test paths
 
 A tester will walk each test path in the real app on an iPhone simulator, and the user approves the
-paths with the plan.
+test paths with the plan.
 
 5. **Write one test path for each new thing a user can do** once the plan is built, **plus one for a
    failure the spec describes**, such as no connection or a wrong password.
-6. Each path says what it `needs` to start (who is signed in, which data is there), and has `steps`,
+6. Each test path says what it `needs` to start (who is signed in, which data is there), and has `steps`,
    each with what to `do` and what you should `see`, in plain words a user would use. **No step names
    a button id**, an accessibility identifier or a file: say "Tap Export", not `exportButton`.
-7. **No paths** when the plan changes no screen, or when the repo is not an iOS app: leave
+7. **No test paths** when the plan changes no screen, or when the repo is not an iOS app: leave
    `test_paths` empty, and say which in `no_test_paths`, in one sentence.
-8. A path that needs something the test setup doesn't have, such as a second test login, lists it in
-   `missing`. The user can approve it anyway; the tester then reports that path as not tested.
+8. A test path that needs something the test setup doesn't have, such as a second test login, lists it in
+   `missing`. The user can approve it anyway; the tester then reports that test path as not tested.
 
 ## The test setup
 
@@ -48,7 +48,7 @@ The test setup is `.project-flow/test-setup.md`: how the tester starts the app o
   repo shows: how to start the backend and the app, the test logins, how to fill in test data, and
   which git-ignored files, such as `.env`, to copy from the developer's checkout. It is one plain text
   file. **It only names a backend on this Mac** (`localhost`), never one on the internet, and never
-  production. What you can't find out, write down as missing, and list it in the paths that need it.
+  production. What you can't find out, write down as missing, and list it in the test paths that need it.
 
 ## The plan file
 

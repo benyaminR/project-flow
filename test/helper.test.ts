@@ -1728,6 +1728,7 @@ nodes:
       { id: 'button', title: 'Export button', body: 'The button.', depends_on: ['csv'] },
       { id: 'help', title: 'Help page', body: 'The help.', depends_on: [] },
     ],
+    no_test_paths: 'This plan changes no screen.',
   }
   repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
   assert.equal(repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 4)
@@ -1755,7 +1756,7 @@ nodes:
   await endHelper(helper)
 })
 
-test('test paths changed on the plan screen are sent with the approval, and paths without steps are refused', { timeout: 60_000 }, async () => {
+test('test paths changed on the plan screen are sent with the approval, and test paths without steps are refused', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('plan', `
 run_branch: pf/plan

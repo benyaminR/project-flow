@@ -823,13 +823,14 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
     if (testPaths !== undefined) {
       const error = findTestPathsError(testPaths)
       if (error !== null) return { ok: false, error: `the plan ${rendered.text}: "test_paths" ${error}` }
-      if ((testPaths as unknown[]).length === 0 && (typeof noTestPaths !== 'string' || noTestPaths.trim() === '')) return { ok: false, error: `the plan ${rendered.text}: a plan without test paths says why, in "no_test_paths"` }
     }
+    const hasTestPaths = Array.isArray(testPaths) && testPaths.length > 0
+    if (!hasTestPaths && (typeof noTestPaths !== 'string' || noTestPaths.trim() === '')) return { ok: false, error: `the plan ${rendered.text}: a plan without test paths says why, in "no_test_paths"` }
     if (testSetup !== undefined) {
       const setup = testSetup as { file?: unknown, text?: unknown }
       if (typeof setup?.file !== 'string' || typeof setup.text !== 'string') return { ok: false, error: `the plan ${rendered.text}: "test_setup" needs the "file" it is kept in and its "text"` }
-      const away = findRemoteBackend(setup.text)
-      if (away !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${away}` }
+      const remote = findRemoteBackend(setup.text)
+      if (remote !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${remote}` }
     }
     return { ok: true, plan }
   } catch (err) {
@@ -848,14 +849,15 @@ function findRemoteBackend(text: string): string | null {
     } catch {
       return url
     }
-    const isOnMac = host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || host === '0.0.0.0' || host === '[::1]'
+    // A file on this Mac, such as file:///Users/me/.env, has no host.
+    const isOnMac = host === '' || host === 'localhost' || host.endsWith('.localhost') || /^127(\.\d{1,3}){3}$/.test(host) || host === '0.0.0.0' || host === '[::1]'
     if (!isOnMac) return url
   }
   return null
 }
 
 /** Writes the test paths of a plan approval's answer into its plan file, in place of those the plan had. */
-function keepTestPaths(node: AskNode, scope: Record<string, unknown>, testPaths: unknown): { ok: true } | { ok: false, error: string } {
+function writeApprovedTestPaths(node: AskNode, scope: Record<string, unknown>, testPaths: unknown): { ok: true } | { ok: false, error: string } {
   const rendered = render(node.plan!, scope)
   if (!rendered.ok) return rendered
   const error = findTestPathsError(testPaths)
@@ -876,7 +878,8 @@ function findTestPathsError(testPaths: unknown): string | null {
     const at = `test path ${i + 1}`
     if (typeof path !== 'object' || path === null || typeof path.id !== 'string' || typeof path.title !== 'string' || typeof path.needs !== 'string') return `${at} needs an "id", a "title" and what it "needs" to start`
     if (!Array.isArray(path.steps) || path.steps.length === 0) return `${at} needs its "steps"`
-    const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && typeof step.do === 'string' && typeof step.see === 'string'
+    const isText = (value: unknown): boolean => typeof value === 'string' && value.trim() !== ''
+    const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && isText(step.do) && isText(step.see)
     if (!(path.steps as Record<string, unknown>[]).every(isStep)) return `each step of ${at} needs what to "do" and what you should "see"`
     if (path.missing !== undefined && (!Array.isArray(path.missing) || !path.missing.every((m) => typeof m === 'string'))) return `${at}: "missing" must be a list of texts`
   }
@@ -1059,8 +1062,8 @@ async function runAsk(
     }
     // The test paths as the user changed, added or removed them on the plan screen are approved with it.
     if (node.kind === 'plan' && (first === 'Yes' || first === 'Later') && answer.testPaths !== undefined) {
-      const kept = keepTestPaths(node, scope, answer.testPaths)
-      if (!kept.ok) return fail(`answer unreadable · ${kept.error}`, kept.error)
+      const written = writeApprovedTestPaths(node, scope, answer.testPaths)
+      if (!written.ok) return fail(`answer unreadable · ${written.error}`, written.error)
     }
     if (first === 'Yes') {
       nodeState.output = 'Yes'

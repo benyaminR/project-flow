@@ -25,7 +25,7 @@ The part of the guided flow that walks the test paths in the real app on a simul
 _Avoid_: Test agent, QA, design reviewer
 
 **Test path**:
-A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`; a path the plan changed after its approval, during the build, is marked `changed` there. The tester walks it once per run and it is not kept as a test suite.
+A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A test path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`; a test path the plan changed after its approval, during the build, is marked `changed` there. The tester walks it once per run and it is not kept as a test suite.
 _Avoid_: Path, test case, scenario, journey, end-to-end test
 
 **Test setup**:

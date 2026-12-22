@@ -22,8 +22,8 @@ struct TestStep: Codable, Equatable { var `do`: String; var see: String }
 /** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
 struct TestPath: Codable, Equatable, Identifiable {
   var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
-  /** The path as the answer sends it. */
-  var sent: [String: Any] {
+  /** The test path as the answer sends it. */
+  var answerFields: [String: Any] {
     var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
     if let missing, !missing.isEmpty { path["missing"] = missing }
     if changed == true { path["changed"] = true }
@@ -121,7 +121,7 @@ struct PlanApprovalView: View {
     }
   }
 
-  /** What will be tested, in plain steps: change, add or remove paths here, and they are approved with the plan. */
+  /** What will be tested, in plain steps: change, add or remove test paths here, and they are approved with the plan. */
   @ViewBuilder private func testPaths(_ plan: PlanShown) -> some View {
     Text("What will be tested").font(.title3.weight(.semibold))
     if shownPaths.isEmpty {
@@ -130,7 +130,7 @@ struct PlanApprovalView: View {
     ForEach(Array(shownPaths.enumerated()), id: \.element.id) { i, path in pathPanel(i, path) }
     Button("Add a test path") {
       var all = shownPaths
-      all.append(TestPath(id: "path-\(Int(Date().timeIntervalSince1970))", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil, changed: nil))
+      all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil, changed: nil))
       paths = all
     }
   }
@@ -157,7 +157,7 @@ struct PlanApprovalView: View {
       }
       Button("Add a step") { edit { $0.steps.append(TestStep(do: "", see: "")) } }.buttonStyle(.link)
       if let missing = path.missing, !missing.isEmpty {
-        Text("Needs what is missing: \(missing.joined(separator: ", ")). You can approve anyway; this path is then not tested.").font(.callout).foregroundStyle(.orange)
+        Text("Needs what is missing: \(missing.joined(separator: ", ")). You can approve anyway; this test path is then not tested.").font(.callout).foregroundStyle(.orange)
       }
     }.padding(14).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
   }
@@ -174,6 +174,6 @@ struct PlanApprovalView: View {
 
   /** Approves the plan; test paths changed here go with it. */
   private func answer(_ label: String) {
-    helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil, testPaths: paths?.map(\.sent))
+    helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil, testPaths: paths?.map(\.answerFields))
   }
 }

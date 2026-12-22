@@ -669,7 +669,7 @@ test('the guided flow loads with its own prompts and scripts, and its dry run wa
   assert.equal(github(repo).issues!.length, 1)
 })
 
-test('the test setup the plan wrote is put in the repo once the plan is approved, and paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
+test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'plan-changes'), '')
   assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)

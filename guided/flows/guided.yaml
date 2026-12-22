@@ -52,6 +52,7 @@ nodes:
   - id: plan                                 # fills in only what is missing; builds nothing
     label: Plan
     agent: guided/plan.md
+    max_runs: 3                              # a plan that can't be shown goes back to it; a No costs nothing
 
   # The plan screen: what you get and the issues as a graph. Yes starts the build, Later approves it
   # and waits for you, and a No with your words goes back to the plan, which is shown again.
@@ -75,7 +76,7 @@ nodes:
   # The test setup, written by the plan the first time something is to be tested, goes into the repo,
   # and the test paths the tester walks are kept in the run home as they were approved.
   - id: test_setup
-    shell: "node .project-flow/scripts/guided/write-test-setup.mjs {{run.home}}/plan.json"
+    shell: "node .project-flow/scripts/guided/write-test-setup.mjs {{run.home}}/plan.json .project-flow/test-setup.md"
   - id: keep_test_paths
     shell: "node .project-flow/scripts/guided/keep-test-paths.mjs {{run.home}}/plan.json {{run.home}}/test-paths.json"
 

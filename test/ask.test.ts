@@ -494,6 +494,7 @@ test('a plan approval shows the plan the agent wrote, offers to start now or lat
       { id: '12', number: 12, title: 'Orders table', body: 'An existing issue.', depends_on: [] },
       { id: 'export', title: 'Export button', body: 'A new issue.', depends_on: ['12'] },
     ],
+    no_test_paths: 'This plan changes no screen.',
   }
   repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
 
@@ -535,7 +536,7 @@ const PLAN_WITH_PATHS = {
 
 const writePlanSession = (plan: unknown): { run: string } => ({ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` })
 
-test('test paths changed, added or removed on the plan screen are approved with the plan, also when a path needs something that is missing', () => {
+test('test paths changed, added or removed on the plan screen are approved with the plan, also when a test path needs something that is missing', () => {
   const repo = new TestRepo()
   repo.writeFlow('plan', PLAN_APPROVAL)
   repo.scriptClaude({ sessions: [writePlanSession(PLAN_WITH_PATHS)] })
@@ -576,6 +577,12 @@ test('a plan without test paths says why, and one that doesn\'t say why is not s
   assert.notEqual(r.code, 0)
   assert.equal(silent.runFileExists('plan', 'questions/run/approve_plan-1.json'), false)
   assert.match(silent.runFile('plan', 'events.log'), /a plan without test paths says why, in "no_test_paths"/)
+
+  const left = new TestRepo()
+  left.writeFlow('plan', PLAN_APPROVAL)
+  left.scriptClaude({ sessions: [writePlanSession({ ...noScreen, test_paths: undefined, no_test_paths: undefined })] })
+  assert.notEqual(left.cliWithEnv({ PLAN: join(left.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 0)
+  assert.match(left.runFile('plan', 'events.log'), /a plan without test paths says why, in "no_test_paths"/)
 })
 
 test('a plan whose test setup names a backend that is not on the Mac is not shown', () => {
@@ -589,4 +596,10 @@ test('a plan whose test setup names a backend that is not on the Mac is not show
   assert.notEqual(r.code, 0)
   assert.equal(repo.runFileExists('plan', 'questions/run/approve_plan-1.json'), false)
   assert.match(repo.runFile('plan', 'events.log'), /the test setup names a backend that is not on this Mac: https:\/\/api\.shop\.example\.com/)
+
+  const lookalike = new TestRepo()
+  lookalike.writeFlow('plan', PLAN_APPROVAL)
+  lookalike.scriptClaude({ sessions: [writePlanSession({ ...remote, test_setup: { ...remote.test_setup, text: 'Backend: http://127.shop.example.com:8080\n' } })] })
+  assert.notEqual(lookalike.cliWithEnv({ PLAN: join(lookalike.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 0)
+  assert.match(lookalike.runFile('plan', 'events.log'), /not on this Mac: http:\/\/127\.shop\.example\.com:8080/)
 })

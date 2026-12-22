@@ -1,7 +1,7 @@
 // Keeps the test paths the tester walks, as they were approved with the plan. Run again later, it takes
-// in the plan's paths as they are now: a path that changed, or is new, since it was approved is marked
-// `changed`, and a path the plan no longer has is gone.
-// Usage: node keep-test-paths.mjs <plan.json> <test-paths.json>   Prints how many paths changed.
+// in the plan's test paths as they are now: a test path that changed, or is new, since it was approved is
+// marked `changed`, and a test path the plan no longer has is gone.
+// Usage: node keep-test-paths.mjs <plan.json> <test-paths.json>   Prints how many test paths changed.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
 const [planPath, keptPath] = process.argv.slice(2)
@@ -14,9 +14,9 @@ const plan = JSON.parse(readFileSync(planPath, 'utf8'))
 const now = plan.test_paths ?? []
 const isFirst = !existsSync(keptPath)
 const kept = isFirst ? [] : JSON.parse(readFileSync(keptPath, 'utf8')).test_paths
-/** A path without whether it was marked changed. */
+/** A test path without whether it was marked changed. */
 const withoutMark = (path) => Object.fromEntries(Object.entries(path).filter(([key]) => key !== 'changed'))
-/** A path as it reads. */
+/** A test path as it reads. */
 const read = (path) => JSON.stringify(withoutMark(path))
 const paths = now.map((path) => {
   if (isFirst) return path
