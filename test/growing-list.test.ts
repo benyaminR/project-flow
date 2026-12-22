@@ -9,7 +9,7 @@ import { TestRepo } from './test-repo.ts'
 
 const readState = (repo: TestRepo, runId: string): RunState => JSON.parse(repo.runFile(runId, 'state.json'))
 
-test('with reread, an entry added to the list while an item runs is picked up and built', () => {
+test('with reread, an item added to the list while another runs is picked up and built', () => {
   const repo = new TestRepo()
   const list = join(repo.home, 'list.json')
   repo.writeFlow('grow', `
@@ -39,7 +39,7 @@ nodes:
   assert.ok(s.nodes.discover.runs >= 2, 'discover ran again')
 })
 
-test('read again, an entry that is gone and never started is dropped, a started one is kept, and changed dependencies count', () => {
+test('read again, an item that is gone and never started is dropped, a started one is kept, and changed dependencies count', () => {
   const repo = new TestRepo()
   const list = join(repo.home, 'list.json')
   writeFileSync(list, '[{"id":"a"},{"id":"c"},{"id":"d","depends_on":["c"]}]')
@@ -67,6 +67,36 @@ nodes:
   assert.deepEqual(s.nodes.units.items!.d.dependsOn, ['b'])
   assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['a', 'b', 'd'])
   assert.match(repo.runFile('grow', 'events.log'), /list read again · added b · dropped c · changed d/)
+})
+
+test('an item that is quarantined reads the list again too, and an item given up for a cycle the list no longer has is looked at again', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a"},{"id":"x","depends_on":["y"]},{"id":"y","depends_on":["x"]}]')
+  repo.writeFlow('grow', `
+run_branch: pf/grow
+nodes:
+  - id: discover
+    shell: cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    nodes:
+      - id: work
+        shell: |
+          echo {{item.id}} >> ${repo.home}/order
+          [ {{item.id}} = a ] && echo '[{"id":"a"},{"id":"x"},{"id":"y","depends_on":["x"]}]' > ${list} && exit 1
+          true
+`)
+
+  const r = repo.cli('start', 'grow')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const s = readState(repo, 'grow')
+  assert.equal(s.nodes.units.items!.a.status, 'quarantined')
+  assert.equal(s.nodes.units.items!.x.status, 'done')
+  assert.equal(s.nodes.units.items!.y.status, 'done')
+  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['a', 'x', 'y'])
 })
 
 test('a resumed run reads the list again instead of using only the saved one', () => {
@@ -98,7 +128,7 @@ nodes:
   assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['b'])
 })
 
-test('read again, an added entry with a missing dependency or in a cycle is quarantined as on the first read, and the rest is built', () => {
+test('read again, an added item with a missing dependency or in a cycle is quarantined as on the first read, and the rest is built', () => {
   const repo = new TestRepo()
   const list = join(repo.home, 'list.json')
   writeFileSync(list, '[{"id":"a"}]')
@@ -202,10 +232,10 @@ nodes:
 
   assert.equal(done.code, 0, done.stderr + done.stdout)
   assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['c', 'b', 'a'])
-  assert.equal(repo.runFileExists('pick', 'questions/run/units-3.json'), false, 'one ready item is not a choice')
+  assert.equal(repo.runFileExists('pick', 'questions/run/units-3.json'), false, 'one ready item asks nothing')
 })
 
-test('a dry run prints the choice of the next item, never waits, and takes the recommended one', () => {
+test('a dry run prints the question which item comes next, never waits, and takes the recommended one', () => {
   const repo = new TestRepo()
   repo.writeFlow('pick', `
 run_branch: pf/pick

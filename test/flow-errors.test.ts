@@ -572,6 +572,23 @@ nodes:
 `, /node "units": reread must be true or false[\s\S]*node "units": choose_next must be true or false[\s\S]*node "merging": a lock block can't have reread[\s\S]*node "merging": a lock block can't have choose_next/)
 })
 
+test('reread is refused when the list is another for-each\'s output, which can\'t run once more', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "true" }
+  - id: again
+    for_each: "{{units.output}}"
+    reread: true
+    nodes:
+      - { id: review, shell: "true" }
+`, /node "again": reread needs for_each to name a node's output, not a for-each's/)
+})
+
 test('a handler\'s templates are checked', () => {
   assertRefused(`
 run_branch: pf/bad

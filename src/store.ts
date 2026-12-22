@@ -40,9 +40,9 @@ export interface NodeState {
   mergedSha?: string
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
-  /** A for-each with choose_next: how often it asked which item comes next, and whether the latest question is open. */
-  choicesAsked?: number
-  isChoosing?: boolean
+  /** A for-each with choose_next: how often it asked which item comes next, and whether the latest question is still open. */
+  nextAsked?: number
+  isAskingNext?: boolean
 }
 
 export type ItemStatus = 'pending' | 'running' | 'done' | 'quarantined'
@@ -145,7 +145,7 @@ export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
   for (const [id, node] of Object.entries(state.nodes)) {
     if (node.status === 'asking' && node.items === undefined) open.push(`${RUN_ITEM}/${id}-${node.runs}`)
-    if (node.isChoosing) open.push(`${RUN_ITEM}/${id}-${node.choicesAsked}`)
+    if (node.isAskingNext) open.push(`${RUN_ITEM}/${id}-${node.nextAsked}`)
     for (const [itemId, item] of Object.entries(node.items ?? {})) {
       for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
     }

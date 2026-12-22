@@ -1132,7 +1132,7 @@ nodes:
   }
 })
 
-test('a for-each that lets you choose the next item needs you, shows the choice as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
+test('a for-each that lets you choose the next item needs you, shows which item comes next as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('pick', `
 run_branch: pf/pick

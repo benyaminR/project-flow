@@ -590,6 +590,9 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
       check(node.when, label, RUN_FIELDS, earlier)
       check(node.for_each, label, RUN_FIELDS, earlier)
+      // A list read again comes from running its node once more, which a for-each can't do.
+      const source = typeof node.for_each === 'string' ? (doc.nodes as Raw[]).find((other) => other.id === readReferences(node.for_each as string)[0]?.[0]) : undefined
+      if (node.reread === true && source !== undefined && 'nodes' in source) errors.push(`${label}: reread needs for_each to name a node's output, not a for-each's`)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
       for (const child of flattenLockBlocks(node.nodes as Raw[])) {
