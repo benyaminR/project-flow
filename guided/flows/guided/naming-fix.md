@@ -1,8 +1,8 @@
-Fix the names that the run branch `{{run.branch}}` adds for spec #{{inputs.spec}}, where they break this repo's rules.
+Fix the names that the run branch `{{run.branch}}` adds for spec #{{publish.output.spec}}, where they break this repo's rules.
 
 Every issue is merged and green, and each issue's review checked its own names. You are the only
 reader who sees the names of all issues together, so be relentless: every name, string, comment and
-test title that the branch adds. Read the spec with `gh issue view {{inputs.spec}}`.
+test title that the branch adds. Read the spec with `gh issue view {{publish.output.spec}}`.
 
 **Fix them yourself, without asking.** The rules are the repo's naming rules and glossary (such as `naming.md` and `GLOSSARY.md`); a repo without any has only the rules below. The spec
 review and the architecture review run after you, on the names you leave. The orchestrator runs the

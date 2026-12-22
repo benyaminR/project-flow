@@ -1,4 +1,4 @@
-Make the changes the user decided on for the gaps of the run branch `{{run.branch}}` of spec #{{inputs.spec}}.
+Make the changes the user decided on for the gaps of the run branch `{{run.branch}}` of spec #{{publish.output.spec}}.
 
 The user read every gap of the pull request and decided on each one. These are the decisions that
 need work, as JSON: each gap's number, title, what was asked, the decision, and what the option
@@ -8,7 +8,7 @@ they picked means.
 {{decide.work}}
 ```
 
-Make all of them, in this one session. Read the spec with `gh issue view {{inputs.spec}}`, and the
+Make all of them, in this one session. Read the spec with `gh issue view {{publish.output.spec}}`, and the
 pull request's first comment with `gh pr view {{run.branch}} --comments`: it has each gap's
 evidence under the same number. A decision in the user's own words is the user's own words: do what
 they say, not what an option said.

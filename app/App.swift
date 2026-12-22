@@ -185,7 +185,13 @@ struct StartView: View {
         Toggle(field.name, isOn: Binding(get: { flag(field) }, set: { flags[field.name] = $0 }))
       } else {
         Text(field.name).fontWeight(.medium)
-        TextField(field.default?.shown ?? "Required", text: Binding(get: { fields[field.name] ?? "" }, set: { fields[field.name] = $0 })).textFieldStyle(.roundedBorder)
+        // An idea can take a few lines; a file dropped on the field gives its path, which the flow reads.
+        TextField(field.default?.shown ?? "Required", text: Binding(get: { fields[field.name] ?? "" }, set: { fields[field.name] = $0 }), axis: .vertical)
+          .lineLimit(1...6).textFieldStyle(.roundedBorder)
+          .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first, url.isFileURL else { return false }
+            fields[field.name] = url.path; return true
+          }
       }
       if let description = field.description { Text(description).font(.callout).foregroundStyle(.secondary) }
     }

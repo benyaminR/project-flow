@@ -1,4 +1,4 @@
-Review and fix the work on issue #{{item.id}} of spec #{{inputs.spec}}.
+Review and fix the work on issue #{{item.id}} of spec #{{publish.output.spec}}.
 
 The work is committed and its gate is green. Your job is to raise its quality and its faithfulness
 to the issue — and then to **apply the fixes yourself**.
@@ -15,7 +15,7 @@ Invoke the `mattpocock-skills:code-review` skill. Give it what you already have:
 - **The fixed point is the merge base with `{{run.branch}}`.** The diff under review is
   `git diff {{run.branch}}...HEAD`.
 - **The spec source is issue #{{item.id}}**, whose body is below. Read the spec with
-  `gh issue view {{inputs.spec}}`.
+  `gh issue view {{publish.output.spec}}`.
 
 ## Step 2 — fix
 

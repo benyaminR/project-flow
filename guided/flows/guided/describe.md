@@ -1,7 +1,7 @@
-Describe the change on `{{run.branch}}`, spec #{{inputs.spec}}, for the top of its pull request.
+Describe the change on `{{run.branch}}`, spec #{{publish.output.spec}}, for the top of its pull request.
 
 The reader didn't write this code and doesn't know its file or module names. They read the
-description to decide whether it can merge. Read the spec with `gh issue view {{inputs.spec}}` and
+description to decide whether it can merge. Read the spec with `gh issue view {{publish.output.spec}}` and
 the change with `git diff {{run.base}}...{{run.branch}}`.
 
 **Change no code.** This is text only.

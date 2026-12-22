@@ -1,6 +1,7 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -63,14 +64,37 @@ export async function startRun(
   }
 }
 
-/** The flow name, followed by the run's required input values. */
+/** The flow name, followed by the run's required input values, each shortened where it is long or unsafe in a path. */
 export function buildRunId(flow: Flow, inputs: Record<string, InputValue>): { ok: true, runId: string } | { ok: false, errors: string[] } {
-  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => String(inputs[i.name]))].join('-')
+  const runId = [flow.name, ...flow.inputs.filter((i) => i.default === undefined).map((i) => shortenInputValue(String(inputs[i.name])))].join('-')
   // The run id names the run home and the default run branch, so it must be one safe path segment.
   if (!/^[A-Za-z0-9._-]+$/.test(runId) || runId.includes('..')) {
     return { ok: false, errors: [`${NAMES.cli}: run id "${runId}" may only use letters, digits, ".", "_" and "-" (from the inputs without a default)`] }
   }
   return { ok: true, runId }
+}
+
+/** How many characters of an input value's words a run id keeps. */
+const RUN_ID_WORDS_LENGTH = 40
+
+/**
+ * An input value as it stands in a run id: as it is when it is short and safe in a path; otherwise,
+ * such as an idea or a file's path, its first words in lower case, joined by "-", and a short hash
+ * of the whole value, so that two values that start alike stay apart. A file's words are its name's.
+ */
+function shortenInputValue(value: string): string {
+  if (value.length <= RUN_ID_WORDS_LENGTH && /^[A-Za-z0-9._-]+$/.test(value) && !value.includes('..')) return value
+  const isPath = /^~?\//.test(value) && !value.includes('\n')
+  const words = (isPath ? basename(value) : value).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  let kept = ''
+  for (const word of words) {
+    const next = kept ? `${kept}-${word}` : word
+    if (next.length > RUN_ID_WORDS_LENGTH) break
+    kept = next
+  }
+  if (!kept && words.length) kept = words[0].slice(0, RUN_ID_WORDS_LENGTH)
+  const hash = createHash('sha256').update(value).digest('hex').slice(0, 6)
+  return kept ? `${kept}-${hash}` : hash
 }
 
 function buildLiveError(runId: string, pid: number): string {
@@ -660,6 +684,8 @@ async function runNode(
         const round = (nodeState.rounds?.length ?? 0) + 1
         writeQuestion(run, `${item}/${node.id}-${n}.${round}`, {
           item, node: node.id, label: node.label ?? node.id, isApproval: false, isRound: true, questions: turn.questions, ...turn.decided.length && { decided: turn.decided },
+          // The earlier rounds' answers, so that the user can change one with this round's answer.
+          ...nodeState.rounds?.length && { earlier: buildPlanning(nodeState.rounds) },
         })
         nodeState.round = round
         nodeState.status = 'asking'
@@ -672,6 +698,9 @@ async function runNode(
       const answer = await awaitAnswer(run, caller, id, questions, decided.length)
       if (answer === null) return 'asking'
       if (!answer.ok) return fail(`answer unreadable · ${answer.error}`, answer.error)
+      // An earlier answer changed with this one goes to the session with it.
+      const changed = answer.changed?.length ? changeEarlierAnswers(nodeState, answer.changed) : { ok: true as const, text: '' }
+      if (!changed.ok) return fail(`answer unreadable · ${changed.error}`, changed.error)
       nodeState.rounds = [...nodeState.rounds ?? [], {
         questions, answers: answer.answers, ...decided.length && { decided: decided.map((d, i) => ({ decided: d, answer: answer.decided?.[i] ?? d })) },
         ...answer.attachments?.length && { attachments: answer.attachments },
@@ -682,7 +711,7 @@ async function runNode(
       mkdirSync(folder, { recursive: true })
       store.appendEvent({ item, node: node.id, n, mark: 'start', text: `round ${round} answered · continuing its session` })
       store.writeState(state)
-      session = await launch(buildRoundAnswers(nodeState.rounds.at(-1)!), folder, nodeState.sessionId)
+      session = await launch(buildRoundAnswers(nodeState.rounds.at(-1)!, changed.text), folder, nodeState.sessionId)
       if (session.isSessionLost) {
         folder = join(folder, 'fresh')
         mkdirSync(folder, { recursive: true })
@@ -825,22 +854,33 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
   }
 }
 
+/** What the plan screen shows of the planning: every question the planning agent asked with its answer, and the small things it decided, as the user kept or changed them. */
+function buildPlanning(rounds: AgentRound[]): { answers: { title: string, question: string, answer: string | string[] | null }[], decided: string[] } {
+  return {
+    answers: rounds.flatMap((round) => round.questions.map((q, i) => ({ title: q.title, question: q.question, answer: round.answers[i] }))),
+    decided: rounds.flatMap((round) => (round.decided ?? []).map((d) => d.answer)),
+  }
+}
+
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked,
  * or null for a question that can be skipped and was. */
-type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown, onGitHub?: 'merged' | 'closed' } | { ok: false, error: string } | null
+type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown, changed?: ChangedAnswer[], onGitHub?: 'merged' | 'closed' } | { ok: false, error: string } | null
+
+/** An earlier answer of a can_ask agent's rounds, or a small thing it decided, changed by the user: named by the question's title or the decided sentence. */
+interface ChangedAnswer { title: string, answer: string | string[] }
 
 /** Reads the answer to the question `id`; with `decided`, the small things the agent decided by itself, as the user kept or changed them. */
 function readAnswer(runHome: string, id: string, questions: Question[], decidedCount = 0): AnswerRead {
   const count = questions.length
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
-  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, onGitHub?: unknown }
+  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, changed?: unknown, onGitHub?: unknown }
   try {
     body = JSON.parse(readFileSync(path, 'utf8'))
   } catch (err) {
     return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
   }
-  const { answers, comment, decided, attachments, decisions, onGitHub } = body ?? {}
+  const { answers, comment, decided, attachments, decisions, changed, onGitHub } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every((a) => a === null || isAnswer(a))) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   const unskippable = answers.findIndex((a, i) => a === null && questions[i].can_skip !== true)
@@ -848,9 +888,11 @@ function readAnswer(runHome: string, id: string, questions: Question[], decidedC
   if (comment !== undefined && typeof comment !== 'string') return { ok: false, error: `the answer ${path}: "comment" must be text` }
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return { ok: false, error: `the answer ${path}: "decided" needs one text for each of the ${decidedCount} things decided` }
   if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return { ok: false, error: `the answer ${path}: "attachments" must be a list of files` }
+  const isChange = (c: unknown): boolean => typeof c === 'object' && c !== null && typeof (c as ChangedAnswer).title === 'string' && isAnswer((c as ChangedAnswer).answer)
+  if (changed !== undefined && (!Array.isArray(changed) || !changed.every(isChange))) return { ok: false, error: `the answer ${path}: "changed" must be a list of earlier answers, each with its "title" and its new "answer"` }
   return {
     ok: true, answers: answers as (string | string[] | null)[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
-    ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions },
+    ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions }, ...changed !== undefined && { changed: changed as ChangedAnswer[] },
     ...(onGitHub === 'merged' || onGitHub === 'closed') && { onGitHub },
   }
 }
@@ -891,13 +933,37 @@ async function awaitAnswer(run: RunContext, caller: Caller, id: string, question
   }
 }
 
+/**
+ * Changes earlier answers of a can_ask agent's rounds, and small things it decided, as the user
+ * changed them; with the text that tells the agent.
+ */
+function changeEarlierAnswers(nodeState: NodeState, changes: ChangedAnswer[]): { ok: true, text: string } | { ok: false, error: string } {
+  const rounds = nodeState.rounds ?? []
+  const lines: string[] = []
+  for (const { title, answer } of changes) {
+    const round = rounds.findLast((r) => r.questions.some((q) => q.title === title))
+    if (round !== undefined) {
+      const i = round.questions.findLastIndex((q) => q.title === title)
+      lines.push(`- "${title}": ${round.questions[i].question} was answered "${formatAnswer(round.answers[i])}", and is now "${formatAnswer(answer)}"`)
+      round.answers[i] = answer
+      continue
+    }
+    const decided = rounds.flatMap((r) => r.decided ?? []).findLast((d) => d.decided === title || d.answer === title)
+    if (decided === undefined) return { ok: false, error: `"changed" names "${title}", which is no earlier question or small thing decided` }
+    lines.push(`- "${title}" is now "${formatAnswer(answer)}"`)
+    decided.answer = formatAnswer(answer)
+  }
+  return { ok: true, text: ['The user changed earlier answers. Work each change into everything it touches:', ...lines].join('\n') }
+}
+
 /** The next message to a can_ask agent's session: the answers to its round of questions. */
-function buildRoundAnswers(round: AgentRound): string {
+function buildRoundAnswers(round: AgentRound, changed = ''): string {
   return [
     'The user answered your questions:',
     '',
     ...formatRound(round),
     '',
+    ...changed ? [changed, ''] : [],
     'Go on with your work, and end your turn as your instructions say: with a round of questions, or with <finished/>.',
   ].join('\n')
 }
@@ -956,6 +1022,7 @@ async function runAsk(
         return fail(`not rendered · ${plan.error}`, plan.error)
       }
       built.questions[0].plan = plan.plan
+      built.questions[0].planning = buildPlanning(caller.nodes[node.retry_from!]?.rounds ?? [])
     }
     if (node.pr_merge !== undefined) {
       built.questions[0].merge = { pr: await readPrUrl(buildPrTarget(state), process.env), error: merged?.error ?? null, offBecause: merged?.offBecause ?? null }
@@ -1012,6 +1079,12 @@ async function runAsk(
     // At the merge approval, a gap decided now or a decision changed goes back the same way.
     if (node.kind === 'changes' && answer.decisions !== undefined) {
       const changed = changeDecisions(run, node, caller, answer.decisions)
+      if (!changed.ok) return fail(`answer unreadable · ${changed.error}`, changed.error)
+      comment = [changed.text, comment].filter((t) => t.trim() !== '').join('\n\n')
+    }
+    // At the plan approval, an earlier answer or small thing decided during planning changed goes back the same way.
+    if (node.kind === 'plan' && answer.changed?.length) {
+      const changed = changeEarlierAnswers(caller.nodes[node.retry_from], answer.changed)
       if (!changed.ok) return fail(`answer unreadable · ${changed.error}`, changed.error)
       comment = [changed.text, comment].filter((t) => t.trim() !== '').join('\n\n')
     }

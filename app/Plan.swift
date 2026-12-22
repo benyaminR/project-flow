@@ -1,10 +1,14 @@
-// The plan screen: what you get once it is merged, and the plan's issues as a graph. You approve and
-// start, approve and start later, or say what to change, in one issue or in the whole plan; nothing is
-// built before you approve.
+// The plan screen: the spec, what you get once it is merged, the plan's issues as a graph, and your
+// answers and the small things decided for you during planning. You approve and start, approve and
+// start later, or say what to change: in one issue, in the whole plan, or in an earlier answer.
+// Nothing is built before you approve; the spec and its issues are already on GitHub.
 import SwiftUI
 
 /** One issue of the plan, as the planning agent wrote it. */
-struct PlanIssue: Decodable, Equatable { let id: PlanId; let title: String; let body: String? }
+struct PlanIssue: Decodable, Equatable { let id: PlanId; let number: Int?; let title: String; let body: String? }
+
+/** The plan's spec issue: its number once it is on GitHub, and its title. */
+struct PlanSpec: Decodable, Equatable { let number: Int?; let title: String? }
 
 /** An issue's id: a number for an issue that exists, a short name for a new one. */
 enum PlanId: Decodable, Equatable, CustomStringConvertible {
@@ -17,7 +21,11 @@ enum PlanId: Decodable, Equatable, CustomStringConvertible {
 }
 
 /** A plan approval's plan: what you get, its issues, and the issues laid out as a graph by the helper. */
-struct PlanShown: Decodable, Equatable { let summary: String; let issues: [PlanIssue]; let graph: ItemGraph? }
+struct PlanShown: Decodable, Equatable {
+  let summary: String; let issues: [PlanIssue]; let graph: ItemGraph?; let spec: PlanSpec?
+  /** Small things the planning agent decided after its last round. */
+  let decided: [String]?
+}
 
 struct PlanApprovalView: View {
   let helper: Helper; let repo: String; let run: String; let open: OpenQuestion
@@ -25,18 +33,35 @@ struct PlanApprovalView: View {
   @State private var changing: String?
   @State private var words = ""
   @State private var picked: String?
+  /** Earlier answers and small things decided you changed here, by their question's title or the decided sentence. */
+  @State private var changes: [String: String] = [:]
 
   private var plan: PlanShown? { open.questions.first?.plan }
+  /** The planning's answers and what was decided, with what the planning agent decided after its last round. */
+  private var planning: Planning? {
+    let shown = open.questions.first?.planning
+    let all = Planning(answers: shown?.answers ?? [], decided: (shown?.decided ?? []) + (plan?.decided ?? []))
+    return all.isEmpty ? nil : all
+  }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         if let plan {
+          if let spec = plan.spec, let title = spec.title {
+            Text(spec.number.map { "Spec #\($0): \(title)" } ?? title).font(.headline).foregroundStyle(.secondary)
+          }
           Text("What you get").font(.title3.weight(.semibold))
           Text(markdown(plan.summary)).fixedSize(horizontal: false, vertical: true)
           Text("\(plan.issues.count) \(plan.issues.count == 1 ? "issue" : "issues")").font(.title3.weight(.semibold))
           if let g = plan.graph { graph(g) }
           if let id = picked, let issue = plan.issues.first(where: { $0.id.description == id }) { issuePanel(issue) }
+          if let planning {
+            EarlierAnswersView(planning: planning, changes: $changes)
+            if !changedAnswers(changes, of: planning).isEmpty {
+              Button("Work these changes into the plan") { sendChanges(planning) }
+            }
+          }
         } else {
           Text("The plan couldn't be read.").foregroundStyle(.orange)
         }
@@ -71,7 +96,7 @@ struct PlanApprovalView: View {
   private func issuePanel(_ issue: PlanIssue) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text(issue.title).font(.headline)
+        Text(issue.number.map { "#\($0) \(issue.title)" } ?? issue.title).font(.headline)
         Spacer()
         Button("Change this issue…") { changing = issue.title; words = "" }
       }
@@ -93,6 +118,17 @@ struct PlanApprovalView: View {
         Button("Cancel") { changing = nil }
       }
     }
+  }
+
+  /** Earlier answers changed here go back to the planning session, which works them into the plan; a small thing
+   * the planning agent decided after its last round goes back in words. */
+  private func sendChanges(_ planning: Planning) {
+    let late = Set(plan?.decided ?? [])
+    let all = changedAnswers(changes, of: planning)
+    let inRounds = all.filter { !late.contains($0["title"] as? String ?? "") }
+    let words = all.filter { late.contains($0["title"] as? String ?? "") }.map { "Change \u{201C}\($0["title"] ?? "")\u{201D} to \u{201C}\($0["answer"] ?? "")\u{201D}." }
+    helper.answer(repo: repo, run: run, question: open.id, answers: ["No"], comment: words.isEmpty ? nil : words.joined(separator: "\n"), changed: inRounds)
+    changes = [:]
   }
 
   private func answer(_ label: String) { helper.answer(repo: repo, run: run, question: open.id, answers: [label], comment: nil) }

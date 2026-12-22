@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { TestRepo } from './test-repo.ts'
 
@@ -43,6 +43,45 @@ nodes:
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.equal(repo.git('show', 'pf/flags:flags.txt'), 'pr=false draft=true')
+})
+
+test('a long input value, such as an idea, is shortened in the run id to its first words and a short hash, so that it stays readable and unique', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ideas', `
+inputs:
+  start: { type: string }
+run_branch: pf/ideas-{{run.id}}
+nodes:
+  - id: show
+    shell: "echo started"
+`)
+
+  const first = repo.cli('start', 'ideas', '--start', 'Customers can export their orders as a CSV file, from the orders page')
+  const second = repo.cli('start', 'ideas', '--start', 'Customers can export their orders as a CSV file, from the account page')
+
+  assert.equal(first.code, 0, first.stderr + first.stdout)
+  assert.equal(second.code, 0, second.stderr + second.stdout)
+  const ids = readdirSync(dirname(repo.runHome('ideas'))).sort()
+  assert.equal(ids.length, 2, 'two runs, one for each idea')
+  for (const id of ids) assert.match(id, /^ideas-customers-can-export-their-orders-as-a-[0-9a-f]{6}$/)
+  assert.deepEqual(JSON.parse(repo.runFile(ids[0], 'state.json')).inputs.start.startsWith('Customers can export'), true, 'the input keeps its whole value')
+})
+
+test('a short input value that is already safe in a path stays as it is in the run id', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('short', `
+inputs:
+  name: { type: string }
+run_branch: pf/short
+nodes:
+  - id: show
+    shell: "echo started"
+`)
+
+  const r = repo.cli('start', 'short', '--name', 'v1.2_beta-3')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(JSON.parse(repo.runFile('short-v1.2_beta-3', 'state.json')).id, 'short-v1.2_beta-3')
 })
 
 function assertRefused(yaml: string, args: string[], message: RegExp): void {
@@ -143,12 +182,19 @@ test('a number input takes only a decimal number', () => {
   assertRefused(SPEC_FLOW, ['--spec', '0x10'], /--spec must be a number, got "0x10"/)
 })
 
-test('an input value that would make the run id an unsafe path is refused', () => {
-  assertRefused(`
+test('an input value that would make the run id an unsafe path is shortened, and its run home stays in its place', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('bad', `
 inputs:
   name: { type: string }
 run_branch: pf/bad
 nodes:
   - { id: a, shell: "touch ran" }
-`, ['--name', '../../x'], /run id "bad-\.\.\/\.\.\/x" may only use letters, digits/)
+`)
+
+  const r = repo.cli('start', 'bad', '--name', '../../x')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [id] = readdirSync(dirname(repo.runHome('bad')))
+  assert.match(id, /^bad-x-[0-9a-f]{6}$/)
 })

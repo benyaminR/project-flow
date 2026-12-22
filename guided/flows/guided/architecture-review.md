@@ -1,7 +1,7 @@
-Review the architecture of the code that spec #{{inputs.spec}} changed on `{{run.branch}}`.
+Review the architecture of the code that spec #{{publish.output.spec}} changed on `{{run.branch}}`.
 
 **Change no code.** Do not commit, do not push, do not file issues. This is a report only. Read the
-spec with `gh issue view {{inputs.spec}}`.
+spec with `gh issue view {{publish.output.spec}}`.
 
 Use the `improve-codebase-architecture` skill, and follow its steps 1 and 2 with these changes:
 

@@ -35,14 +35,74 @@ struct AskedQuestion: Decodable, Equatable {
   let changes: CheckedChanges?
   /** A merge approval that merges: its pull request, why the last Merge failed, and why Merge is off. */
   let merge: MergeStatus?
-  /** A plan approval's question carries the plan it shows. */
-  let plan: PlanShown?
+  /** A plan approval's question carries the plan it shows, and the planning that led to it. */
+  let plan: PlanShown?; let planning: Planning?
+}
+
+/** An answer as it was given: your own words or one option, or several picked. */
+enum GivenAnswer: Decodable, Equatable {
+  case one(String), several([String])
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if let list = try? c.decode([String].self) { self = .several(list) } else { self = .one(try c.decode(String.self)) }
+  }
+  var shown: String { switch self { case .one(let a): a; case .several(let a): a.joined(separator: ", ") } }
+}
+
+/** The planning so far: every earlier question with its answer (nil when skipped), and the small things decided for you, as they stand now. */
+struct Planning: Decodable, Equatable {
+  struct Answered: Decodable, Equatable { let title, question: String; let answer: GivenAnswer? }
+  let answers: [Answered]; let decided: [String]
+  var isEmpty: Bool { answers.isEmpty && decided.isEmpty }
+}
+
+/** What you changed of the planning, as the helper takes it: each by its question's title or the decided sentence, with its new answer. */
+func changedAnswers(_ changes: [String: String], of planning: Planning?) -> [[String: Any]] {
+  let now = Dictionary((planning?.answers ?? []).map { ($0.title, $0.answer?.shown ?? "") } + (planning?.decided ?? []).map { ($0, $0) }, uniquingKeysWith: { $1 })
+  return changes.sorted { $0.key < $1.key }.compactMap { key, value in
+    let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty || text == now[key] ? nil : ["title": key, "answer": text]
+  }
+}
+
+/** Your earlier answers and the small things decided for you, each with Change; what you change goes with your next answer. */
+struct EarlierAnswersView: View {
+  let planning: Planning; @Binding var changes: [String: String]
+  @State private var changing: String?
+
+  var body: some View {
+    DisclosureGroup("Your earlier answers, and \(planning.decided.count) small \(planning.decided.count == 1 ? "thing" : "things") decided for you") {
+      VStack(alignment: .leading, spacing: 10) {
+        ForEach(Array(planning.answers.enumerated()), id: \.offset) { _, a in row(a.title, title: a.title, question: a.question, now: a.answer?.shown ?? "Skipped") }
+        ForEach(Array(planning.decided.enumerated()), id: \.offset) { _, d in row(d, title: nil, question: nil, now: d) }
+      }.padding(.top, 4)
+    }
+  }
+
+  @ViewBuilder private func row(_ key: String, title: String?, question: String?, now: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      if let title { Text(title).fontWeight(.medium) }
+      if let question { Text(markdown(question)).font(.callout).foregroundStyle(.secondary) }
+      if changing == key {
+        TextField("What should it be instead?", text: Binding(get: { changes[key] ?? now }, set: { changes[key] = $0 }), axis: .vertical)
+          .lineLimit(1...4).textFieldStyle(.roundedBorder).onSubmit { changing = nil }
+      } else {
+        HStack(alignment: .top) {
+          Text(changes[key] ?? now).fontWeight(changes[key] == nil ? .regular : .semibold)
+          Spacer()
+          if changes[key] == nil { Button("Change") { changing = key }.buttonStyle(.link) } else { Button("Undo") { changes[key] = nil }.buttonStyle(.link) }
+        }
+      }
+    }
+  }
 }
 
 /** An open question of the run, as an ask node or an agent's round wrote it: answered by its `id`. A round
  * may carry the small things the agent decided by itself, which you can change. */
 struct OpenQuestion: Decodable, Equatable, Identifiable {
   let id, item, node, label: String; let isApproval: Bool; let isRound: Bool?; let questions: [AskedQuestion]; let decided: [String]?
+  /** A later round: the agent's earlier questions with your answers, and what it decided, which you can change with this answer. */
+  let earlier: Planning?
   /** `gaps` are decided one at a time, on a screen of their own; `changes` is the merge approval, and `plan` the plan approval, each on its own screen too. */
   let kind: String?
   /** Half-made decisions, as the app last saved them in the run home. */
@@ -60,6 +120,8 @@ struct QuestionsView: View {
   @State private var decided: [String] = []
   @State private var changing: Int?
   @State private var files: [URL] = []
+  /** Earlier answers you changed, by their question's title or the decided sentence. */
+  @State private var changes: [String: String] = [:]
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -71,6 +133,7 @@ struct QuestionsView: View {
         }
       }
       if !decided.isEmpty { decidedList }
+      if let earlier = open.earlier, !earlier.isEmpty { EarlierAnswersView(planning: earlier, changes: $changes) }
       if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
       if !files.isEmpty {
         HStack { ForEach(files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { files.removeAll { $0 == f } }.help("Remove") } }
@@ -173,7 +236,7 @@ struct QuestionsView: View {
     }
     let kept = decided.enumerated().map { k, d in d.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? open.decided?[k] ?? d : d }
     helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: open.isApproval && drafts.first?.picked == ["No"] ? comment : nil,
-                  decided: open.decided == nil ? nil : kept, attachments: files.map(\.path))
+                  decided: open.decided == nil ? nil : kept, attachments: files.map(\.path), changed: changedAnswers(changes, of: open.earlier))
   }
 
   private func openAttachment(_ f: String) {

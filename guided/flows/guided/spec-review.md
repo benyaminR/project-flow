@@ -1,7 +1,7 @@
-Review the completed run branch `{{run.branch}}` against spec #{{inputs.spec}}.
+Review the completed run branch `{{run.branch}}` against spec #{{publish.output.spec}}.
 
 Every issue of the spec is implemented, reviewed, merged, and green. The full gate passes. You are
-the last check before this goes to a human. Read the spec with `gh issue view {{inputs.spec}}`.
+the last check before this goes to a human. Read the spec with `gh issue view {{publish.output.spec}}`.
 
 The per-issue reviews each saw one issue's slice. **You are the only reader of the whole thing**, so
 look for what no single issue owned:
@@ -22,7 +22,7 @@ then work through the diff area by area rather than file by file.
 The issues of the plan (`[{"id", "title", "body", "depends_on"}]`):
 
 ```
-{{issues.output}}
+{{publish.output.issues}}
 ```
 
 ## What to return

@@ -1,7 +1,7 @@
-Implement issue #{{item.id}} of spec #{{inputs.spec}} in this repository.
+Implement issue #{{item.id}} of spec #{{publish.output.spec}} in this repository.
 
 You are on the item branch of this issue, cut from the last green commit of `{{run.branch}}`.
-This worktree is yours alone. Read the spec with `gh issue view {{inputs.spec}}`.
+This worktree is yours alone. Read the spec with `gh issue view {{publish.output.spec}}`.
 
 Where the issue is ambiguous, pick the reading that best fits the spec, and record the assumption
 in your report. If the issue or the spec names a skill to use for this work, use it.
