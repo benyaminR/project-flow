@@ -469,3 +469,46 @@ nodes:
   assert.deepEqual(repo.ghCalls(), [])
   assert.equal(repo.prBody(), PR_BODY)
 })
+
+const PLAN_APPROVAL = `
+run_branch: pf/plan
+nodes:
+  - id: write_plan
+    agent: Write the plan.
+  - id: approve_plan
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: write_plan
+  - id: build
+    shell: "printf '%s' '{{approve_plan.output}}' > approved.txt"
+`
+
+test('a plan approval shows the plan the agent wrote, offers to start now or later, and a later start goes on with the output later', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', PLAN_APPROVAL)
+  const plan = {
+    summary: 'You can export your orders as a CSV file.',
+    issues: [
+      { id: '12', number: 12, title: 'Orders table', body: 'An existing issue.', depends_on: [] },
+      { id: 'export', title: 'Export button', body: 'A new issue.', depends_on: ['12'] },
+    ],
+  }
+  repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
+
+  assert.equal(repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 4)
+  const asked = JSON.parse(repo.runFile('plan', 'questions/run/approve_plan-1.json'))
+
+  assert.equal(asked.kind, 'plan')
+  assert.equal(asked.isApproval, true)
+  assert.deepEqual(asked.questions[0].options.map((o: { label: string }) => o.label), ['Yes', 'Later', 'No'])
+  assert.deepEqual(asked.questions[0].plan, plan)
+
+  answer(repo, 'plan', 'run/approve_plan-1', { answers: ['Later'] })
+  const resumed = repo.cli('resume', 'plan')
+
+  assert.equal(resumed.code, 0, resumed.stderr + resumed.stdout)
+  assert.equal(repo.git('show', 'pf/plan:approved.txt'), 'later')
+  assert.equal(repo.claudeSessions().length, 1)
+})

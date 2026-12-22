@@ -1,0 +1,218 @@
+# The guided flow: one run takes a spec issue to a merged pull request, and stops only where you have
+# to decide something.
+#
+# Plan: what the spec is missing is filled in (a spec without issues gets them, with their
+# dependencies), and you approve the plan: start now, start later, or ask for a change. Nothing is
+# built before that. Build: the latest main is brought in and the gates run, then each issue is
+# built test-first, checked, reviewed and merged into the run branch, one at a time. Then the names
+# are fixed, the whole branch is reviewed, every finding is checked, and a draft PR opens with the
+# gaps. You decide on the gaps, one session makes the changes, and you approve them before Merge.
+#
+# project-flow ships this file; the first time a repo uses it, the repo gets its own copy in
+# .project-flow/, because the gates are its own. Fill in the gates below, commit the copy, and start.
+# Prompt paths are relative to this file. Shell commands run in a worktree of the repo, so the
+# script paths are relative to the repo root.
+
+inputs:
+  spec: { type: number, description: "The spec issue to build: its link or its number" }
+
+run_branch: "project-flow/spec-{{inputs.spec}}"
+
+defaults:
+  timeout: 45m
+
+# ---------------------------------------------------------------------------------------------
+# Gates: fill these in with your repo's checks, as its CI runs them. `unit` runs after each issue is
+# built and reviewed, `full` once it is merged into the run branch, and again before the first issue
+# and before Merge. Until they are filled in, the run stops at its first gate and says so.
+
+gates:
+  unit:
+    checks:
+      - id: fill_in_the_gates
+        run: 'echo "Fill in the gates of .project-flow/flows/guided.yaml with your repo''s checks, and commit it." >&2; exit 1'
+  full:
+    checks:
+      - id: fill_in_the_gates
+        run: 'echo "Fill in the gates of .project-flow/flows/guided.yaml with your repo''s checks, and commit it." >&2; exit 1'
+
+handlers:
+  - id: conflict
+    agent: guided/conflict.md
+  - id: reset
+    shell: "git reset -q --hard {{merge.pre_sha}} && git clean -fdq"
+
+nodes:
+  # ---- Plan -------------------------------------------------------------------------------------
+  - id: read_spec                            # the spec and its open issues, as GitHub has them
+    label: Spec
+    shell: "node .project-flow/scripts/guided/read-spec.mjs {{inputs.spec}}"
+    dry_run: run
+
+  - id: plan                                 # fills in only what is missing; builds nothing
+    label: Plan
+    agent: guided/plan.md
+
+  # The plan screen: what you get and the issues as a graph. Yes starts the build, Later approves it
+  # and waits for you, and a No with your words goes back to the plan, which is shown again.
+  - id: approve_plan
+    label: Approve the plan
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: plan
+  - id: is_started_later
+    shell: '[ "{{approve_plan.output}}" = later ] && echo true || echo false'
+  - id: start_build
+    label: Start the build
+    when: "{{is_started_later.output}}"
+    ask:
+      question: The plan is approved. Start the build now?
+      options:
+        - { label: Start, explanation: "The build starts with the latest main." }
+
+  # ---- Build ------------------------------------------------------------------------------------
+  - id: issues                               # creates the plan's new issues, and lists every issue to build
+    label: Issues
+    shell: "node .project-flow/scripts/guided/create-issues.mjs {{inputs.spec}} {{run.home}}/plan.json"
+
+  - id: latest_main                          # the build starts from the latest main
+    shell: "git fetch -q origin {{run.base}} && git merge -q --no-edit FETCH_HEAD"
+  - id: baseline                             # and its gates are green before the first issue
+    label: Gates
+    gate: full
+
+  - id: build
+    label: Build
+    for_each: "{{issues.output}}"
+    concurrency: 3
+    item_branch: "project-flow/spec-{{inputs.spec}}-{{item.id}}"
+    catch_up: true
+    catch_up_on_failure: [conflict]
+    nodes:
+      - id: implement
+        agent: guided/implement.md
+        max_runs: 3
+        timeout: 90m
+      - id: unit_gate
+        gate: unit
+        retry_from: implement
+
+      # unit_gate was green, so a red review_gate is the review's doing: the review fixes it.
+      - id: review
+        agent: guided/review.md
+        max_runs: 2
+      - id: review_gate
+        gate: unit
+        retry_from: review
+      # What the review chose not to fix goes through the same check as the final reviews.
+      - id: keep_review
+        shell: 'mkdir -p "{{run.home}}/reviews" && printf "%s\n" "$REVIEW" > "{{run.home}}/reviews/{{item.id}}.md"'
+        env:
+          REVIEW: "{{review.output}}"
+
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            merge: {}
+            on_failure: [conflict]
+          - id: full_gate
+            gate: full
+            on_failure: [reset]
+            retry_from: implement
+
+  # ---- Review -----------------------------------------------------------------------------------
+  # Names that break the repo's rules are fixed first, without asking; a red full gate undoes them.
+  - id: pre_naming
+    shell: "git rev-parse HEAD"
+  - id: naming_fix
+    label: Names
+    agent: guided/naming-fix.md
+    continue_on_error: true
+  - id: renamed
+    shell: '[ "$(git rev-parse HEAD)" != "{{pre_naming.output}}" ] && echo true || echo false'
+  - id: naming_gate
+    gate: full
+    when: "{{renamed.output}}"
+    continue_on_error: true
+  - id: keep_named
+    shell: |
+      if [ "{{renamed.output}}" != true ]; then echo "not needed: nothing was renamed"
+      elif [ "{{naming_fix.status}}" = done ] && [ "{{naming_gate.status}}" = done ]; then echo kept
+      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
+      fi
+
+  - id: spec_review
+    label: Spec review
+    agent: guided/spec-review.md
+    continue_on_error: true
+  - id: architecture_review
+    label: Architecture review
+    agent: guided/architecture-review.md
+    continue_on_error: true
+
+  # One session tries to disprove every finding: the gaps as a list of questions, and the minor
+  # points and disproved findings in findings.md in the run home, for the PR's first comment.
+  - id: check_findings
+    label: Check findings
+    agent: guided/check-findings.md
+    writes_questions: true
+    continue_on_error: true
+  - id: describe
+    agent: guided/describe.md
+    continue_on_error: true
+
+  - id: pr                                   # push, and open the PR as a draft with its first comment
+    label: Pull request
+    shell: "node .project-flow/scripts/guided/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
+    env:
+      UNITS: "{{issues.output}}"
+      SPEC_REVIEW: "{{spec_review.output}}"
+      SPEC_REVIEW_STATUS: "{{spec_review.status}}"
+      NAMING_FIX: "{{naming_fix.output}}"
+      NAMING_FIX_STATUS: "{{naming_fix.status}}"
+      ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
+      ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
+      GAPS: "{{check_findings.output}}"
+      GAPS_STATUS: "{{check_findings.status}}"
+      FINDINGS: "{{run.home}}/findings.md"
+      DESCRIPTION: "{{describe.output}}"
+      DESCRIPTION_STATUS: "{{describe.status}}"
+
+  # ---- Gaps, changes and the merge --------------------------------------------------------------
+  - id: decide
+    label: Gaps
+    kind: gaps
+    pr_checklist: true
+    ask: "{{check_findings.output}}"
+
+  - id: changes
+    label: Changes
+    agent: guided/changes.md
+    when: "{{decide.needs_work}}"
+    max_runs: 3
+    timeout: 90m
+  - id: changes_gate
+    gate: full
+    when: "{{decide.needs_work}}"
+    retry_from: changes
+  - id: push_changes                         # push, and the PR leaves draft
+    shell: "node .project-flow/scripts/guided/push-changes.mjs {{run.branch}}"
+
+  # Merge brings in what was pushed to the PR and the latest main, runs the full gate again, pushes
+  # and merges the PR; if anything fails, you are asked again, with the error.
+  - id: merge_approval
+    label: Merge
+    kind: changes
+    gaps: decide
+    pr_merge: full
+    ask:
+      question: Merge these changes?
+    retry_from: changes
+
+  - id: close_spec                           # the spec and its issues are done
+    shell: "node .project-flow/scripts/guided/close-spec.mjs {{inputs.spec}}"
+    env:
+      UNITS: "{{issues.output}}"

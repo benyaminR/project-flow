@@ -9,8 +9,12 @@ A YAML definition of a harness: the nodes to run and the deterministic rules for
 _Avoid_: Workflow, pipeline, profile
 
 **Guided flow**:
-The flow that comes with the app and takes work from an idea to a merged pull request, in one run.
+The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/` instead of starting, because the gates are the repo's own: the developer fills them in there and commits the copy. Its field takes a spec issue, by its link or its number, or a link to an open pull request a run opened, which opens that run; any other pull request is refused.
 _Avoid_: Default flow, main flow, wizard
+
+**Plan approval**:
+The approval of a plan before anything is built: an ask node with `kind: plan`, `retry_from` naming the node that makes the plan, and `plan:` naming its JSON file (`{ summary, issues: [{ id, title, body, depends_on }] }`). It shows what you get and the issues as a graph, and offers Yes (approve and start), Later (approve and start later; its output is `later`) and No, whose comment, about one issue or the whole plan, goes back to the plan, which is shown again.
+_Avoid_: Plan review, sign-off
 
 **Tester**:
 The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.

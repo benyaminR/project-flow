@@ -526,6 +526,11 @@ async function runNode(
     if (stopSignal.aborted || caller.deadline?.aborted) return interrupt()
     if (gateDeadline?.aborted) return fail(`timed out after ${timeout}`, `timed out after ${timeout}`)
     if (!result.ok) return fail(`check ${result.checkId} failed`, `check ${result.checkId} failed\n${result.failure}`)
+    // A green top-level gate checked the run branch as it is: items start from there, with whatever was brought in.
+    if (item === RUN_ITEM) {
+      state.lastGreen = runGit(state.worktree, 'rev-parse', 'HEAD')
+      return pass(`gate ${node.gate} passed · last green ${state.lastGreen.slice(0, 7)}`)
+    }
     return pass(`gate ${node.gate} passed`)
   }
   if ('merge' in node) {
@@ -772,7 +777,7 @@ function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree:
   }
   const [questionText, titleText, ...files] = texts
   // An approval is a yes or no question.
-  const options = node.retry_from === undefined ? rest.options : APPROVAL_OPTIONS
+  const options = node.retry_from === undefined ? rest.options : node.kind === 'plan' ? PLAN_APPROVAL_OPTIONS : APPROVAL_OPTIONS
   return { ok: true, questions: [{
     title: titleText, question: questionText, ...rest, ...options && { options }, ...files.length && { attachments: files.map(locate) },
   }] }
@@ -796,6 +801,27 @@ const APPROVAL_OPTIONS = [
   { label: 'Yes', explanation: 'The run goes on.' },
   { label: 'No', explanation: 'Say what to change: all of the work goes back, and you are asked again.' },
 ]
+
+/** What a plan approval offers: approve and start, approve and start later, or say what to change. */
+const PLAN_APPROVAL_OPTIONS = [
+  { label: 'Yes', explanation: 'Approve the plan and start the build.' },
+  { label: 'Later', explanation: 'Approve the plan; the build starts when you say so.' },
+  { label: 'No', explanation: 'Say what to change, in one issue or the whole plan: the plan is worked on again, and you are asked again.' },
+]
+
+/** The plan a plan approval shows, from its `plan` file. */
+function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, plan: unknown } | { ok: false, error: string } {
+  const rendered = render(node.plan!, scope)
+  if (!rendered.ok) return rendered
+  if (!existsSync(rendered.text)) return { ok: false, error: `there is no plan ${rendered.text}` }
+  try {
+    const plan = JSON.parse(readFileSync(rendered.text, 'utf8')) as { summary?: unknown, issues?: unknown }
+    if (typeof plan?.summary !== 'string' || !Array.isArray(plan.issues)) return { ok: false, error: `the plan ${rendered.text} needs a "summary" and a list of "issues"` }
+    return { ok: true, plan }
+  } catch (err) {
+    return { ok: false, error: `the plan ${rendered.text} is not valid JSON: ${(err as Error).message}` }
+  }
+}
 
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked,
  * or null for a question that can be skipped and was. */
@@ -921,6 +947,14 @@ async function runAsk(
       return fail(`not rendered · ${built.error}`, built.error)
     }
     if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
+    if (node.kind === 'plan') {
+      const plan = readPlan(node, scope)
+      if (!plan.ok) {
+        store.appendEvent({ item, node: node.id, n: at, mark: 'start', text: 'ask' })
+        return fail(`not rendered · ${plan.error}`, plan.error)
+      }
+      built.questions[0].plan = plan.plan
+    }
     if (node.pr_merge !== undefined) {
       built.questions[0].merge = { pr: await readPrUrl(buildPrTarget(state), process.env), error: merged?.error ?? null, offBecause: merged?.offBecause ?? null }
     }
@@ -966,6 +1000,10 @@ async function runAsk(
     if (first === 'Yes') {
       nodeState.output = 'Yes'
       return pass('approved')
+    }
+    if (node.kind === 'plan' && first === 'Later') {
+      nodeState.output = 'later'
+      return pass('approved · starts later')
     }
     // Anything but Yes is a No; the user's own words are its comment.
     let comment = answer.comment ?? (first === 'No' ? '' : String(first))

@@ -227,6 +227,8 @@ private final class Lines: @unchecked Sendable {
     if m.type == "error" { error = m.text }
     if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
+    // The first Start of the guided flow gave the repo its own copy, whose gates have to be filled in first.
+    if m.type == "flow-copied" { startErrors = [m.text ?? ""]; isStartingRun = false; if let repo = m.repo { listFlows(repo) } }
     // A start that passed the tool check goes on starting; one that failed it stops here.
     if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }

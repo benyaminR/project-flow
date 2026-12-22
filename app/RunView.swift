@@ -107,6 +107,8 @@ struct RunViewScreen: View {
         GapsView(helper: helper, repo: repo, run: run, open: gaps).id(gaps.id)
       } else if let approval = r.questions.first(where: { $0.kind == "changes" }) {
         MergeApprovalView(helper: helper, repo: repo, run: run, open: approval).id(approval.id)
+      } else if let plan = r.questions.first(where: { $0.kind == "plan" }) {
+        PlanApprovalView(helper: helper, repo: repo, run: run, open: plan).id(plan.id)
       } else if let changes = r.changes {
         ChangesAtWorkView(changes: changes)
       } else {

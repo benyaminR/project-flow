@@ -130,7 +130,17 @@ const github = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { prs
 const save = () => writeFileSync(file, JSON.stringify(github, null, 2))
 const flag = (name) => args[args.indexOf(name) + 1]
 const field = () => { const f = args[args.indexOf('-f') + 1]; return f.slice(f.indexOf('=') + 1) }
-if (args[0] === 'issue' && args[1] === 'view') console.log('A spec')
+const issues = github.issues ?? []
+// An issue GitHub holds is printed as JSON, or as its title for \`--jq .title\`; any other is 'A spec'.
+const viewed = issues.find((i) => i.number === Number(args[2]))
+if (args[0] === 'issue' && args[1] === 'view') console.log(!viewed ? 'A spec' : args.includes('--jq') ? viewed.title : JSON.stringify(viewed))
+if (args[0] === 'issue' && args[1] === 'list') console.log(JSON.stringify(issues.filter((i) => i.state === 'OPEN')))
+if (args[0] === 'issue' && args[1] === 'create') {
+  const number = Math.max(0, ...issues.map((i) => i.number)) + 1
+  github.issues = [...issues, { number, title: flag('--title'), body: flag('--body'), state: 'OPEN' }]
+  save()
+  console.log('https://github.com/example/stone/issues/' + number)
+}
 if (args[0] === 'pr' && args[1] === 'list') {
   console.log(JSON.stringify(github.prs.filter((pr) => pr.state === 'open' && pr.head === flag('--head')).map((pr) => ({ number: pr.number, url: 'https://github.com/example/stone/pull/' + pr.number }))))
 }
@@ -168,7 +178,7 @@ if (args[0] === 'api') {
 `
 
 /** What GitHub holds after a run, as the fake `gh` kept it. */
-interface GitHub { prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
+interface GitHub { issues?: { number: number, title: string, body: string, state: string }[], prs: { number: number, head: string, base: string, state: string, isDraft: boolean, title: string, body: string }[], comments: { id: number, pr: number, body: string }[], nextComment: number, closed?: number[] }
 const github = (repo: TestRepo): GitHub => JSON.parse(readFileSync(join(repo.home, 'github.json'), 'utf8')) as GitHub
 
 const STONE_DESCRIPTION = [
@@ -452,4 +462,197 @@ test('Merge in the Stone example brings in the latest master, merges the PR, clo
   assert.deepEqual(calls.filter((c) => c[1] === 'merge'), [['pr', 'merge', 'claude/project-stone-412', '--merge']])
   assert.equal(github(repo).prs[0].state, 'merged')
   assert.deepEqual([...new Set(github(repo).closed)].sort(), [101, 412])
+})
+
+const GUIDED = join(dirname(fileURLToPath(import.meta.url)), '..', 'guided')
+
+/** Copies a shipped folder into the repo, file by file. */
+function copyInto(repo: TestRepo, from: string, to: string): void {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    if (entry.isDirectory()) copyInto(repo, join(from, entry.name), join(to, entry.name))
+    else repo.write(join(to, entry.name), readFileSync(join(from, entry.name), 'utf8'))
+  }
+}
+
+/**
+ * The guided flow as a repo uses it: its own copy, with its gates filled in (each check passes) and
+ * committed, and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
+ * the first words of its prompt; the plan has two new issues, the second waiting for the first.
+ */
+function guidedRepo({ isFilledIn = true } = {}): TestRepo {
+  const repo = new TestRepo()
+  const h = repo.home
+  copyInto(repo, join(GUIDED, 'flows'), NAMES.flowsFolder)
+  copyInto(repo, join(GUIDED, 'scripts'), '.project-flow/scripts')
+  if (isFilledIn) repo.write(join(NAMES.flowsFolder, 'guided.yaml'), repo.read(join(NAMES.flowsFolder, 'guided.yaml')).replace(/run: 'echo "Fill in the gates.*$/gm, 'run: "true"'))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'the guided flow, with its gates')
+  repo.addRemote()
+  const bin = join(repo.claudeDir, 'bin')
+  writeFileSync(join(bin, 'gh'), FAKE_GH(h))
+  chmodSync(join(bin, 'gh'), 0o755)
+  writeFileSync(join(h, 'github.json'), JSON.stringify({
+    issues: [{ number: 40, title: 'Spec: export orders', body: 'Customers can export their orders as a CSV file.', state: 'OPEN' }],
+    prs: [], comments: [], nextComment: 1001,
+  }))
+  const plan = {
+    summary: 'Customers can export their orders as a CSV file.',
+    issues: [
+      { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] },
+      { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
+    ],
+  }
+  writeFileSync(join(h, 'agent.mjs'), `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const h = ${JSON.stringify(h)}
+const prompt = process.env.FAKE_CLAUDE_PROMPT
+const kind = prompt.split('\\n')[0]
+appendFileSync(h + '/sessions', kind + '\\n')
+if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
+  // A change asked for at the plan comes back to the same session, which knows where its plan is.
+  if (/^Make the plan/.test(kind)) writeFileSync(h + '/plan-path', prompt.match(/\`([^\`]*plan\\.json)\`/)[1])
+  const plan = PLAN
+  if (/Split the button/.test(prompt)) plan.issues.push({ id: 'icon', title: 'Export icon', body: 'An icon.', depends_on: ['button'] })
+  writeFileSync(readFileSync(h + '/plan-path', 'utf8'), JSON.stringify(plan))
+  console.log('Two issues: the CSV, then the button.')
+} else if (/^Implement issue #(\\d+)/.test(kind)) {
+  const n = kind.match(/#(\\d+)/)[1]
+  writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
+  console.log('implemented')
+} else if (/^Make the changes/.test(kind)) {
+  writeFileSync('charged-once.txt', 'one tap, one charge\\n')
+  console.log('## 1. Customers can be charged twice\\n\\nA test taps Order twice.')
+} else if (/^Check every finding/.test(kind)) {
+  writeFileSync(prompt.match(/\`([^\`]*findings\\.md)\`/)[1], '## Minor points\\n\\nNone.\\n')
+  console.log('<questions>\\n' + JSON.stringify([GAP]) + '\\n</questions>')
+} else if (/^Describe the change/.test(kind)) {
+  console.log(DESCRIPTION)
+} else {
+  console.log('Nothing to report.')
+}
+`.replace('PLAN', JSON.stringify(plan)).replace('GAP', JSON.stringify(STONE_GAP)).replace('DESCRIPTION', JSON.stringify(STONE_DESCRIPTION)))
+  repo.scriptClaude({ sessions: [{ run: `node ${join(h, 'agent.mjs')}` }] })
+  return repo
+}
+
+const GUIDED_RUN = 'guided-40'
+
+/** Answers a question of the guided run as the helper does: a file in its run home. */
+function answerGuided(repo: TestRepo, question: string, body: unknown): void {
+  const answers = join(repo.runHome(GUIDED_RUN), 'answers', 'run')
+  mkdirSync(answers, { recursive: true })
+  writeFileSync(join(answers, `${question}.json`), JSON.stringify(body))
+}
+
+const sessionsOf = (repo: TestRepo): string[] => existsSync(join(repo.home, 'sessions')) ? readFileSync(join(repo.home, 'sessions'), 'utf8').split('\n').filter(Boolean) : []
+
+test('the guided flow plans a spec without issues, shows the plan, and builds nothing before the approval', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+
+  const r = repo.cli('start', 'guided', '--spec', '40')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/approve_plan-1.json'))
+  assert.equal(asked.kind, 'plan')
+  assert.equal(asked.questions[0].plan.summary, 'Customers can export their orders as a CSV file.')
+  assert.deepEqual(asked.questions[0].plan.issues.map((i: { title: string }) => i.title), ['Orders as CSV', 'Export button'])
+  assert.deepEqual(sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' ')), ['Make the plan'])
+  assert.equal(github(repo).issues!.length, 1, 'no issue is created before the approval')
+})
+
+test('a change asked for at the plan goes back to the plan, which is shown again with the change', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['No'], comment: 'Export button: Split the button from its icon.' })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/approve_plan-2.json'))
+  assert.deepEqual(asked.questions[0].plan.issues.map((i: { title: string }) => i.title), ['Orders as CSV', 'Export button', 'Export icon'])
+  assert.equal(sessionsOf(repo).length, 2)
+  assert.equal(github(repo).issues!.length, 1, 'still nothing is created')
+})
+
+test('approved and started later, the guided flow waits to be started, then creates the issues with their dependencies', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Later'] })
+  const later = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(later.code, 4, later.stderr + later.stdout)
+  assert.equal(repo.runFileExists(GUIDED_RUN, 'questions/run/start_build-1.json'), true)
+  assert.equal(github(repo).issues!.length, 1)
+
+  answerGuided(repo, 'start_build-1', { answers: ['Start'] })
+  const started = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(started.code, 4, started.stderr + started.stdout)
+  const [, csv, button] = github(repo).issues!
+  assert.deepEqual([csv.number, csv.title, button.number, button.title], [41, 'Orders as CSV', 42, 'Export button'])
+  assert.match(csv.body, /## Parent\n\n#40/)
+  assert.match(csv.body, /## Blocked by\n\nNone/)
+  assert.match(button.body, /## Blocked by\n\n- #41/)
+})
+
+test('a small spec goes from the issue to a merged PR in the guided flow: the latest main and the gates before the first issue', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  const h = repo.home
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+  repo.pushToRemote('main', 'news.txt', 'news on main\n')
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const built = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(built.code, 4, built.stderr + built.stdout)
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.nodes.baseline.status, 'done')
+  assert.deepEqual(Object.keys(state.nodes.build.items).sort(), ['41', '42'])
+  const branch = 'project-flow/spec-40'
+  assert.equal(repo.git('show', `${branch}:issue-41.txt`), 'built on the latest main')
+  assert.equal(repo.git('show', `${branch}:issue-42.txt`), 'built on the latest main')
+  const events = repo.runFile(GUIDED_RUN, 'events.log')
+  assert.ok(events.indexOf('baseline#1') < events.indexOf('implement#1'), 'the gates run before the first issue')
+  assert.equal(github(repo).prs[0].isDraft, true)
+
+  answerGuided(repo, 'decide-1', { answers: ['Leave it as it is'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+  answerGuided(repo, 'merge_approval-1', { answers: ['Yes'] })
+  const merged = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(merged.code, 0, merged.stderr + merged.stdout)
+  assert.equal(github(repo).prs[0].state, 'merged')
+  assert.deepEqual([...new Set(github(repo).closed)].sort(), [40, 41, 42])
+  assert.equal(JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).status, 'finished')
+  assert.ok(readFileSync(join(h, 'gh.jsonl'), 'utf8').includes('"merge"'))
+})
+
+test('the guided flow as shipped stops at its first gate and says that its gates have to be filled in', { timeout: 120_000 }, () => {
+  const repo = guidedRepo({ isFilledIn: false })
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.reason, 'needs-you')
+  assert.equal(state.nodes.baseline.status, 'failed')
+  assert.match(state.nodes.baseline.failure, /Fill in the gates of \.project-flow\/flows\/guided\.yaml/)
+})
+
+test('the guided flow loads with its own prompts and scripts, and its dry run walks from the spec to the merge', { timeout: 120_000 }, () => {
+  const repo = guidedRepo()
+
+  const r = repo.cli('start', 'guided', '--spec', '40', '--dry-run')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, /RUN\s+run\s+read_spec/)
+  assert.match(r.stdout, /STUBBED\s+run\s+plan\s+agent prompt:\n\s+Make the plan for spec #40/)
+  assert.match(r.stdout, /STUBBED\s+run\s+approve_plan\s+ask: Build this plan\? · taken as approved/)
+  assert.match(r.stdout, /STUBBED\s+run\s+baseline\s+gate full/)
+  assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
+  assert.deepEqual(repo.claudeSessions(), [])
+  assert.equal(github(repo).issues!.length, 1)
 })
