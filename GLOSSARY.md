@@ -33,7 +33,7 @@ Something a run asks the user, either fixed in the flow or thought of by an agen
 _Avoid_: Prompt, dialog, request
 
 **Approval**:
-A yes or no question about work the run has made; a No says what to change and sends the work back.
+A yes or no question about work the run has made; a No says what to change and sends back all of the work or single items of it.
 _Avoid_: Sign-off, checkpoint, confirmation
 
 **Finding**:
@@ -47,6 +47,14 @@ _Avoid_: Issue, defect, violation
 **Minor point**:
 A finding that is real but not worth a decision; it is written down with the pull request and never asked about.
 _Avoid_: Nitpick, small gap, warning
+
+**Decision**:
+The user's answer to a gap: one of its options, or their own words. A skipped gap has no decision and stays open.
+_Avoid_: Resolution, verdict, choice
+
+**PR checklist**:
+The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and reads it back, so a decision made on GitHub counts too.
+_Avoid_: To-do list, task list
 
 **Flow error**:
 A rule of the flow file the loader refuses before anything runs; `start` prints every flow error and exits 2, and the run is refused.
@@ -117,7 +125,7 @@ The node a failing node sends work back to; it holds the budget of how many time
 _Avoid_: Attempt, retry step
 
 **Budget**:
-A retry target's `max_runs` (default 1): how many times it may run per item, shared by every failure that sends work back to it. Only charged runs count: an interrupted run, a run cut short by a usage limit and a run after the user answered No to an approval are uncharged, and resume gives a quarantined item a fresh budget.
+A retry target's `max_runs` (default 1): how many times it may run per item, shared by every failure that sends work back to it. Only charged runs count: an interrupted run, a run cut short by a usage limit and a run after the user sent work back from an approval are uncharged, and resume gives a quarantined item a fresh budget.
 _Avoid_: Retry count, attempts left
 
 **Last failure**:
