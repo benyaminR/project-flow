@@ -64,9 +64,19 @@ export function buildPreamble(worktree: string, { writesQuestions = false }: { w
 /** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
+/**
+ * An environment for the `claude` CLI: `env` without `ANTHROPIC_API_KEY`, as a key in the developer's
+ * shell would bill the API instead of their Claude subscription. Shells, gates and merges keep it.
+ */
+export function buildSessionEnv<Env extends NodeJS.ProcessEnv>(env: Env = process.env as Env): Env {
+  const sessionEnv = { ...env }
+  delete sessionEnv.ANTHROPIC_API_KEY
+  return sessionEnv
+}
+
 export class ClaudeCli implements SessionLauncher {
   readLoginProblem(): string | null {
-    const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
+    const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000, env: buildSessionEnv() })
     if (r.error) return `could not run claude auth status: ${r.error.message}`
     let isLoggedIn = false
     try {
@@ -88,7 +98,7 @@ export class ClaudeCli implements SessionLauncher {
       ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
-    const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
+    const env = { BASH_DEFAULT_TIMEOUT_MS, ...buildSessionEnv(), ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
     const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
     // A CLI that dies before its first stream-json line says why only here.
     const stderr = createWriteStream(join(logFolder, 'stderr.txt'))

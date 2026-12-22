@@ -148,6 +148,14 @@ _Avoid_: Server, daemon, backend
 A repo the user chose by one of its folders in the app; the helper keeps the list in `~/.project-flow/repos.json`, and the sidebar shows an added repo even before it has runs.
 _Avoid_: Project, saved repo
 
+**Start screen**:
+What the app shows with no run selected: "What do you want to build?", a repo, one of its flows with the flow's inputs as fields, and Start. A Start of something that already has a run opens that run.
+_Avoid_: New run form, launcher, home screen
+
+**Tool problem**:
+One of `node`, `git`, `gh` or `claude` missing or logged out in the developer's shell, said in one sentence with a command to copy and "Check again"; it keeps new runs from starting, never the runs already there from being looked at. Not a finding.
+_Avoid_: Missing dependency, setup error
+
 **Needs you**:
 What the helper says of a run only the user can move on: a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
 _Avoid_: Attention, alert, blocked

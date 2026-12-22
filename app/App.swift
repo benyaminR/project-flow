@@ -75,11 +75,12 @@ struct MainView: View {
     .onChange(of: helper.repos.map(\.id)) { showOpened() }
   }
 
-  /** Selects the run a clicked notification asks for, once the helper has sent the runs. */
+  /** Selects the run a clicked notification or a Start asks for, once the helper has sent the runs. A run
+   * just started may not be listed yet: it is selected all the same and shows once it is. */
   private func showOpened() {
     guard let opened = helper.opened, !helper.repos.isEmpty else { return }
     helper.opened = nil
-    if let repo = helper.repos.first(where: { $0.path == opened.repo && $0.runs.contains { $0.id == opened.run } }) {
+    if let repo = helper.repos.first(where: { $0.path == opened.repo }) {
       picked = Picked(repo: repo.id, run: opened.run)
     }
   }
@@ -118,16 +119,98 @@ struct Mark: View {
   }
 }
 
+/** "What do you want to build?": a repo, one of its flows, the flow's inputs as fields, and Start. */
 struct StartView: View {
   let helper: Helper; let choose: () -> Void
+  @State private var repo: String?; @State private var flow: String?; @State private var fields: [String: String] = [:]; @State private var flags: [String: Bool] = [:]
+  private var repos: [String] { helper.repos.compactMap(\.path) }
+  private var choice: FlowChoice? { repo.flatMap { helper.flows[$0] }?.first { $0.name == flow } }
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(helper.repos.isEmpty ? "What do you want to build first?" : "What do you want to build?").font(.system(size: 26, weight: .semibold))
-      if helper.isStarting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Finding Node in your shell…").foregroundStyle(.secondary) } }
-      else if helper.repos.isEmpty { Text("Choose a repo to start in.").foregroundStyle(.secondary) }
-      if let error = helper.error { Text(error).foregroundStyle(.orange) }
-      Button("Choose a repo…", systemImage: "folder", action: choose).controlSize(.large)
-    }.frame(maxWidth: 580, alignment: .leading).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        Text(helper.repos.isEmpty ? "What do you want to build first?" : "What do you want to build?").font(.system(size: 26, weight: .semibold))
+        if helper.isStarting { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Finding Node in your shell…").foregroundStyle(.secondary) } }
+        else if repos.isEmpty { Text("Choose a repo to start in.").foregroundStyle(.secondary) }
+        if let error = helper.error { Text(error).foregroundStyle(.orange) }
+        if let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() } }
+        HStack {
+          if !repos.isEmpty {
+            Picker("Repo", selection: $repo) { ForEach(repos, id: \.self) { Text(URL(filePath: $0).lastPathComponent).tag(Optional($0)) } }.fixedSize()
+          }
+          Button(repos.isEmpty ? "Choose a repo…" : "Add a repo…", systemImage: "folder", action: choose)
+        }
+        if let repo, let flows = helper.flows[repo] {
+          if flows.isEmpty { Text("This repo has no flows yet.").foregroundStyle(.secondary) }
+          else { Picker("Flow", selection: $flow) { ForEach(flows) { Text($0.name).tag(Optional($0.name)) } }.fixedSize() }
+        }
+        if let choice {
+          if !choice.errors.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("This flow has errors, so it can't start:").fontWeight(.medium)
+              ForEach(choice.errors, id: \.self) { Text("• \($0)").font(.callout).textSelection(.enabled) }
+            }.foregroundStyle(.orange)
+          }
+          ForEach(choice.inputs, id: \.name) { field in fieldView(field) }
+          ForEach(helper.startErrors, id: \.self) { Text($0).foregroundStyle(.orange) }
+          Button(helper.isStartingRun ? "Starting…" : "Start") { start(choice) }.controlSize(.large).keyboardShortcut(.defaultAction)
+            .disabled(!choice.errors.isEmpty || helper.isStartingRun || helper.isStarting)
+        }
+      }.frame(maxWidth: 580, alignment: .leading).padding(30).frame(maxWidth: .infinity)
+    }
+    .onAppear { repo = repo ?? repos.first; helper.checkTools(); if let repo { helper.listFlows(repo) } }
+    .onChange(of: repos) { if repo == nil { repo = repos.first } }
+    .onChange(of: repo) { flow = repo.flatMap { helper.flows[$0] }?.first?.name; helper.startErrors = []; if let repo { helper.listFlows(repo) } }
+    .onChange(of: helper.flows[repo ?? ""]) { if flow == nil { flow = helper.flows[repo ?? ""]?.first?.name } }
+    .onChange(of: flow) { fields = [:]; flags = [:]; helper.startErrors = [] }
+  }
+
+  @ViewBuilder private func fieldView(_ field: FlowField) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if field.isFlag {
+        Toggle(field.name, isOn: Binding(get: { flag(field) }, set: { flags[field.name] = $0 }))
+      } else {
+        Text(field.name).fontWeight(.medium)
+        TextField(field.default?.shown ?? "Required", text: Binding(get: { fields[field.name] ?? "" }, set: { fields[field.name] = $0 })).textFieldStyle(.roundedBorder)
+      }
+      if let description = field.description { Text(description).font(.callout).foregroundStyle(.secondary) }
+    }
+  }
+
+  /** A yes/no field as its toggle shows it: as the user set it, or else its default. */
+  private func flag(_ field: FlowField) -> Bool { flags[field.name] ?? (field.default == .flag(true)) }
+
+  /** Sends the fields as they are: an empty one takes the input's default, and the helper checks every one. */
+  private func start(_ choice: FlowChoice) {
+    guard let repo else { return }
+    var inputs: [String: Any] = [:]
+    for field in choice.inputs {
+      if field.isFlag { inputs[field.name] = flag(field) }
+      else if let text = fields[field.name], !text.isEmpty { inputs[field.name] = text }
+    }
+    helper.startRun(repo: repo, flow: choice.name, inputs: inputs)
+  }
+}
+
+/** A missing or logged-out tool in one sentence, a command to copy and "Check again". */
+struct ToolProblemView: View {
+  let problem: ToolProblem; let isChecking: Bool; let checkAgain: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(problem.sentence).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+      if let command = problem.command { CommandToCopy(command: command) }
+      Button("Check again", action: checkAgain).disabled(isChecking)
+    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.orange.opacity(0.08), in: .rect(cornerRadius: 10))
+  }
+}
+
+/** A command in monospace with a button that copies it. */
+struct CommandToCopy: View {
+  let command: String
+  var body: some View {
+    HStack {
+      Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+      Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) }.labelStyle(.iconOnly)
+    }.padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
   }
 }
 
@@ -137,12 +220,7 @@ struct HelperFailureView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(failure.sentence).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-      if let command = failure.command {
-        HStack {
-          Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-          Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) }.labelStyle(.iconOnly)
-        }.padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-      }
+      if let command = failure.command { CommandToCopy(command: command) }
       Button("Check again") { Task { await helper.start() } }.controlSize(.large).disabled(helper.isStarting)
     }.frame(maxWidth: 520, alignment: .leading).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
   }

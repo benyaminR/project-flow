@@ -15,10 +15,43 @@ struct RepoGroup: Decodable, Identifiable {
   var id: String { path ?? name }
 }
 
-private struct Message: Decodable { let type: String; let repos: [RepoGroup]?; let text: String?; let repo: String?; let id: String?; let line: String? }
+/** A default value of a flow's input: text, a number or a yes/no. */
+enum InputValue: Decodable, Hashable {
+  case text(String), number(Double), flag(Bool)
+  init(from decoder: Decoder) throws {
+    let c = try decoder.singleValueContainer()
+    if let b = try? c.decode(Bool.self) { self = .flag(b) } else if let n = try? c.decode(Double.self) { self = .number(n) } else { self = .text(try c.decode(String.self)) }
+  }
+  var shown: String {
+    switch self {
+    case .text(let t): t
+    case .number(let n): n == n.rounded() ? String(Int(n)) : String(n)
+    case .flag(let b): b ? "true" : "false"
+    }
+  }
+}
 
-/** A run to show, by its repo's path (null for an older run) and its id: the one a notification was clicked for. */
-struct Opened: Equatable { let repo: String?; let run: String }
+/** One input of a flow, as a field on the start screen. */
+struct FlowField: Decodable, Hashable {
+  let name, type: String; let description: String?; let `default`: InputValue?
+  var isFlag: Bool { type == "boolean" }
+}
+
+/** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
+struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inputs: [FlowField]; let errors: [String]; var id: String { name } }
+
+/** A run to show, by its repo's path (null for an older run) and its id: one a Start opened, new or
+ * already there, or one a notification was clicked for. Each opening is new, also of the same run again. */
+struct Opened: Equatable { let repo: String?; let run: String; let token = UUID() }
+
+/** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
+struct ToolProblem: Decodable, Equatable { let sentence: String; let command: String? }
+
+private struct Message: Decodable {
+  let type: String; let repos: [RepoGroup]?; let text: String?
+  let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
+  let id: String?; let line: String?
+}
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
 enum ShellEnvironment {
@@ -124,7 +157,15 @@ private final class Lines: @unchecked Sendable {
   var isGone = false
   /** The last thing the helper refused, such as a folder that is no repo. */
   var error: String?
-  /** The run a clicked notification asks to show, until the window has shown it. */
+  /** The flows of each repo the start screen asked about, by the repo's path. */
+  var flows: [String: [FlowChoice]] = [:]
+  /** Why the last Start was refused: flow errors or wrong inputs. */
+  var startErrors: [String] = []
+  /** A tool that is missing or logged out; it keeps new runs from starting, never the runs already there. */
+  var toolProblem: ToolProblem?
+  var isCheckingTools = false
+  var isStartingRun = false
+  /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
   var opened: Opened?
   @ObservationIgnored private var process: Process?
   @ObservationIgnored private var input: FileHandle?
@@ -170,6 +211,11 @@ private final class Lines: @unchecked Sendable {
     }
     if m.type == "needs-you", let id = m.id { notify(repo: m.repo, run: id, line: m.line ?? "") }
     if m.type == "error" { error = m.text }
+    if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
+    if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
+    // A start that passed the tool check goes on starting; one that failed it stops here.
+    if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
+    if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
   }
 
   /** The one notification for a run that started to need you; clicking it opens the app on that run. */
@@ -184,7 +230,7 @@ private final class Lines: @unchecked Sendable {
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
   }
 
-  func send(_ message: [String: String]) {
+  func send(_ message: [String: Any]) {
     guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
     try? input.write(contentsOf: data + Data([10]))
   }
@@ -201,4 +247,11 @@ private final class Lines: @unchecked Sendable {
   }
 
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }
+  func listFlows(_ repo: String) { send(["type": "list-flows", "repo": repo]) }
+  func checkTools() { isCheckingTools = true; send(["type": "check-tools"]) }
+  /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
+  func startRun(repo: String, flow: String, inputs: [String: Any]) {
+    startErrors = []; isStartingRun = true
+    send(["type": "start", "repo": repo, "flow": flow, "inputs": inputs])
+  }
 }
