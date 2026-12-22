@@ -11,6 +11,7 @@ import type { RecordedSession, FakeScript } from './fake-claude.ts'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow.js')
 const FAKE_CLAUDE = join(dirname(fileURLToPath(import.meta.url)), 'fake-claude.ts')
+const HELPER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'project-flow-helper.js')
 
 export interface CliResult { code: number | null, stdout: string, stderr: string }
 
@@ -34,6 +35,20 @@ export function isAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+/** The helper as the app runs it: one JSON message per line each way, over its stdin and stdout. */
+export interface LiveHelper {
+  child: ChildProcess
+  /** Sends one message, as the app would. */
+  send(message: unknown): void
+  /** Every message the helper sent so far, in order. */
+  messages(): Record<string, unknown>[]
+  /** The newest message so far that `check` accepts; waits for one that does. */
+  waitForMessage(what: string, check: (m: Record<string, unknown>) => boolean): Promise<Record<string, unknown>>
+  /** Resolves with the exit code once the helper has ended. */
+  exited: Promise<number | null>
+  stderr(): string
 }
 
 export class TestRepo {
@@ -140,6 +155,39 @@ export class TestRepo {
     child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d })
     const done = new Promise<CliResult>((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr })))
     return { child, done, stdout: () => stdout }
+  }
+
+  /** Starts the helper with this repo's HOME and PATH, as the app would, and extra environment such as a time zone. */
+  spawnHelper(env: NodeJS.ProcessEnv = {}): LiveHelper {
+    const child = spawn(process.execPath, ['--no-warnings', HELPER], { cwd: this.home, env: { ...this.cliEnv(), ...env } })
+    const received: Record<string, unknown>[] = []
+    let buffered = ''
+    let stderr = ''
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => {
+      buffered += d
+      const lines = buffered.split('\n')
+      buffered = lines.pop()!
+      for (const line of lines) if (line) received.push(JSON.parse(line) as Record<string, unknown>)
+    })
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d })
+    const exited = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)))
+    return {
+      child,
+      send: (message) => { child.stdin!.write(JSON.stringify(message) + '\n') },
+      messages: () => received,
+      async waitForMessage(what, check) {
+        try {
+          await waitFor(what, () => received.some(check))
+        } catch (err) {
+          // A helper left alive would keep the test process from ending.
+          child.kill('SIGKILL')
+          throw err
+        }
+        return received.findLast(check)!
+      },
+      exited,
+      stderr: () => stderr,
+    }
   }
 
   /**
