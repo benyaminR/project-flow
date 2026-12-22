@@ -2,15 +2,15 @@
 // reports. The orchestrator owns the simulator: it makes it, gives each session its device and state
 // folder, and cleans up after every session, also a killed one.
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { isAbsolute, join, normalize } from 'node:path'
 import type { AgentResult } from './agent.ts'
 import { runGit } from './git.ts'
 import { NAMES } from './names.ts'
 import type { Caller, RunContext } from './orchestrator.ts'
 import { readLastLines } from './shell.ts'
-import { isAlive, type CommandResult } from './supervisor.ts'
+import { claimFile, releaseClaim, type CommandResult } from './supervisor.ts'
 import { parseDuration, type TestNode } from './flow.ts'
 import { render } from './template.ts'
 
@@ -45,10 +45,10 @@ export interface Mismatch {
 
 export interface Box { x: number, y: number, width: number, height: number }
 
-/** One test path as the tester walked it; it passes only if every step passed. */
+/** One test path as the tester walked it; it passes only if every step passed and it has no mismatch. */
 export interface PathReport {
   id: string, title: string, result: StepResult, not_tested_because?: string, video?: string
-  steps: StepReport[], mismatches: Mismatch[], tool_problems: string[]
+  steps: StepReport[], mismatches: Mismatch[], tool_failures: string[]
 }
 
 export interface TestReport { paths: PathReport[] }
@@ -61,6 +61,9 @@ interface StartApp {
 
 /** How long the backend may take to answer its `ready` command. */
 const BACKEND_READY_MS = 120_000
+
+/** How long one try of the backend's `ready` command may take. */
+const READY_CHECK_MS = 10_000
 
 const TEST_DIR_ENV = `${NAMES.envPrefix}TEST_DIR`
 
@@ -104,7 +107,7 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
   "mismatches": [{ "step": 1, "kind": "does-not-work" | "differs-from-design" | "broken-on-the-way",
                    "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the design file, if any",
                    "where": { "app": { "x": 0, "y": 0, "width": 0, "height": 0 }, "design": { "x": 0, "y": 0, "width": 0, "height": 0 } } }],
-  "tool_problems": ["anything that was the tool's fault and not the app's"]
+  "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"]
 }`
 }
 
@@ -121,13 +124,20 @@ export async function runTester(
   const paths = kept.test_paths ?? []
   if (!paths.length) return skip(`nothing to test · ${kept.no_test_paths ?? 'no test paths were approved'}`)
 
+  // Rendered before anything starts, so that a prompt that can't be rendered fails the node at once.
+  const walkRendered = render(node.prompt, scope)
+  if (!walkRendered.ok) return fail(`not rendered · ${walkRendered.error}`, walkRendered.error)
+  const startRendered = render(node.startPrompt, scope)
+  if (!startRendered.ok) return fail(`not rendered · ${startRendered.error}`, startRendered.error)
+  const [walkPrompt, startPrompt] = [walkRendered.text, startRendered.text]
+
   const dir = join(run.runHome, 'tests', `${node.id}-${n}`)
   // Two runs testing at once would start their backends on the same port.
-  if (!await takeTesterLock(run.stopSignal, () => event('wait', 'another run is testing on this Mac · waiting until it is done'))) return interrupt()
+  if (!await takeTesterClaim(run.stopSignal, () => event('wait', 'another run is testing on this Mac · waiting until it is done'))) return interrupt()
   try {
     return await walkPaths()
   } finally {
-    releaseTesterLock()
+    releaseClaim(testerClaimPath())
   }
 
   async function walkPaths(): Promise<'done' | 'failed' | 'interrupted'> {
@@ -157,34 +167,72 @@ export async function runTester(
     })
   }
 
+  /** Boots the simulator and waits until it has booted; false if it didn't. */
+  async function bootSimulator(id: string): Promise<boolean> {
+    const booted = await tool('xcrun', ['simctl', 'boot', id])
+    if (booted.exitCode !== 0 || run.stopSignal.aborted) return false
+    return (await tool('xcrun', ['simctl', 'bootstatus', id])).exitCode === 0 && !run.stopSignal.aborted
+  }
+
+  /** The UDIDs of the simulators with this name, from `simctl list devices -j`. */
+  async function listSimulators(name: string): Promise<string[]> {
+    const listed = await tool('xcrun', ['simctl', 'list', 'devices', '-j'], { cwd: dir })
+    try {
+      const { devices } = JSON.parse(listed.stdout) as { devices: Record<string, { name: string, udid: string }[]> }
+      return Object.values(devices).flat().filter((d) => d.name === name).map((d) => d.udid)
+    } catch {
+      return []
+    }
+  }
+
+  /** Closes the app and stops `agent-device`'s daemon for one state folder. */
+  function closeAgentDevice(env: Record<string, string>): void {
+    cleanUp('agent-device', ['close'], env)
+    cleanUp('agent-device', ['daemon', 'stop', '--clean'], env)
+  }
+
   // A worktree of the run branch as it is, so that what the build makes never reaches the run branch.
   const appDir = join(dir, 'app')
-  runGit(state.worktree, 'worktree', 'add', '-q', '--detach', appDir, 'HEAD')
+  const simulatorName = `${NAMES.product} ${state.id}`
   let udid: string | undefined
   let backendRun: Promise<CommandResult> | undefined
   const backendStop = new AbortController()
   const reports: PathReport[] = []
   try {
+    // What an earlier attempt killed with the orchestrator left behind: its worktree and its simulator.
+    cleanUp('git', ['-C', state.worktree, 'worktree', 'remove', '--force', appDir])
+    cleanUp('git', ['-C', state.worktree, 'worktree', 'prune'])
+    for (const left of await listSimulators(simulatorName)) {
+      cleanUp('xcrun', ['simctl', 'shutdown', left])
+      cleanUp('xcrun', ['simctl', 'delete', left])
+    }
+    try {
+      runGit(state.worktree, 'worktree', 'add', '-q', '--detach', appDir, 'HEAD')
+    } catch (err) {
+      return finish(notTestedAll(paths, `no worktree of the run branch could be made for the build: ${(err as Error).message}`))
+    }
+
     // ---- The simulator: one iPhone on the newest installed iOS, in light mode.
     const runtimes = await tool('xcrun', ['simctl', 'list', 'runtimes', '-j'])
     const device = pickDevice(runtimes.stdout)
     if (device === null) return finish(notTestedAll(paths, 'no iOS simulator runtime with an iPhone is installed'))
-    const created = await tool('xcrun', ['simctl', 'create', `${NAMES.product} ${state.id}`, device.type, device.runtime])
+    const created = await tool('xcrun', ['simctl', 'create', simulatorName, device.type, device.runtime])
+    if (run.stopSignal.aborted) return interrupt()
+    if (created.exitCode !== 0 || !created.stdout.trim()) return finish(notTestedAll(paths, `the simulator could not be made: ${readLastLines(created.combined, 5)}`))
     udid = created.stdout.trim()
-    await tool('xcrun', ['simctl', 'boot', udid])
-    await tool('xcrun', ['simctl', 'bootstatus', udid])
-    await tool('xcrun', ['simctl', 'ui', udid, 'appearance', 'light'])
+    if (!await bootSimulator(udid)) return run.stopSignal.aborted ? interrupt() : finish(notTestedAll(paths, 'the simulator did not boot'))
+    const light = await tool('xcrun', ['simctl', 'ui', udid, 'appearance', 'light'])
+    if (light.exitCode !== 0) return finish(notTestedAll(paths, `the simulator could not be set to light mode: ${readLastLines(light.combined, 5)}`))
     event('start', `simulator ${udid} · ${device.type.split('.').at(-1)} · ${device.runtime.split('.').at(-1)}`)
 
     // ---- The app: the start session reads the test setup; the orchestrator builds and starts it.
-    const startPrompt = render(node.startPrompt, scope)
-    if (!startPrompt.ok) return fail(`not rendered · ${startPrompt.error}`, startPrompt.error)
-    const startSession = await launch(`${startPrompt.text}\n\n${START_APP_FORMAT(dir, run.repo)}`, appDir, { [TEST_DIR_ENV]: dir }, join(logFolder, 'start'))
+    const startSession = await launch(`${startPrompt}\n\n${START_APP_FORMAT(dir, run.repo)}`, appDir, { [TEST_DIR_ENV]: dir }, join(logFolder, 'start'))
     if (run.stopSignal.aborted) return interrupt()
     if (startSession.outcome !== 'success') return finish(notTestedAll(paths, `the session that reads the test setup ended with ${startSession.outcome}`))
     const start = readStartApp(join(dir, 'start.json'))
     if (!start.ok) return finish(notTestedAll(paths, start.error))
     for (const name of start.app.copy ?? []) {
+      if (isAbsolute(name) || normalize(name).startsWith('..')) return finish(notTestedAll(paths, `the git-ignored file ${name} the test setup names is not inside the repo`))
       const from = join(run.repo, name)
       if (!existsSync(from)) return finish(notTestedAll(paths, `the git-ignored file ${name} the test setup names is not in ${run.repo}`))
       cpSync(from, join(appDir, name), { recursive: true })
@@ -200,7 +248,7 @@ export async function runTester(
       for (;;) {
         if (run.stopSignal.aborted) return interrupt()
         if (hasEnded) return finish(notTestedAll(paths, `the backend stopped before it was ready: ${readLastLines((await backendRun).combined, 5)}`))
-        if (!start.app.ready || (await tool('sh', ['-c', start.app.ready])).exitCode === 0) break
+        if (!start.app.ready || (await tool('sh', ['-c', start.app.ready], { timeoutMs: READY_CHECK_MS })).exitCode === 0) break
         if (Date.now() > deadline) return finish(notTestedAll(paths, `the backend was not ready after ${BACKEND_READY_MS / 1000} s`))
         await new Promise((r) => setTimeout(r, 500))
       }
@@ -214,29 +262,33 @@ export async function runTester(
     if (run.stopSignal.aborted) return interrupt()
     if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
-    await tool('xcrun', ['simctl', 'install', udid, app])
+    const installed = await tool('xcrun', ['simctl', 'install', udid, app])
+    if (run.stopSignal.aborted) return interrupt()
+    if (installed.exitCode !== 0) return finish(notTestedAll(paths, `the app could not be installed on the simulator: ${readLastLines(installed.combined, 5)}`))
     event('start', `${start.app.bundle} installed`)
 
     // ---- A tap must arrive before the first path; a simulator that ignores touches is restarted once.
     /** Opens the app and taps the status bar, where a tap changes nothing on the path. */
     const tapsArrive = async (attempt: number): Promise<boolean> => {
-      const env = { AGENT_DEVICE_STATE_DIR: join(dir, `tap-check-${attempt}`), AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1' }
+      const env = agentDeviceEnv(join(dir, `tap-check-${attempt}`))
       try {
-        await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid!], { env })
+        const opened = await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid!], { env })
+        if (opened.exitCode !== 0) return false
         const tapped = await tool('agent-device', ['press', '10', '10'], { env })
-        return tapped.exitCode === 0
+        // The simulator from the trial that ignored touches said so: "no usable touchscreen HID service".
+        return tapped.exitCode === 0 && !/touchscreen/i.test(tapped.combined)
       } finally {
-        cleanUp('agent-device', ['close'], env)
-        cleanUp('agent-device', ['daemon', 'stop', '--clean'], env)
+        closeAgentDevice(env)
       }
     }
     if (!await tapsArrive(1)) {
       if (run.stopSignal.aborted) return interrupt()
       event('wait', 'a tap did not arrive · restarting the simulator')
       await tool('xcrun', ['simctl', 'shutdown', udid])
-      await tool('xcrun', ['simctl', 'boot', udid])
-      await tool('xcrun', ['simctl', 'bootstatus', udid])
-      if (!await tapsArrive(2)) return finish(notTestedAll(paths, 'taps don\'t arrive on the simulator, also after a restart'))
+      if (!await bootSimulator(udid) || !await tapsArrive(2)) {
+        if (run.stopSignal.aborted) return interrupt()
+        return finish(notTestedAll(paths, 'taps don\'t arrive on the simulator, also after a restart'))
+      }
     }
 
     // ---- The test paths, one session each, never beyond its path.
@@ -251,27 +303,35 @@ export async function runTester(
       const pathDir = join(dir, `path-${i + 1}`)
       const stateDir = join(pathDir, 'agent-device')
       mkdirSync(stateDir, { recursive: true })
-      const env = { AGENT_DEVICE_STATE_DIR: stateDir, AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1', [TEST_DIR_ENV]: pathDir }
+      const env = { ...agentDeviceEnv(stateDir), [TEST_DIR_ENV]: pathDir }
       const video = join(pathDir, 'video.mp4')
       event('start', `test path ${i + 1} of ${paths.length} · ${path.title}`)
       let session: AgentResult | undefined
+      let notStarted: string | undefined
+      // The second the recording began; a step's `started_at` is counted from it.
       let recordStart = 0
       try {
-        await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid], { env })
-        await tool('agent-device', ['record', 'start', video], { env })
-        recordStart = Date.now() / 1000
-        const prompt = render(node.prompt, scope)
-        if (!prompt.ok) return fail(`not rendered · ${prompt.error}`, prompt.error)
-        session = await launch(`${prompt.text}\n\n${buildWalkFacts(path, pathDir, udid, start.app.bundle, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
+        const opened = await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid], { env })
+        if (opened.exitCode !== 0) notStarted = `the app did not open: ${readLastLines(opened.combined, 5)}`
+        else {
+          const beforeRecord = Date.now() / 1000
+          const recording = await tool('agent-device', ['record', 'start', video], { env })
+          // The recording begins somewhere while `record start` runs: take the middle.
+          recordStart = (beforeRecord + Date.now() / 1000) / 2
+          if (recording.exitCode !== 0) notStarted = `the video could not be started: ${readLastLines(recording.combined, 5)}`
+          else session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, udid, start.app.bundle, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
+        }
       } finally {
         // Also after a killed session: the video is finished, and nothing of the tool keeps running.
         cleanUp('agent-device', ['record', 'stop'], env)
-        cleanUp('agent-device', ['close'], env)
-        cleanUp('agent-device', ['daemon', 'stop', '--clean'], env)
+        closeAgentDevice(env)
       }
       if (run.stopSignal.aborted) return interrupt()
-      const report = readPathReport(path, join(pathDir, 'report.json'), session, recordStart, pathDir)
-      reports.push({ ...report, video })
+      const report = notStarted === undefined ? readPathReport(path, pathDir, session, recordStart) : notTested(path, notStarted)
+      // A video that was never written can't be played, so the report names none.
+      if (existsSync(video)) report.video = video
+      else if (notStarted === undefined) report.tool_failures.push('the video was not written')
+      reports.push(report)
       event(report.result === 'passed' ? 'ok' : 'fail', `test path ${i + 1} · ${path.title} · ${report.result}`)
     }
     return finish(reports)
@@ -297,45 +357,27 @@ export async function runTester(
   }
 }
 
-const TESTER_LOCK_POLL_MS = 1_000
+const TESTER_CLAIM_POLL_MS = 1_000
 
-const testerLockPath = (): string => join(homedir(), NAMES.homeFolder, 'tester.lock')
+const testerClaimPath = (): string => join(homedir(), NAMES.homeFolder, 'tester-claim')
 
 /**
- * Takes the Mac's tester for this process, waiting while another live run holds it; a lock whose
+ * Claims the Mac's tester for this process, waiting while another live run holds it; a claim whose
  * process is dead is taken over. False if the run stopped while it waited.
  */
-async function takeTesterLock(stop: AbortSignal, onWait: () => void): Promise<boolean> {
-  const path = testerLockPath()
-  mkdirSync(dirname(path), { recursive: true })
+async function takeTesterClaim(stop: AbortSignal, onWait: () => void): Promise<boolean> {
   let hasWaited = false
   for (;;) {
-    try {
-      writeFileSync(path, String(process.pid), { flag: 'wx' })
-      return true
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-    }
-    const holder = Number(readFileSync(path, 'utf8').trim())
-    if (!(Number.isInteger(holder) && holder > 0 && isAlive(holder))) {
-      rmSync(path, { force: true })
-      continue
-    }
+    if (claimFile(testerClaimPath()).ok) return true
     if (!hasWaited) onWait()
     hasWaited = true
     if (stop.aborted) return false
-    await new Promise((r) => setTimeout(r, TESTER_LOCK_POLL_MS))
+    await new Promise((r) => setTimeout(r, TESTER_CLAIM_POLL_MS))
   }
 }
 
-function releaseTesterLock(): void {
-  const path = testerLockPath()
-  try {
-    if (Number(readFileSync(path, 'utf8').trim()) === process.pid) rmSync(path)
-  } catch {
-    // already gone
-  }
-}
+/** The environment of one `agent-device` state folder. */
+const agentDeviceEnv = (stateDir: string): Record<string, string> => ({ AGENT_DEVICE_STATE_DIR: stateDir, AGENT_DEVICE_NO_UPDATE_NOTIFIER: '1' })
 
 /** One iPhone on the newest installed iOS runtime, from `simctl list runtimes -j`; null if there is none. */
 function pickDevice(listed: string): { runtime: string, type: string } | null {
@@ -359,6 +401,9 @@ function pickDevice(listed: string): { runtime: string, type: string } | null {
   return null
 }
 
+/** What start.json must say, and how to name it when it doesn't. */
+const START_APP_REQUIRED = { build: 'how to build the app', app: 'where the build puts the app', bundle: 'the app\'s bundle id' }
+
 function readStartApp(file: string): { ok: true, app: StartApp } | { ok: false, error: string } {
   if (!existsSync(file)) return { ok: false, error: 'the session that reads the test setup wrote no start.json' }
   let app: StartApp
@@ -368,8 +413,8 @@ function readStartApp(file: string): { ok: true, app: StartApp } | { ok: false, 
     return { ok: false, error: `start.json is not JSON: ${(err as Error).message}` }
   }
   if (typeof app.missing === 'string' && app.missing.trim()) return { ok: false, error: `the test setup is missing something: ${app.missing}` }
-  for (const key of ['build', 'app', 'bundle'] as const) {
-    if (typeof app[key] !== 'string' || !app[key].trim()) return { ok: false, error: `the test setup doesn't say ${key === 'build' ? 'how to build the app' : key === 'app' ? 'where the build puts the app' : 'the app\'s bundle id'}` }
+  for (const [key, what] of Object.entries(START_APP_REQUIRED) as [keyof typeof START_APP_REQUIRED, string][]) {
+    if (typeof app[key] !== 'string' || !app[key].trim()) return { ok: false, error: `the test setup doesn't say ${what}` }
   }
   return { ok: true, app }
 }
@@ -381,7 +426,7 @@ function notTestedAll(paths: TestPath[], reason: string): PathReport[] {
 
 function notTested(path: TestPath, reason: string): PathReport {
   return {
-    id: path.id, title: path.title, result: 'not-tested', not_tested_because: reason, mismatches: [], tool_problems: [],
+    id: path.id, title: path.title, result: 'not-tested', not_tested_because: reason, mismatches: [], tool_failures: [],
     steps: path.steps.map((step, i) => ({ step: i + 1, do: step.do, see: step.see, result: 'not-tested', retried: false, not_tested_because: reason })),
   }
 }
@@ -396,11 +441,16 @@ function readDesigns(node: TestNode, scope: Record<string, unknown>): string[] {
 }
 
 const STEP_RESULTS: StepResult[] = ['passed', 'mismatch', 'not-tested']
+const MISMATCH_KINDS: Mismatch['kind'][] = ['does-not-work', 'differs-from-design', 'broken-on-the-way']
 
-/** The session's report on one test path, checked against the path: a step it doesn't report is not tested. */
-function readPathReport(path: TestPath, file: string, session: AgentResult | undefined, recordStart: number, pathDir: string): PathReport {
+/**
+ * The session's report on one test path, in `pathDir`, checked against the path: a step it doesn't
+ * report is not tested, and the path passes only if every step passed and nothing was seen broken.
+ */
+function readPathReport(path: TestPath, pathDir: string, session: AgentResult | undefined, recordStart: number): PathReport {
+  const file = join(pathDir, 'report.json')
   if (session?.outcome !== 'success' && !existsSync(file)) return notTested(path, `the session ended with ${session?.outcome ?? 'no session'} before it wrote its report`)
-  let raw: { steps?: Record<string, unknown>[], mismatches?: Record<string, unknown>[], tool_problems?: unknown[] }
+  let raw: { steps?: Record<string, unknown>[], mismatches?: Record<string, unknown>[], tool_failures?: unknown[] }
   try {
     raw = JSON.parse(readFileSync(file, 'utf8')) as typeof raw
   } catch {
@@ -417,14 +467,27 @@ function readPathReport(path: TestPath, file: string, session: AgentResult | und
       ...Number.isFinite(startedAt) && startedAt > 0 && { video_at: Math.max(0, Math.round((startedAt - recordStart) * 10) / 10) },
     }
   })
-  const mismatches = (raw.mismatches ?? []).map((m) => ({
-    ...m,
-    ...typeof m.screenshot === 'string' && m.screenshot && { screenshot: isAbsolute(m.screenshot) ? m.screenshot : join(pathDir, m.screenshot) },
-  }) as unknown as Mismatch)
-  const result: StepResult = steps.every((s) => s.result === 'passed') ? 'passed' : steps.some((s) => s.result === 'mismatch') ? 'mismatch' : 'not-tested'
+  const mismatches = (raw.mismatches ?? []).map((m): Mismatch => {
+    const screenshot = typeof m.screenshot === 'string' && m.screenshot ? (isAbsolute(m.screenshot) ? m.screenshot : join(pathDir, m.screenshot)) : undefined
+    const where = (m.where ?? {}) as { app?: unknown, design?: unknown }
+    return {
+      step: Number(m.step), kind: MISMATCH_KINDS.includes(m.kind as Mismatch['kind']) ? m.kind as Mismatch['kind'] : 'does-not-work',
+      expected: String(m.expected ?? ''), seen: String(m.seen ?? ''),
+      ...screenshot !== undefined && existsSync(screenshot) && { screenshot },
+      ...typeof m.design === 'string' && m.design && { design: m.design },
+      ...(isBox(where.app) || isBox(where.design)) && { where: { ...isBox(where.app) && { app: where.app }, ...isBox(where.design) && { design: where.design } } },
+    }
+  })
+  const result: StepResult = steps.some((s) => s.result === 'mismatch') || mismatches.length ? 'mismatch'
+    : steps.every((s) => s.result === 'passed') ? 'passed' : 'not-tested'
   return {
     id: path.id, title: path.title, result, steps, mismatches,
-    tool_problems: (raw.tool_problems ?? []).map(String),
+    tool_failures: (raw.tool_failures ?? []).map(String),
     ...result === 'not-tested' && { not_tested_because: steps.find((s) => s.not_tested_because)?.not_tested_because },
   }
+}
+
+function isBox(value: unknown): value is Box {
+  const box = value as Box | null
+  return typeof box === 'object' && box !== null && ['x', 'y', 'width', 'height'].every((key) => Number.isFinite(box[key as keyof Box]))
 }

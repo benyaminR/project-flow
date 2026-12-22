@@ -1,8 +1,9 @@
 Read the test setup of this repo, `.project-flow/test-setup.md`, and say how to start the app of
 `{{run.branch}}` on this Mac, so that a tester can walk its test paths on an iOS simulator.
 
-This worktree is the run branch as it is. Read the test setup and the repo, and write down, as
-commands run from the repo root:
+This worktree is the run branch as it is, fresh from git: nothing is installed in it, so the build
+command installs the dependencies first, such as `npm ci` and `pod install`. Read the test setup and
+the repo, and write down, as commands run from the repo root:
 
 - **The git-ignored files** the test setup names, such as `.env`: they are copied in from the
   developer's checkout before anything runs.
