@@ -53,8 +53,16 @@ The user's answer to a gap: one of its options, or their own words. A skipped ga
 _Avoid_: Resolution, verdict, choice
 
 **PR checklist**:
-The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and reads it back, so a decision made on GitHub counts too.
+The list of gaps in the pull request's description, one box per gap with its decision under it; project-flow writes it and never reads it back.
 _Avoid_: To-do list, task list
+
+**First comment**:
+The pull request's first comment, written for the agent that settles the gaps: each gap's evidence under its number, the minor points, the disproved findings and the full reports, folded; it continues in further comments when it is too long for GitHub.
+_Avoid_: Details comment, report comment
+
+**Merge Danger**:
+The part of the pull request's description that says whether the merge can be undone with one revert (its door) and what it could affect if it is wrong (its blast radius).
+_Avoid_: Risk, impact
 
 **Flow error**:
 A rule of the flow file the loader refuses before anything runs; `start` prints every flow error and exits 2, and the run is refused.
