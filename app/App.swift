@@ -166,6 +166,7 @@ struct StartView: View {
           }
           ForEach(choice.inputs, id: \.name) { field in fieldView(field) }
           ForEach(helper.startErrors, id: \.self) { Text($0).foregroundStyle(.orange) }
+          if let note = helper.startNote { Text(note).foregroundStyle(.secondary).textSelection(.enabled) }
           Button(helper.isStartingRun ? "Starting…" : "Start") { start(choice) }.controlSize(.large).keyboardShortcut(.defaultAction)
             .disabled(!choice.errors.isEmpty || helper.isStartingRun || helper.isStarting)
         }
@@ -173,9 +174,9 @@ struct StartView: View {
     }
     .onAppear { repo = repo ?? repos.first; helper.checkTools(); if let repo { helper.listFlows(repo) } }
     .onChange(of: repos) { if repo == nil { repo = repos.first } }
-    .onChange(of: repo) { flow = repo.flatMap { helper.flows[$0] }?.first?.name; helper.startErrors = []; if let repo { helper.listFlows(repo) } }
+    .onChange(of: repo) { flow = repo.flatMap { helper.flows[$0] }?.first?.name; helper.startErrors = []; helper.startNote = nil; if let repo { helper.listFlows(repo) } }
     .onChange(of: helper.flows[repo ?? ""]) { if flow == nil { flow = helper.flows[repo ?? ""]?.first?.name } }
-    .onChange(of: flow) { fields = [:]; flags = [:]; helper.startErrors = [] }
+    .onChange(of: flow) { fields = [:]; flags = [:]; helper.startErrors = []; helper.startNote = nil }
   }
 
   @ViewBuilder private func fieldView(_ field: FlowField) -> some View {

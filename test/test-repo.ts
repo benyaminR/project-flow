@@ -117,6 +117,7 @@ fi
 if [ -f '${join(d, 'gh-cut-off')}' ]; then echo 'error connecting to api.github.com' >&2; exit 1; fi
 if [ "$1 $2" = "pr view" ]; then
   case "$*" in *"--json url"*) echo 'https://github.com/example/project/pull/7'; exit 0 ;; esac
+  case "$*" in *"--json headRefName,state"*) printf '{"headRefName":"%s","state":"%s"}\n' "$(cat '${join(d, 'pr-head')}' 2>/dev/null || echo someone/else)" "$(cat '${join(d, 'pr-state')}' 2>/dev/null || echo OPEN)"; exit 0 ;; esac
   case "$*" in *"--json state"*) if [ -f '${join(d, 'pr-state')}' ]; then cat '${join(d, 'pr-state')}'; else echo OPEN; fi; exit 0 ;; esac
   if [ -f '${join(d, 'pr-body.md')}' ]; then cat '${join(d, 'pr-body.md')}'; echo; exit 0; fi
   echo "no pull requests found for branch $3" >&2; exit 1
@@ -151,6 +152,11 @@ exit 0
   /** The pull request's state on the fake GitHub, as `pr view --json state` says it: OPEN, MERGED or CLOSED. */
   setPrState(state: string): void {
     writeFileSync(join(this.claudeDir, 'pr-state'), `${state}\n`)
+  }
+
+  /** The branch the fake GitHub's pull request was opened from. */
+  setPrHead(branch: string): void {
+    writeFileSync(join(this.claudeDir, 'pr-head'), branch)
   }
 
   /** The merge methods the fake GitHub allows for the repo. */

@@ -216,6 +216,27 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
   return { width: Math.max(0, columns.length * (BOX.width + GAP.x) - GAP.x), height, items: viewItems, edges, focus }
 }
 
+/** One issue of a plan, as the plan file has it. */
+interface PlanIssue { id: string | number, title: string, depends_on?: (string | number)[] }
+
+/** A plan's issues as a graph of named boxes, laid out as the items of a for-each are: none has run yet. */
+function layOutPlan(issues: PlanIssue[]): ViewGraph {
+  const items: Record<string, ItemState> = {}
+  for (const issue of issues) {
+    items[String(issue.id)] = { status: 'pending', dependsOn: (issue.depends_on ?? []).map(String), fields: { title: issue.title }, branch: '', worktree: '', nodes: {} }
+  }
+  return layOutGraph({ id: 'plan', for_each: '', nodes: [] }, items, '', [])
+}
+
+/** A plan approval's question with its plan's issues laid out as a graph, ready to draw. */
+function addPlanGraph(question: OpenQuestion): OpenQuestion {
+  if (question.kind !== 'plan') return question
+  return { ...question, questions: question.questions.map((q) => {
+    const plan = q.plan as { issues?: PlanIssue[] } | undefined
+    return plan?.issues ? { ...q, plan: { ...plan, graph: layOutPlan(plan.issues) } } : q
+  }) }
+}
+
 /** The run's events, for how long each node ran. */
 function readEvents(runHome: string): ParsedRunEvent[] {
   const path = join(runHome, 'events.log')
@@ -291,7 +312,7 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   const block = pickForEach(flow, state)
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
-  const questions = readOpenQuestions(runHome, state)
+  const questions = readOpenQuestions(runHome, state).map(addPlanGraph)
   const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
   // While the changes are made, nothing needs you until they are ready to merge.
   const described = changes === null ? describeRun(state, flow, items, questions)

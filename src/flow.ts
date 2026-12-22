@@ -55,9 +55,12 @@ export interface AskNode extends NodeCommon {
   ask: AskQuestion | string
   /**
    * What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a
-   * time; `changes` is the merge approval of the changes made for the gaps of the ask its `gaps` names.
+   * time; `changes` is the merge approval of the changes made for the gaps of the ask its `gaps` names;
+   * `plan` approves the plan its `plan` file holds, to start the build now or later.
    */
-  kind?: 'gaps' | 'changes'
+  kind?: 'gaps' | 'changes' | 'plan'
+  /** For `kind: plan`: the JSON file with the plan, `{ summary, issues: [{ id, number?, title, body, depends_on }] }`. */
+  plan?: string
   /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
   pr_checklist?: boolean
   /** For `kind: changes`: the earlier top-level ask of gaps whose decisions the changes made. */
@@ -131,7 +134,7 @@ const NODE_KEYS: Record<string, string[]> = {
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -304,9 +307,12 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'ask') checkAsk(node.ask, label)
-    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps' && node.kind !== 'changes') errors.push(`${label}: kind must be gaps or changes`)
+    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps' && node.kind !== 'changes' && node.kind !== 'plan') errors.push(`${label}: kind must be gaps, changes or plan`)
     else if (type === 'ask' && node.kind === 'gaps' && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question`)
     else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a merge approval is an approval: one fixed question with retry_from naming the node that makes the changes`)
+    else if (type === 'ask' && node.kind === 'plan' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a plan approval is an approval: one fixed question with retry_from naming the node that makes the plan`)
+    if (type === 'ask' && node.kind === 'plan' && typeof node.plan !== 'string') errors.push(`${label}: an ask with kind plan needs plan, the JSON file that holds the plan`)
+    else if (type === 'ask' && node.plan !== undefined && node.kind !== 'plan') errors.push(`${label}: only an ask with kind plan has plan`)
     if (type === 'ask' && node.kind === 'changes' && typeof node.gaps !== 'string') errors.push(`${label}: an ask with kind changes needs gaps, naming the ask whose decisions the changes made`)
     else if (type === 'ask' && node.gaps !== undefined && node.kind !== 'changes') errors.push(`${label}: only an ask with kind changes has gaps`)
     if (type === 'ask' && node.pr_merge !== undefined) {
@@ -611,6 +617,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     else if (isMap(node.ask)) {
       for (const value of [node.ask.question, node.ask.title, ...Array.isArray(node.ask.show) ? node.ask.show : []]) check(value, label, RUN_FIELDS, earlier, forEach)
     }
+    check(node.plan, label, RUN_FIELDS, earlier, forEach)
     for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
   }
   check(doc.base, '"base"', ['id'], new Set())

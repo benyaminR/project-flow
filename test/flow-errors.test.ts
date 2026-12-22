@@ -792,12 +792,27 @@ nodes:
 `, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
 })
 
-test('an ask\'s kind names what its questions are, and only gaps and changes are known', () => {
+test('an ask\'s kind names what its questions are, and only gaps, changes and plan are known', () => {
   assertRefused(`
 run_branch: pf/bad
 nodes:
-  - { id: a, ask: { question: "Which one?" }, kind: plan }
-`, /node "a": kind must be gaps/)
+  - { id: a, ask: { question: "Which one?" }, kind: report }
+`, /node "a": kind must be gaps, changes or plan/)
+})
+
+test('a plan approval is an approval with the file of its plan, and only it has a plan file', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Build this plan?" }, kind: plan, plan: plan.json }
+  - { id: b, ask: { question: "Which one?" }, plan: plan.json }
+`, /node "a": a plan approval is an approval[\s\S]*node "b": only an ask with kind plan has plan/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: write, agent: Write the plan. }
+  - { id: a, ask: { question: "Build this plan?" }, kind: plan, retry_from: write }
+`, /node "a": an ask with kind plan needs plan, the JSON file that holds the plan/)
 })
 
 test('an ask of gaps shows a list an earlier agent wrote, never one fixed question', () => {

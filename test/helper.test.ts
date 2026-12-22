@@ -270,14 +270,50 @@ nodes:
 
   assert.equal(listed.repo, repo.dir)
   const flows = listed.flows as FlowChoice[]
-  assert.deepEqual(flows.map((f) => f.name), ['broken', 'build'])
-  assert.deepEqual(flows[1], { name: 'build', errors: [], inputs: [
+  assert.deepEqual(flows.map((f) => f.name), ['guided', 'broken', 'build'])
+  assert.deepEqual(flows[2], { name: 'build', errors: [], inputs: [
     { name: 'spec', type: 'number', description: 'The spec issue to build', default: null },
     { name: 'model', type: 'string', description: null, default: 'opus' },
     { name: 'draft', type: 'boolean', description: 'Open the PR as a draft', default: true },
   ] })
-  assert.deepEqual(flows[0].inputs, [])
-  assert.ok(flows[0].errors.length > 0, `no flow errors in ${JSON.stringify(flows[0])}`)
+  assert.deepEqual(flows[1].inputs, [])
+  assert.ok(flows[1].errors.length > 0, `no flow errors in ${JSON.stringify(flows[1])}`)
+  await endHelper(helper)
+})
+
+test('the guided flow is offered first, as the default, also in a repo that has no copy of it yet', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'list-flows', repo: repo.dir })
+  const listed = await helper.waitForMessage('the flows', (m) => m.type === 'flows')
+
+  assert.deepEqual(listed.flows, [{ name: 'guided', errors: [], inputs: [
+    { name: 'spec', type: 'number', description: 'The spec issue to build: its link or its number', default: null },
+  ] }])
+  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder)), false, 'listing copies nothing')
+  await endHelper(helper)
+})
+
+test('the first Start of the guided flow in a repo gives the repo its own copy, says that its gates have to be filled in there, and starts nothing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: '40' } })
+  const copied = await helper.waitForMessage('the copy', (m) => m.type === 'flow-copied')
+
+  const path = join(repo.dir, NAMES.flowsFolder, 'guided.yaml')
+  assert.deepEqual(copied, {
+    type: 'flow-copied', repo: repo.dir, flow: 'guided', path,
+    text: 'This repo now has its own copy of the guided flow, in .project-flow/. Fill in its gates in .project-flow/flows/guided.yaml with your repo\'s checks, commit the copy, then start again.',
+  })
+  assert.match(readFileSync(path, 'utf8'), /Fill in the gates/)
+  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided', 'plan.md')), true)
+  assert.equal(existsSync(join(repo.dir, '.project-flow', 'scripts', 'guided', 'create-issues.mjs')), true)
+  assert.equal(existsSync(repo.runHome('guided-40')), false, 'nothing started')
+  assert.equal(helper.messages().some((m) => m.type === 'opened'), false)
   await endHelper(helper)
 })
 
@@ -305,6 +341,85 @@ nodes:
   assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello-ada' })
   assert.deepEqual(findGroup(runs, repo.dir)!.runs.map((r) => r.id), ['hello-ada'])
   assert.equal(readFileSync(join(repo.home, 'greeted'), 'utf8'), 'hi ada\n')
+  await endHelper(helper)
+})
+
+test('the start screen recognises a link to a spec issue as its number', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+inputs:
+  spec:
+    type: number
+run_branch: pf/hello
+nodes:
+  - id: greet
+    shell: echo "{{inputs.spec}}" > "$HOME/spec"
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'hello', inputs: { spec: ' https://github.com/example/project/issues/78 ' } })
+  const opened = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+
+  assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello-78' })
+  await waitFor('the run to finish', () => existsSync(join(repo.home, 'spec')))
+  assert.equal(readFileSync(join(repo.home, 'spec'), 'utf8'), '78\n')
+  await endHelper(helper)
+})
+
+test('a link to an issue or a PR of another repo is refused in one sentence, and starts nothing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/someone/else/issues/78' } })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
+
+  assert.deepEqual(refused.errors, ['This link is to someone/else, but this repo is example/project. Paste a link of example/project, or choose its repo.'])
+  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided.yaml')), false)
+  assert.equal(helper.messages().some((m) => m.type === 'opened' || m.type === 'flow-copied'), false)
+  await endHelper(helper)
+})
+
+test('a link to an open PR that a run opened opens that run, and starts nothing',{ timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const events = repo.runFile('hello', 'events.log')
+  repo.setPrHead('pf/hello')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  const opened = await helper.waitForMessage('the run to open', (m) => m.type === 'opened')
+
+  assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello' })
+  assert.equal(repo.runFile('hello', 'events.log'), events)
+  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided.yaml')), false)
+  await endHelper(helper)
+})
+
+test('a link to a PR no run opened, or to one that is no longer open, is refused in one sentence', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', FLOW)
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  repo.setPrHead('someone/else')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  const other = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
+
+  assert.deepEqual(other.errors, ['This pull request wasn\'t opened by a run of project-flow, so there is nothing to continue. Start from its spec issue instead.'])
+
+  repo.setPrHead('pf/hello')
+  repo.setPrState('MERGED')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { spec: 'https://github.com/example/project/pull/7' } })
+  const closed = await helper.waitForMessage('the second refusal', (m) => m.type === 'start-refused' && m !== other)
+
+  assert.deepEqual(closed.errors, ['This pull request is no longer open. Start from a spec issue instead.'])
+  assert.equal(helper.messages().some((m) => m.type === 'opened' || m.type === 'flow-copied'), false)
   await endHelper(helper)
 })
 
@@ -1588,5 +1703,54 @@ test('a PR closed on GitHub while the run waits at the merge stops the run, whic
   const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
   assert.equal(view.sentence, 'Stopped: the pull request was closed on GitHub.')
   assert.ok(repo.exists('README.md'))
+  await endHelper(helper)
+})
+
+test('a run at its plan approval shows what you get and the plan\'s issues as a graph, and Later is sent without a comment', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', `
+run_branch: pf/plan
+nodes:
+  - id: write_plan
+    agent: Write the plan.
+  - id: approve_plan
+    label: Approve the plan
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: write_plan
+`)
+  const plan = {
+    summary: 'You can export your orders as a CSV file.',
+    issues: [
+      { id: 'csv', title: 'Orders as CSV', body: 'The CSV.', depends_on: [] },
+      { id: 'button', title: 'Export button', body: 'The button.', depends_on: ['csv'] },
+      { id: 'help', title: 'Help page', body: 'The help.', depends_on: [] },
+    ],
+  }
+  repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
+  assert.equal(repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 4)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'show-run', repo: repo.dir, run: 'plan' })
+  const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+
+  const [asked] = view.questions as { kind: string, questions: { plan: { summary: string, graph: ViewGraph } }[] }[]
+  assert.equal(asked.kind, 'plan')
+  const shown = asked.questions[0].plan
+  assert.equal(shown.summary, 'You can export your orders as a CSV file.')
+  const box = (title: string): ViewItem => shown.graph.items.find((i) => i.title === title)!
+  assert.deepEqual(shown.graph.items.map((i) => i.title).sort(), ['Export button', 'Help page', 'Orders as CSV'])
+  assert.ok(box('Export button').x > box('Orders as CSV').x, 'an issue stands right of what it waits for')
+  assert.equal(box('Help page').x, box('Orders as CSV').x, 'issues that wait for nothing start the graph')
+  assert.deepEqual(shown.graph.edges.map((e) => [e.from, e.to]), [['csv', 'button']])
+  assert.deepEqual(box('Export button').waitsFor, ['Orders as CSV'])
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'plan', question: 'run/approve_plan-1', answers: ['Later'] })
+  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+
+  assert.equal(JSON.parse(repo.runFile('plan', 'state.json')).nodes.approve_plan.output, 'later')
   await endHelper(helper)
 })
