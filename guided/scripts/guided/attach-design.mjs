@@ -11,13 +11,13 @@ if (!planPath || !designPath) {
 }
 
 const plan = JSON.parse(readFileSync(planPath, 'utf8'))
-const changed = plan.screens ?? []
-if (!changed.length || !existsSync(designPath)) {
-  console.log('no design: the plan changes no screen')
-  process.exit(0)
-}
-const design = JSON.parse(readFileSync(designPath, 'utf8'))
-const screens = (design.screens ?? []).filter((screen) => changed.some((c) => c.id === screen.id))
-writeFileSync(`${planPath}.tmp`, JSON.stringify({ ...plan, design: { ...design, screens } }, null, 2) + '\n')
+// A design left on a plan that was written again would be shown, though it may no longer fit.
+delete plan.design
+const changedScreens = plan.screens ?? []
+const design = changedScreens.length && existsSync(designPath) ? JSON.parse(readFileSync(designPath, 'utf8')) : null
+const screens = (design?.screens ?? []).filter((screen) => changedScreens.some((c) => c.id === screen.id))
+writeFileSync(`${planPath}.tmp`, JSON.stringify(design ? { ...plan, design: { ...design, screens } } : plan, null, 2) + '\n')
 renameSync(`${planPath}.tmp`, planPath)
-console.log(`a design for ${screens.length} of ${changed.length} screens`)
+if (!changedScreens.length) console.log('no design: the plan changes no screen')
+else if (!design) console.log(`no design: none is kept for the ${changedScreens.length} screens`)
+else console.log(`a design for ${screens.length} of ${changedScreens.length} screens`)

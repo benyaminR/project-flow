@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
@@ -12,7 +12,7 @@ import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl, type ChecklistGap } from './checklist.ts'
-import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
+import { MAX_QUESTION_CORRECTIONS, buildCorrection, isKeptInRunHome, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
 import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
@@ -839,7 +839,7 @@ const PLAN_APPROVAL_OPTIONS = [
 ]
 
 /** The plan a plan approval shows, from its `plan` file. */
-function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, plan: unknown } | { ok: false, error: string } {
+function readPlan(node: AskNode, scope: Record<string, unknown>, runHome: string): { ok: true, plan: unknown } | { ok: false, error: string } {
   const rendered = render(node.plan!, scope)
   if (!rendered.ok) return rendered
   if (!existsSync(rendered.text)) return { ok: false, error: `there is no plan ${rendered.text}` }
@@ -861,7 +861,7 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
       const remote = findRemoteBackend(setup.text)
       if (remote !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${remote}` }
     }
-    const designError = findDesignError((plan as { design?: unknown }).design, String((scope.run as { home: string }).home))
+    const designError = findDesignError((plan as { design?: unknown }).design, runHome)
     if (designError !== null) return { ok: false, error: `the plan ${rendered.text}: ${designError}` }
     return { ok: true, plan }
   } catch (err) {
@@ -881,8 +881,7 @@ function findDesignError(design: unknown, runHome: string): string | null {
     if (typeof screen !== 'object' || screen === null || typeof screen.id !== 'string' || typeof screen.title !== 'string') return `screen ${i + 1} of the design needs an "id" and a "title"`
     if (screen.file === null || screen.file === undefined) continue
     const file = String(screen.file)
-    const where = relative(runHome, file)
-    if (!isAbsolute(file) || where.startsWith('..') || isAbsolute(where)) return `the design of ${screen.title} is not kept in the run home: ${file}`
+    if (!isKeptInRunHome(file, runHome)) return `the design of ${screen.title} is not kept in the run home: ${file}`
     if (!existsSync(file)) return `the design of ${screen.title} is not there: ${file}`
   }
   return null
@@ -1105,7 +1104,7 @@ async function runAsk(
     }
     if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
     if (node.kind === 'plan') {
-      const plan = readPlan(node, scope)
+      const plan = readPlan(node, scope, runHome)
       if (!plan.ok) {
         store.appendEvent({ item, node: node.id, n: at, mark: 'start', text: 'ask' })
         return fail(`not rendered · ${plan.error}`, plan.error)

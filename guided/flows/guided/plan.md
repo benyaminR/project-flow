@@ -74,8 +74,8 @@ test paths with the plan.
    how the app looks today. But a design the user already gave counts, and they are not asked again:
    a design attached at the start, such as an image or a web page in the file or link they started
    from, or attached to an answer, and a prototype they picked while you planned. Copy each such file
-   into `{{run.home}}/designs/`, never into the repo, and write `{{run.home}}/design.json` with one
-   entry per screen it shows:
+   into `{{run.home}}/designs/`, never into the repo, and write `{{run.home}}/design.json` with each
+   screen it shows:
 
    ```json
    { "screens": [{ "id": "orders", "title": "Orders", "file": "{{run.home}}/designs/orders.html", "from": "attached" }] }
@@ -83,7 +83,7 @@ test paths with the plan.
 
    `file` is the file's full path in the run home, and `from` is `attached`, or `picked` for a
    prototype picked while planning. Leave out the screens it doesn't show: the run asks about them.
-   Keep the entries that are already in `design.json`, unless the user asks for a change to a design:
+   Keep the screens that are already in `design.json`, unless the user asks for a change to a design:
    then take that screen out, and the run asks about it again.
 
 ## The test setup

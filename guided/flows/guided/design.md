@@ -30,7 +30,9 @@ screens nearest to the ones that change. A design that doesn't look like this ap
 If `from` above is `spec`, don't ask how it should look. Draw **one suggested version** of the
 screens not covered, as below, and give each `"from": "suggested"`. The plan screen shows it, and
 approving the plan approves it. If the spec issue has a design of its own, in its body or as a
-link, match the screens to it instead, as for an attached design.
+link, copy it into `{{run.home}}/designs/attached/` and match it to the screens, as for an attached
+design, but still without asking: draw each screen it doesn't show to match it, as the suggested
+version.
 
 ## Otherwise, ask how it should look
 
@@ -86,7 +88,7 @@ Write `{{run.home}}/design.json`, as JSON, keeping the screens it already had:
 }
 ```
 
-- One entry per screen of the plan, by the plan's `id` and `title`.
+- One per screen of the plan, by the plan's `id` and `title`.
 - `file` is the full path, in the run home, of the page that shows this screen, or `null` when the
   agents decide how it looks.
 - `from` is `picked` (one of your versions), `attached` (the user's own), `drawn` (drawn to match an

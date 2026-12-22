@@ -1012,3 +1012,20 @@ test('a prototype picked while planning is the design: the guided flow does not 
   const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0].plan
   assert.deepEqual(plan.design.screens, [{ id: 'orders', title: 'Orders', file: join(repo.runHome(runId), 'designs', 'prototype', 'orders.html'), from: 'picked' }])
 })
+
+test('the design goes back on a plan written again after a No, and a plan that no longer changes a screen loses it', () => {
+  const home = new TestRepo().home
+  const planPath = join(home, 'plan.json')
+  const designPath = join(home, 'design.json')
+  const attach = (): string => spawnSync('node', [join(GUIDED, 'scripts', 'guided', 'attach-design.mjs'), planPath, designPath], { encoding: 'utf8' }).stdout.trim()
+  const orders = { id: 'orders', title: 'Orders', file: join(home, 'designs', 'orders.html'), from: 'picked' }
+  writeFileSync(designPath, JSON.stringify({ screens: [orders, { id: 'gone', title: 'Gone', file: null, from: 'agents' }] }))
+
+  writeFileSync(planPath, JSON.stringify({ summary: 'written again', screens: [{ id: 'orders', title: 'Orders', change: 'An Export button.' }] }))
+  assert.equal(attach(), 'a design for 1 of 1 screens')
+  assert.deepEqual(JSON.parse(readFileSync(planPath, 'utf8')).design, { screens: [orders] })
+
+  writeFileSync(planPath, JSON.stringify({ ...JSON.parse(readFileSync(planPath, 'utf8')), screens: [] }))
+  assert.equal(attach(), 'no design: the plan changes no screen')
+  assert.equal(JSON.parse(readFileSync(planPath, 'utf8')).design, undefined)
+})

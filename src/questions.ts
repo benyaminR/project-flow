@@ -54,6 +54,8 @@ ${EXAMPLE_QUESTION}
 
 All questions of a round are shown together and answered together, so ask everything you need at that point in one round. The answers come back as your next message, and you go on from there. Ask only what changes the result; decide small things yourself.
 
+A round may also attach a file kept in the run home, outside the repo, by its full path.
+
 To list the small things you decided yourself, so that the user can change them, write an object instead of the array: {"questions": [...], "decided": ["Dates are shown as 22 Dec 2026", "..."]}. Each decided entry is one short sentence.
 
 2. With this line, once your work is done and you have nothing more to ask:
@@ -145,6 +147,17 @@ export function readQuestions(output: string, worktree: string, { isRound = fals
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isTextList = (v: unknown): boolean => Array.isArray(v) && v.every((entry) => typeof entry === 'string')
 
+/**
+ * Whether a file, by its full path, is kept in the run home itself, such as a design. The run's
+ * worktrees check out the repo inside the run home, so a file in one of them is in the repo, not kept here.
+ */
+export function isKeptInRunHome(file: string, runHome: string): boolean {
+  const path = relative(runHome, file)
+  if (!isAbsolute(file) || path === '' || path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)) return false
+  const top = path.split(sep)[0]
+  return top !== 'run' && top !== 'worktrees'
+}
+
 /** Why one question of a list can't be read, or undefined if it can. */
 function checkQuestion(q: unknown, at: string, worktree: string, runHome?: string): string | undefined {
   if (!isMap(q) || typeof q.title !== 'string' || q.title === '' || typeof q.question !== 'string') return `${at} needs a "title" and a "question".`
@@ -170,13 +183,12 @@ function checkQuestion(q: unknown, at: string, worktree: string, runHome?: strin
     if (!isTextList(q.attachments)) return `${at}: "attachments" must be a list of files in the worktree or links.`
     for (const file of q.attachments as string[]) {
       if (/^https?:\/\//.test(file)) continue
-      const inRunHome = runHome !== undefined && isAbsolute(file) && !relative(runHome, file).startsWith('..') && !isAbsolute(relative(runHome, file))
-      if (inRunHome) {
+      if (runHome !== undefined && isKeptInRunHome(file, runHome)) {
         if (!existsSync(file)) return `${at}: "attachments" names ${file}, which does not exist.`
         continue
       }
       const path = relative(worktree, resolve(worktree, file))
-      if (isAbsolute(file) || path === '..' || path.startsWith(`..${sep}`)) return `${at}: "attachments" names ${file}, which is not in the worktree.`
+      if (isAbsolute(file) || path === '..' || path.startsWith(`..${sep}`)) return `${at}: "attachments" names ${file}, which is not in the worktree${runHome !== undefined ? ' or kept in the run home' : ''}.`
       if (!existsSync(resolve(worktree, file))) return `${at}: "attachments" names ${file}, which does not exist.`
     }
   }
