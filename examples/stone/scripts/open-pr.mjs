@@ -15,10 +15,18 @@ const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', maxBuff
 const statusOf = (name) => process.env[`${name}_STATUS`] ?? 'skipped'
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
+/** GitHub refuses a comment longer than 65,536 characters; this leaves room for the lines added around the blocks. */
+const COMMENT_LIMIT = 64_000
+/** How a run finds the comments it wrote; GitHub doesn't show it. */
+const COMMENT_MARKER = '<!-- project-flow: first comment -->\n'
+const COMMENT_INTRO = 'The details behind this PR\'s checklist, written for the agent that settles it. You don\'t need to read this.'
+const COMMENT_CONTINUED = 'The details behind this PR\'s checklist, continued.'
+const CONTINUES = '<sub>This continues in the next comment.</sub>'
+
 const REVIEWS = [['naming fix', 'NAMING_FIX'], ['spec review', 'SPEC_REVIEW'], ['architecture review', 'ARCHITECTURE_REVIEW'], ['finding check', 'GAPS']]
 const failedReviews = REVIEWS.filter(([, name]) => statusOf(name) !== 'done').map(([title]) => title)
 const isChecked = statusOf('GAPS') === 'done'
-const gaps = isChecked ? JSON.parse(process.env.GAPS || '[]') : []
+const gaps = (isChecked ? JSON.parse(process.env.GAPS || '[]') : []).map((gap, i) => ({ ...gap, number: gap.number ?? i + 1 }))
 const units = JSON.parse(process.env.UNITS || '[]')
 
 /** The sections of a Markdown text by their `## ` heading, such as the checking session's findings.md. */
@@ -65,16 +73,17 @@ function gapSentence(gap) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-function buildToDo() {
+const gapTitle = (gap) => `${gap.number}. ${(gap.title ?? '').trim().replace(/\.$/, '')}.`
+
+function buildChecklist() {
   if (!isChecked) return `The findings were not checked: the checking session is ${statusOf('GAPS')}. Every report is in the first comment.`
   if (!gaps.length) return 'Nothing: no finding needs a decision.'
   const groups = [['fix before merging', 'Fix before merging'], ['can wait', 'Can wait']]
-  const numbered = gaps.map((gap, i) => ({ gap, number: gap.number ?? i + 1 }))
   const lines = []
   for (const [label, heading] of [...groups, [undefined, 'Decide']]) {
-    const inGroup = numbered.filter(({ gap }) => label === undefined ? !groups.some(([l]) => l === gap.label) : gap.label === label)
+    const inGroup = gaps.filter((gap) => label === undefined ? !groups.some(([l]) => l === gap.label) : gap.label === label)
     if (!inGroup.length) continue
-    lines.push(`**${heading}**`, '', ...inGroup.map(({ gap, number }) => `- [ ] **${number}. ${gap.title.trim().replace(/\.$/, '')}.** ${gapSentence(gap)}`), '')
+    lines.push(`**${heading}**`, '', ...inGroup.map((gap) => `- [ ] **${gapTitle(gap)}** ${gapSentence(gap)}`), '')
   }
   return lines.join('\n').trim()
 }
@@ -132,11 +141,42 @@ function buildFooter() {
 
 const fold = (summary, text) => `<details><summary>${summary}</summary>\n\n${text.trim()}\n\n</details>`
 
+/**
+ * One folded block, or several when its text alone is too long for one comment: cut between lines,
+ * with an open code block closed at the cut and opened again after it.
+ */
+function foldInParts(summary, text) {
+  const room = COMMENT_LIMIT - COMMENT_INTRO.length - COMMENT_MARKER.length - summary.length - 200
+  const pieces = []
+  let lines = []
+  let length = 0
+  let fence = null
+  const cut = () => {
+    pieces.push([...lines, ...(fence ? ['```'] : [])].join('\n'))
+    lines = fence ? [fence] : []
+    length = lines.join('\n').length
+  }
+  for (let line of text.trim().split('\n')) {
+    while (line.length > room) {
+      if (lines.length) cut()
+      lines.push(line.slice(0, room))
+      cut()
+      line = line.slice(room)
+    }
+    if (length + line.length + 1 > room) cut()
+    lines.push(line)
+    length += line.length + 1
+    if (/^\s*```/.test(line)) fence = fence ? null : line.trim()
+  }
+  pieces.push(lines.join('\n'))
+  return pieces.length === 1 ? [fold(summary, pieces[0])] : pieces.map((piece, i) => fold(`${summary}, part ${i + 1} of ${pieces.length}`, piece))
+}
+
 /** A gap's evidence for the agent that settles it: the lines that show it, quoted, and the full question. */
-function buildGapEvidence(gap, number) {
+function buildGapEvidence(gap) {
   const lines = (gap.evidence ?? []).map((e) => `- \`${e.file}:${e.line}\`${e.quote ? `\n\n  > ${String(e.quote).replaceAll('\n', '\n  > ')}` : ''}`)
   return [
-    `**${number}. ${gap.title.trim().replace(/\.$/, '')}.** ${gap.label ? `(${gap.label})` : ''}`.trim(),
+    `**${gapTitle(gap)}** ${gap.label ? `(${gap.label})` : ''}`.trim(),
     lines.length ? lines.join('\n') : 'No evidence given.',
     gap.question ?? '',
     ...(gap.options ?? []).map((o) => `- **${o.label}**${o.label === gap.recommended ? ' (recommended)' : ''}: ${o.explanation}`),
@@ -156,36 +196,27 @@ function buildReport(name) {
 function buildCommentBlocks() {
   const blocks = []
   if (gaps.length) {
-    const numbers = gaps.map((gap, i) => gap.number ?? i + 1)
-    const summary = numbers.length === 1 ? `Evidence for gap ${numbers[0]}` : `Evidence for gaps ${numbers[0]} to ${numbers.at(-1)}`
-    blocks.push(fold(summary, gaps.map((gap, i) => buildGapEvidence(gap, numbers[i])).join('\n\n---\n\n')))
+    const summary = gaps.length === 1 ? `Evidence for gap ${gaps[0].number}` : `Evidence for gaps ${gaps.map((gap) => gap.number).join(', ')}`
+    blocks.push(...foldInParts(summary, gaps.map(buildGapEvidence).join('\n\n---\n\n')))
   }
-  blocks.push(fold(plural(minorPoints, 'minor point', 'minor points'), findings['Minor points'] || 'None found.'))
-  blocks.push(fold(plural(notReal, 'finding that wasn\'t real', 'findings that weren\'t real'), findings['Not real'] || 'None found.'))
-  for (const [title, name] of [['Naming fix', 'NAMING_FIX'], ['Spec review', 'SPEC_REVIEW'], ['Architecture review', 'ARCHITECTURE_REVIEW']]) {
-    blocks.push(fold(title, buildReport(name)))
+  blocks.push(...foldInParts(plural(minorPoints, 'minor point', 'minor points'), findings['Minor points'] || 'None found.'))
+  blocks.push(...foldInParts(plural(notReal, 'finding that wasn\'t real', 'findings that weren\'t real'), findings['Not real'] || 'None found.'))
+  for (const [title, name] of REVIEWS.filter(([, name]) => name !== 'GAPS')) {
+    blocks.push(...foldInParts(title.charAt(0).toUpperCase() + title.slice(1), buildReport(name)))
   }
   return blocks
 }
-
-/** GitHub refuses a comment longer than 65,536 characters; this leaves room for the lines added around the blocks. */
-const COMMENT_LIMIT = 64_000
-/** How a run finds the comments it wrote; GitHub doesn't show it. */
-const COMMENT_MARKER = '<!-- project-flow: first comment -->\n'
-const CONTINUES = '<sub>This continues in the next comment.</sub>'
 
 /** The first comment's blocks packed into as few comments as GitHub allows, whole blocks each. */
 function splitComment(blocks) {
   const parts = [[COMMENT_INTRO]]
   for (const block of blocks) {
     const part = parts.at(-1)
-    if (part.length > 1 && [...part, block, CONTINUES].join('\n\n').length > COMMENT_LIMIT) parts.push(['The details behind this PR\'s to-do list, continued.', block])
+    if (part.length > 1 && [...part, block, CONTINUES].join('\n\n').length > COMMENT_LIMIT) parts.push([COMMENT_CONTINUED, block])
     else part.push(block)
   }
   return parts.map((part, i) => [COMMENT_MARKER + part[0], ...part.slice(1), ...(i < parts.length - 1 ? [CONTINUES] : [])].join('\n\n'))
 }
-
-const COMMENT_INTRO = 'The details behind this PR\'s to-do list, written for the agent that settles it. You don\'t need to read this.'
 
 const specTitle = run('gh', ['issue', 'view', spec, '--json', 'title', '--jq', '.title'])
 const title = `#${spec} — ${specTitle}`
@@ -196,7 +227,7 @@ const body = [
   '## Evidence',
   buildEvidence(),
   '## To do',
-  buildToDo(),
+  buildChecklist(),
   buildPrompt(),
   '## Merge Danger',
   buildMergeDanger(),
@@ -212,7 +243,9 @@ if (open.length) {
   console.log(`updated ${open[0].url}`)
 } else {
   const url = run('gh', ['pr', 'create', '--head', runBranch, '--base', base, '--title', title, '--body', body])
-  number = Number(url.match(/\/pull\/(\d+)/)[1])
+  const created = url.match(/\/pull\/(\d+)/)
+  if (!created) throw new Error(`gh pr create printed no pull request URL: ${url}`)
+  number = Number(created[1])
   console.log(`opened ${url}`)
 }
 

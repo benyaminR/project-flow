@@ -54,8 +54,8 @@ bottom:
 2. **Summary**: one sentence and a small sketch, written by `describe`.
 3. **Evidence**: what shows that it works (`describe`), that nobody has seen the app working (this
    flow has no tester), each review that failed to run, and the number of minor points.
-4. **To do**: one unticked checkbox per gap, grouped into "Fix before merging" and "Can wait": its
-   number, a title that names the consequence, and one plain sentence.
+4. **To do**, the PR checklist: one unticked checkbox per gap, grouped into "Fix before merging" and
+   "Can wait": its number, a title that names the consequence, and one plain sentence.
 5. **One folded prompt** to paste into Claude Code. It walks through the gaps one at a time, writes
    each decision under its box, and changes code only after the last decision.
 6. **Merge Danger**: whether the merge can be undone, and how much it could affect (`describe`).
@@ -63,7 +63,8 @@ bottom:
 
 No file names, line numbers or reports are in the description. They are in the **first comment**,
 folded: each gap's evidence under the same number, the minor points, the findings that weren't real,
-and the full reports. When it is too long for GitHub it continues in a second comment.
+and the full reports. When it is too long for GitHub it continues in a second comment, and a report
+too long for one comment by itself is cut between its lines into numbered parts.
 
 Running again updates the open PR and its first comment, and removes a second part it no longer
 needs; it adds nothing new. A ticked box is overwritten then, because the PR checklist is never read
@@ -93,7 +94,7 @@ The scripts need `gh`, signed in to the repo.
   sorts them into gaps and minor points.
 - **The PR is short and readable.** It used to hold every report, tens of thousands of characters
   with naming notes and real defects at the same weight. Now the description is a verdict, a
-  summary, evidence, a to-do list of gaps, a folded prompt and the merge danger; the reports and
+  summary, evidence, the PR checklist of gaps, a folded prompt and the merge danger; the reports and
   each gap's evidence are in the first comment.
 - **The reports run one after the other**, not at the same time: v1 has no top-level `parallel:`.
 - **The architecture review writes no HTML report.** Any file an agent leaves in the run worktree

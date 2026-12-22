@@ -30,6 +30,7 @@ test('the Stone example flow loads with its own prompts, and its dry run walks e
   assert.match(r.stdout, /STUBBED\s+101\s+simplify\s+agent prompt/)
   assert.match(r.stdout, /STUBBED\s+102\s+full_gate\s+gate full/)
   assert.match(r.stdout, /STUBBED\s+run\s+architecture_review\s+agent prompt/)
+  assert.match(r.stdout, /STUBBED\s+run\s+describe\s+agent prompt:\n\s+Describe the change on `claude\/project-stone-412`/)
   assert.match(r.stdout, /STUBBED\s+run\s+pr\s+\$ node \.project-flow\/scripts\/open-pr\.mjs 412 claude\/project-stone-412 master/)
   assert.doesNotMatch(r.stdout, /design/i)
   assert.deepEqual(repo.claudeSessions(), [])
@@ -41,7 +42,8 @@ test('the Stone example flow loads with its own prompts, and its dry run walks e
  * gh), git is real with a local bare remote, and every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt. With `$HOME/naming-red`, `npm run naming` fails once names were
  * fixed; with `$HOME/spec-review-fails`, the spec review session fails; with `$HOME/long-architecture`,
- * the spec and architecture reports are too long to share one comment.
+ * the spec and architecture reports are too long to share one comment; with `$HOME/huge-architecture`,
+ * the architecture report alone is too long for one comment.
  */
 function stoneExampleRepo(): TestRepo {
   const repo = new TestRepo()
@@ -91,7 +93,8 @@ if (/^Implement issue/.test(kind)) {
   console.log('## Spec review\\n\\nThe spec asks for a receipt; nothing sends one.' + long)
 } else if (/^Review the architecture/.test(kind)) {
   const long = existsSync(h + '/long-architecture') ? '\\n\\n' + 'The orders module is long. '.repeat(2000) : ''
-  console.log('## Architecture\\n\\n1. Orders module, Strong: the total lives in two places.' + long)
+  const huge = existsSync(h + '/huge-architecture') ? '\\n\\n\x60\x60\x60text\\n' + 'The orders module is huge.\\n'.repeat(6000) + '\x60\x60\x60' : ''
+  console.log('## Architecture\\n\\n1. Orders module, Strong: the total lives in two places.' + long + huge)
 } else if (/^Describe the change/.test(kind)) {
   writeFileSync(h + '/describe-prompt', prompt)
   console.log(DESCRIPTION)
@@ -324,6 +327,23 @@ test('the Stone example\'s first comment continues in a second one when it is to
   assert.match(comments[0].body, /Evidence for gap 1/)
   assert.match(comments[0].body, /continues in the next comment/)
   assert.match(comments[1].body, /<summary>Architecture review<\/summary>[\s\S]*Orders module, Strong[\s\S]*The orders module is long\./)
+})
+
+test('the Stone example cuts a report too long for one comment into parts, each in its own comment', { timeout: 120_000 }, () => {
+  const repo = stoneExampleRepo()
+  writeFileSync(join(repo.home, 'huge-architecture'), '')
+
+  const r = repo.cli('start', 'stone', '--spec', '412')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const { comments } = github(repo)
+  assert.ok(comments.length >= 3, `the report needs two comments of its own: ${comments.length}`)
+  for (const c of comments) assert.ok(c.body.length <= 65_536, `a comment holds at most 65,536 characters: ${c.body.length}`)
+  const all = comments.map((c) => c.body).join('\n')
+  assert.match(all, /<summary>Architecture review, part 1 of 3<\/summary>[\s\S]*Orders module, Strong/)
+  assert.match(all, /<summary>Architecture review, part 3 of 3<\/summary>/)
+  assert.equal(all.split('The orders module is huge.').length - 1, 6000, 'no line of the report is lost at a cut')
+  for (const c of comments) assert.equal((c.body.match(/^```/gm) ?? []).length % 2, 0, 'every code block opened in a comment is closed in it')
 })
 
 test('running the Stone example again updates the open PR and its first comment instead of adding new ones', { timeout: 120_000 }, () => {

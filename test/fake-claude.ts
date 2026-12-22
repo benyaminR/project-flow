@@ -104,5 +104,5 @@ if (session.isHanging) {
     duration_ms: 10,
     total_cost_usd: 0.42,
   })
-  process.exit(ok ? 0 : 1)
+  process.exitCode = ok ? 0 : 1 // not process.exit: a long result would be cut before stdout drains
 }

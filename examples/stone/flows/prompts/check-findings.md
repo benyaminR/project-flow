@@ -67,7 +67,7 @@ Write each gap for someone who will not read the code. Plain words, no file name
 **Never estimate effort or time.** In the question format:
 
 - `"title"`: a short title that names the consequence, such as "Customers can be charged twice".
-- `"summary"`: one plain sentence for the pull request's to-do list, beside the title: what goes
+- `"summary"`: one plain sentence for the PR checklist, beside the title: what goes
   wrong, for whom. No file names.
 - `"question"`: `**Today:**` what happens today, `**Why it matters:**` who notices or what it can
   cost, then the question to decide.
