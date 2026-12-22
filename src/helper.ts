@@ -11,9 +11,9 @@ import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
-import { buildRunView } from './run-view.ts'
+import { buildRunView, describeOpenQuestions } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
-import type { RunState } from './store.ts'
+import { buildAnswerPath, readOpenQuestions, type RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
 export interface RunRow { id: string, status: RunState['status'], reason: string | null, needsYou: boolean, line: string }
@@ -24,18 +24,22 @@ export interface RepoGroup { path: string | null, name: string, runs: RunRow[] }
 /** The run the app shows, by the repo group it is listed under and its id; null when none is selected. */
 let shown: { repo: string, run: string } | null = null
 
-function buildRunRow({ state }: StoredRun): RunRow {
-  return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(state), line: describeRun(state) }
+function buildRunRow(run: StoredRun): RunRow {
+  const { state } = run
+  return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(run), line: describeRun(run) }
 }
 
-/** A run that waits because something broke, or that stopped unexpectedly: only the user can move it on.
- * This is the one place that decides it. */
-function isNeedingYou(state: RunState): boolean {
+/** A run with an open question, also while the rest of it still works; one that waits because something
+ * broke, or that stopped unexpectedly: only the user can move it on. This is the one place that decides it. */
+function isNeedingYou({ state, runHome }: StoredRun): boolean {
+  if ((state.status === 'running' || state.status === 'waiting') && readOpenQuestions(runHome, state).length) return true
   return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
 /** One line on what the run is doing, or why it isn't. */
-function describeRun(state: RunState): string {
+function describeRun({ state, runHome }: StoredRun): string {
+  const questions = state.status === 'running' || state.status === 'waiting' ? readOpenQuestions(runHome, state) : []
+  if (questions.length) return describeOpenQuestions(questions)
   if (state.status === 'running') {
     const running = Object.entries(state.nodes).find(([, node]) => node.status === 'running')
     return running ? `Working on ${running[0]}` : 'Working'
@@ -407,6 +411,42 @@ async function continueRun(repo: string, id: string, isFlowChangeAccepted: boole
   }
 }
 
+/**
+ * An answer from the app: saved in the run home, where a live run picks it up; a run that waits is
+ * continued. A question that isn't open, or an answer that doesn't fit it, is refused and saves nothing.
+ */
+async function saveAnswer(repo: string, id: string, questionId: string, answers: unknown, comment: unknown): Promise<void> {
+  const refuse = (error: string): void => send({ type: 'answer-refused', repo, run: id, question: questionId, errors: [error] })
+  const run = findRun(repo, id)
+  if (!run) return refuse(`There is no run ${id}.`)
+  const open = readOpenQuestions(run.runHome, run.state).find((q) => q.id === questionId)
+  if (!open) return refuse('This question is no longer open.')
+  const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !== '') || (Array.isArray(a) && a.length > 0 && a.every((p) => typeof p === 'string'))
+  if (!Array.isArray(answers) || answers.length !== open.questions.length || !answers.every(isAnswer)) return refuse(`Answer each of the ${open.questions.length} questions.`)
+  if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
+  if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
+  const path = buildAnswerPath(run.runHome, questionId)
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify({ answers, ...typeof comment === 'string' && { comment } }, null, 2) + '\n')
+  renameSync(tmp, path)
+  continueAnswered(repo, run, true)
+}
+
+/** The answers each waiting run was already continued with, by repo, id and answered questions, so
+ * that a Continue the helper tries by itself is tried once. */
+const continuedWithAnswers = new Set<string>()
+
+/** A run that waits for answers it now has is continued; a live run picks its answers up by itself. */
+function continueAnswered(repo: string, { runHome, state }: StoredRun, isAsked = false): void {
+  if (state.status !== 'waiting' || state.reason !== 'question' || readLiveOrchestratorPid(runHome, state) !== null) return
+  const answered = readOpenQuestions(runHome, state).filter((q) => existsSync(buildAnswerPath(runHome, q.id))).map((q) => q.id)
+  const key = JSON.stringify([repo, state.id, answered])
+  if (!answered.length || (continuedWithAnswers.has(key) && !isAsked)) return
+  continuedWithAnswers.add(key)
+  void continueRun(repo, state.id, false)
+}
+
 function send(message: unknown): void {
   process.stdout.write(JSON.stringify(message) + '\n')
 }
@@ -456,6 +496,8 @@ function continueAfterReset(runs: (StoredRun & { repoKey: string })[]): void {
 function sendRuns(): void {
   const runs = listAllRuns()
   continueAfterReset(runs)
+  // An answer saved just as its run decided to wait is not lost: the run is continued with it.
+  for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)
   sendNeedsYou(groups)
   const message = JSON.stringify({ type: 'runs', repos: groups, usageLimit: buildUsageLimit(runs) })
@@ -465,14 +507,17 @@ function sendRuns(): void {
   }
   const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
   if (run === undefined) return
-  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run.state)))
+  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run)))
   if (view === lastSentView) return
   lastSentView = view
   process.stdout.write(view + '\n')
 }
 
 function receive(line: string): void {
-  let message: { type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown } | null
+  let message: {
+    type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown
+    question?: unknown, answers?: unknown, comment?: unknown
+  } | null
   try {
     message = JSON.parse(line) as typeof message
   } catch {
@@ -498,6 +543,9 @@ function receive(line: string): void {
     sendRuns()
   }
   if (message?.type === 'check-tools') void readCheckedEnvironment()
+  if (message?.type === 'answer' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
+    void saveAnswer(message.repo, message.run, message.question, message.answers, message.comment)
+  }
   if (message?.type === 'list-flows' && typeof message.repo === 'string') send({ type: 'flows', repo: message.repo, flows: listFlows(message.repo) })
 }
 

@@ -25,11 +25,15 @@ The text file in a repo that says how to start its app on the developer's Mac an
 _Avoid_: Repo config, test environment, profile
 
 **Question**:
-Something a run asks the user, either fixed in the flow or thought of by an agent while it works; work that doesn't need the answer continues.
+Something a run asks the user, either fixed in the flow by an `ask` node or written by an earlier agent as a question list the `ask` node shows; work that doesn't need the answer continues. The ask node writes it to the run home as `questions/<item>/<node>-<n>.json`, removing any answer left there from an earlier pass; while it is open the node is `asking`, its item gives up its place, items that depend on it wait without being quarantined, and a lock it holds is kept. When nothing else can run, the run is `waiting` with the reason `question`. Time an item spends asking counts towards no for-each `timeout`.
 _Avoid_: Prompt, dialog, request
 
+**Answer**:
+What the user says to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. A dry run takes a stub as the answer.
+_Avoid_: Response, reply, decision
+
 **Approval**:
-A yes or no question about work the run has made; a No says what to change and sends back all of the work or single items of it.
+A yes or no question about work the run has made: an `ask` node with `retry_from`. Yes goes on; a No needs a comment, which goes back to the `retry_from` node with all of the work, never single items of it, and then the question is asked again. It costs no budget, and an agent sent back this way continues its earlier session, or starts fresh with the earlier questions and answers when that session is gone.
 _Avoid_: Sign-off, checkpoint, confirmation
 
 **Finding**:
@@ -157,7 +161,7 @@ One of `node`, `git`, `gh` or `claude` missing or logged out in the developer's 
 _Avoid_: Missing dependency, setup error
 
 **Needs you**:
-What the helper says of a run only the user can move on: a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
+What the helper says of a run only the user can move on: a run with an open question, also while the rest of it still works, a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
 _Avoid_: Attention, alert, blocked
 
 **Debug command**:
@@ -221,7 +225,7 @@ The name a run is addressed by: the flow name, followed by the run's required in
 _Avoid_: Job id, run name
 
 **Run home**:
-The folder that holds everything about one run outside the repo (`~/.project-flow/<repo key>/<run-id>/`): its state, event log, log folders, flow snapshot and run claim. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. Every run of every repo can be listed and looked up there, which is how the helper finds them. A run home from before repo keys, under `~/.project-flow/<repo>/`, is still listed, looked up and resumed where it is. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
+The folder that holds everything about one run outside the repo (`~/.project-flow/<repo key>/<run-id>/`): its state, event log, log folders, flow snapshot, run claim, and its questions and answers. A flow refers to it as `{{run.home}}`, to keep files that must never reach the repo, such as a checking session's minor points. Every run of every repo can be listed and looked up there, which is how the helper finds them. A run home from before repo keys, under `~/.project-flow/<repo>/`, is still listed, looked up and resumed where it is. `state.json` carries a version: a state from before versions is still read, and one written by a newer project-flow is refused with a message to update. `start` refuses a run id that already has a run home, whatever its status, and prints the commands that remove it; the run branch may hold merges not yet pushed, so nothing removes it automatically.
 _Avoid_: Run dir, cache
 
 **Repo key**:
@@ -289,7 +293,7 @@ An item that has given up: it failed with no retries left, or something it depen
 _Avoid_: Failed, blocked, dead
 
 **Waiting**:
-A run that can't go further until a human acts, such as answering a question or fixing quarantined work.
+A run that can't go further until a human acts, such as answering a question (the reason `question`) or fixing quarantined work (`needs-you`). Its orchestrator has ended, so waiting counts towards neither a timeout nor a budget.
 _Avoid_: Paused, blocked, stopped
 
 **Stopped**:

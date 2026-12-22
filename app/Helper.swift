@@ -53,7 +53,7 @@ struct ToolProblem: Decodable, Equatable { let sentence: String; let command: St
 private struct Message: Decodable {
   let type: String; let repos: [RepoGroup]?; let text: String?
   let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
-  let id: String?; let line: String?; let usageLimit: UsageLimit?
+  let id: String?; let line: String?; let usageLimit: UsageLimit?; let question: String?
 }
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
@@ -176,6 +176,8 @@ private final class Lines: @unchecked Sendable {
   var continued: Picked?
   /** Why the last Continue was refused, by the run it was for. */
   var continueErrors: (run: Picked, errors: [String])?
+  /** Why the last answer was refused, by the question it was for. */
+  var answerErrors: (question: String, errors: [String])?
   /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
   var opened: Opened?
   @ObservationIgnored private var process: Process?
@@ -230,6 +232,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
     if m.type == "continue-refused", let repo = m.repo, let run = m.run { continueErrors = (Picked(repo: repo, run: run), m.errors ?? []) }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
+    if m.type == "answer-refused", let question = m.question { answerErrors = (question, m.errors ?? []) }
   }
 
   /** The one notification for a run that started to need you; clicking it opens the app on that run. */
@@ -268,6 +271,13 @@ private final class Lines: @unchecked Sendable {
   func continueRun(repo: String, run: String, acceptFlowChanges: Bool = false) {
     continueErrors = nil; flowChanged = nil; continued = Picked(repo: repo, run: run)
     send(["type": "continue", "repo": repo, "run": run, "acceptFlowChanges": acceptFlowChanges])
+  }
+  /** Sends the answers to one open question; the helper saves them in the run home, where the run picks them up. */
+  func answer(repo: String, run: String, question: String, answers: [Any], comment: String?) {
+    answerErrors = nil
+    var message: [String: Any] = ["type": "answer", "repo": repo, "run": run, "question": question, "answers": answers]
+    if let comment { message["comment"] = comment }
+    send(message)
   }
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */

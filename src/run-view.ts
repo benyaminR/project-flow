@@ -4,11 +4,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listSections, parseFlow, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
-import { buildLogFolderPath, parseEvent, RUN_ITEM, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import { buildLogFolderPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
-export type ViewStatus = 'done' | 'running' | 'pending' | 'skipped' | 'interrupted' | 'gaveUp' | 'held'
+export type ViewStatus = 'done' | 'running' | 'asking' | 'pending' | 'skipped' | 'interrupted' | 'gaveUp' | 'held'
 
 /**
  * One top-level node: a node of the strip, and a box of the chain when the flow has no for-each.
@@ -45,6 +45,11 @@ export interface ViewGraph {
   focus: { x: number, y: number, width: number, height: number } | null
 }
 
+/** What the run asks you, as the row and the run view say it: `Needs you: a question, <label>`. */
+export function describeOpenQuestions(questions: OpenQuestion[]): string {
+  return `Needs you: ${questions.length === 1 ? 'a question' : `${questions.length} questions`}, ${questions.map((q) => q.label).join(', ')}`
+}
+
 export interface RunView {
   type: 'run'
   repo: string
@@ -57,6 +62,8 @@ export interface RunView {
   nodes: ViewNode[]
   /** Null for a flow without a for-each, which is drawn as a chain of its nodes. */
   graph: ViewGraph | null
+  /** The questions the run asks you and that you haven't answered yet. */
+  questions: OpenQuestion[]
 }
 
 /** The size of a box, and the room between columns and between rows. */
@@ -80,7 +87,7 @@ const titleOf = (id: string, items: Record<string, ItemState>): string => {
   return typeof title === 'string' && title ? title : id
 }
 
-function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined): { sentence: string, detail: string } {
+function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[]): { sentence: string, detail: string } {
   const all = Object.entries(items ?? {})
   const done = all.filter(([, i]) => i.status === 'done').length
   const held = all.filter(([id]) => isHeldBack(id, items!)).length
@@ -89,6 +96,10 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
   const label = (id: string): string => flow.find((n) => n.id === id)?.label ?? id
   if (state.status === 'finished') {
     return { sentence: 'Finished.', detail: all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
+  }
+  // An open question needs you, also while the rest of the run is still working.
+  if (questions.length && (state.status === 'waiting' || state.status === 'running')) {
+    return { sentence: `${describeOpenQuestions(questions)}.`, detail: state.status === 'running' ? 'The rest keeps going.' : 'Nothing else can run until you answer.' }
   }
   if (state.status === 'waiting') {
     if (gaveUp.length) {
@@ -254,5 +265,6 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   const block = pickForEach(flow, state)
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
-  return { type: 'run', repo, id: state.id, ...describeRun(state, flow, items), needsYou, nodes, graph }
+  const questions = readOpenQuestions(runHome, state)
+  return { type: 'run', repo, id: state.id, ...describeRun(state, flow, items, questions), needsYou, nodes, graph, questions }
 }

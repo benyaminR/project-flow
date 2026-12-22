@@ -712,3 +712,46 @@ nodes:
 
   assert.equal(r.code, 0, r.stdout + r.stderr)
 })
+
+test('an ask needs a question, or one template naming an earlier node\'s output', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { show: [plan.md] } }
+`, /node "a": ask needs a "question"/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: "Which one?" }
+`, /node "a": ask must be a question, or one template naming an earlier node's output/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?", options: [SQLite] } }
+`, /node "a": ask: option 1 needs a "label"/)
+})
+
+test('an ask can\'t be a handler, and a question can\'t refer to a node that hasn\'t run', () => {
+  assertRefused(`
+run_branch: pf/bad
+handlers:
+  - { id: h, ask: { question: "Why?" } }
+nodes:
+  - { id: a, shell: "true", on_failure: [h] }
+`, /node "h": a handler can't ask/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Build {{b.output}}?" } }
+  - { id: b, shell: "true" }
+`, /node "a": \{\{b\.output\}\} refers to "b", which can't have run yet/)
+})
+
+test('an approval is answered Yes or No, so it can\'t have its own options', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "true" }
+  - { id: b, ask: { question: "Build it?", options: [{ label: Ship }] }, retry_from: a }
+`, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
+})

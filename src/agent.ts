@@ -38,6 +38,8 @@ export type AgentResult = {
   durationMs: number
   /** The session's id, which a later request can continue. */
   sessionId?: string
+  /** The earlier session it was to continue no longer exists (`No conversation found`). */
+  isSessionLost?: boolean
 }
 
 /** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
@@ -102,6 +104,7 @@ export class ClaudeCli implements SessionLauncher {
     const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
     // A CLI that dies before its first stream-json line says why only here.
     const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
+    let stderrText = ''
     let buffer = ''
     let resultEvent: Record<string, unknown> | undefined
     let usageLimit: { resetsAt?: Date } | undefined
@@ -138,7 +141,10 @@ export class ClaudeCli implements SessionLauncher {
         buffer = lines.pop()!
         for (const line of lines) onLine(line)
       },
-      onStderr: (d) => { stderr.write(d) },
+      onStderr: (d) => {
+        stderr.write(d)
+        stderrText += d
+      },
     })
     onLine(buffer)
     transcript.end()
@@ -153,6 +159,7 @@ export class ClaudeCli implements SessionLauncher {
       turns: typeof resultEvent?.num_turns === 'number' ? resultEvent.num_turns : null,
       durationMs: Date.now() - started,
       ...sessionId !== undefined && { sessionId },
+      ...!isSuccess && continuedSessionId !== undefined && /No conversation found/.test(`${stderrText}\n${output}`) && { isSessionLost: true },
     }
   }
 }

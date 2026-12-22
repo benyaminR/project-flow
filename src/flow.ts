@@ -37,7 +37,21 @@ export interface AgentNode extends NodeCommon {
 /** Merges the item branch into the run branch, in the run worktree. */
 export interface MergeNode extends NodeCommon { merge: Record<string, never> }
 
-export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode
+/** One option of a question fixed in the flow. */
+export interface AskOption { label: string, explanation?: string }
+
+/** A question fixed in the flow; `show` lists files in the caller's worktree, or links, for the user to look at. */
+export interface AskQuestion {
+  question: string, title?: string, options?: AskOption[], recommended?: string | string[], why?: string, pick_several?: boolean, show?: string[]
+}
+
+/**
+ * Asks the user: one question fixed in the flow, or a list of questions an earlier agent wrote, as one
+ * template naming its output. With `retry_from` it is an approval: a No sends the user's comment back.
+ */
+export interface AskNode extends NodeCommon { ask: AskQuestion | string }
+
+export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode
 
 /** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
 export interface LockBlock { id: string, label?: string, lock: string, nodes: FlowNode[] }
@@ -88,14 +102,16 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
-const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge']
+const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask']
 const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
   agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions'],
   shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
   gate: [...COMMON_KEYS, 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
+  ask: ['id', 'label', 'when', 'retry_from', 'ask'],
 }
+const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
  * `continue_on_error` and `timeout` go on its nodes. No block takes `retry_from`, which names a node.
@@ -185,6 +201,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   const checkHandler = (node: Raw): void => {
     const label = `node "${String(node.id)}"`
     if ('nodes' in node) errors.push(`${label}: a handler can't be a block`)
+    if ('ask' in node) errors.push(`${label}: a handler can't ask`)
     for (const key of ['retry_from', 'on_failure', 'lock']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
   }
   /** A retry_from sends work back to an earlier node of the same body, to run on from there in the same worktree. */
@@ -264,6 +281,11 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isMap(node.merge) || Object.keys(node.merge).length) errors.push(`${label}: merge takes no settings; write merge: {}`)
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
+    if (type === 'ask') checkAsk(node.ask, label)
+    // An approval is answered Yes or No, so its options are fixed.
+    if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
+      for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)
+    }
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
     if (type === 'agent') {
@@ -291,6 +313,32 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     }
   }
 
+  /** A question fixed in the flow, or one template naming an earlier node's output: a list of questions. */
+  const checkAsk = (ask: unknown, label: string): void => {
+    if (typeof ask === 'string') {
+      if (!/^\s*\{\{[^{}]*\}\}\s*$/.test(ask) || readReferences(ask)[0][1] !== 'output') {
+        errors.push(`${label}: ask must be a question, or one template naming an earlier node's output, as in "{{gaps.output}}"`)
+      }
+      return
+    }
+    if (!isMap(ask)) { errors.push(`${label}: ask must be a question, or one template naming an earlier node's output`); return }
+    for (const key of Object.keys(ask)) if (!ASK_KEYS.includes(key)) errors.push(`${label}: ask: unknown key "${key}"`)
+    if (typeof ask.question !== 'string' || ask.question.trim() === '') errors.push(`${label}: ask needs a "question"`)
+    for (const key of ['title', 'why']) if (ask[key] !== undefined && typeof ask[key] !== 'string') errors.push(`${label}: ask: "${key}" must be text`)
+    if (ask.pick_several !== undefined && typeof ask.pick_several !== 'boolean') errors.push(`${label}: ask: "pick_several" must be true or false`)
+    if (ask.show !== undefined && !(Array.isArray(ask.show) && ask.show.every((s) => typeof s === 'string'))) errors.push(`${label}: ask: "show" must be a list of files or links`)
+    if (ask.options !== undefined) {
+      if (!Array.isArray(ask.options)) errors.push(`${label}: ask: "options" must be a list`)
+      else for (const [i, option] of ask.options.entries()) {
+        if (!isMap(option) || typeof option.label !== 'string' || (option.explanation !== undefined && typeof option.explanation !== 'string')) {
+          errors.push(`${label}: ask: option ${i + 1} needs a "label", and may have an "explanation"`)
+        }
+      }
+    }
+    if (ask.recommended !== undefined && typeof ask.recommended !== 'string' && !(Array.isArray(ask.recommended) && ask.recommended.every((r) => typeof r === 'string'))) {
+      errors.push(`${label}: ask: "recommended" must be an option's label, or a list of them`)
+    }
+  }
   const checkLock = (lock: unknown, label: string): void => {
     if (typeof lock !== 'string' || lock === '') errors.push(`${label}: lock must be a lock name`)
   }
@@ -515,6 +563,10 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     check(node.when, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
     check(node.shell, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
     check(node.prompt, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
+    if (typeof node.ask === 'string') check(node.ask, label, RUN_FIELDS, earlier, forEach)
+    else if (isMap(node.ask)) {
+      for (const value of [node.ask.question, node.ask.title, ...Array.isArray(node.ask.show) ? node.ask.show : []]) check(value, label, RUN_FIELDS, earlier, forEach)
+    }
     for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
   }
   check(doc.base, '"base"', ['id'], new Set())

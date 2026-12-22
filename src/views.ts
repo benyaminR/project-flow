@@ -1,6 +1,6 @@
 // Terminal views of the debug command: the exit summary printed when `start` ends and the dry-run trace.
 import { NAMES } from './names.ts'
-import { buildLogFolderPath, RUN_ITEM, type RunState } from './store.ts'
+import { buildLogFolderPath, readOpenQuestions, RUN_ITEM, type RunState } from './store.ts'
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has
@@ -30,6 +30,11 @@ export function buildExitSummary(state: RunState, runHome: string, elapsedMs: nu
     lines.push(`stopped · ${state.reason}  ${state.id} after ${formatDuration(elapsedMs)}   exit ${code}`)
     for (const [id, node] of Object.entries(state.nodes)) if (node.status === 'interrupted') lines.push(`  ■ ${id} interrupted`)
     lines.push(`  next     ${NAMES.cli} resume ${state.id}`)
+  } else if (state.reason === 'question') {
+    const open = readOpenQuestions(runHome, state)
+    lines.push(`${state.status} · ${state.reason}  ${state.id} · ${open.length === 1 ? 'a question is open' : `${open.length} questions are open`}   exit ${code}`)
+    for (const q of open) lines.push(`  ? ${q.id} · ${q.label}`)
+    lines.push(`  next     answer in the app, which continues the run; or write ${runHome}/answers/<question>.json, then ${NAMES.cli} resume ${state.id}`)
   } else {
     const quarantined = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
       .filter(([, item]) => item.status === 'quarantined')
