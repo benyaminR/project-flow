@@ -1,0 +1,159 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: "How do you resolve a gap in the app?" (issue 51). Double-click to open.
+Three versions of the Gaps stage inside the sidebar app, switchable via ?variant=A|B|C (or the arrow keys):
+A one gap fills the screen, B the PR's list with the gap beside it, C every gap already answered and you change what you disagree with.
+Changes and Merge are the same for all three. The gaps are the real ones from PR 37. Claude, git and GitHub are faked; nothing is saved or sent.
+Verdict: A, without estimates of how long each option takes. -->
+<html lang="en"><meta charset="utf-8"><title>PROTOTYPE · resolving gaps</title>
+<meta name="viewport" content="width=device-width">
+<style>
+:root{--bg:#fbfbfa;--side:#f1f1ef;--card:#fff;--ink:#1c1c1e;--mut:#66666b;--line:#e4e4e2;--edge:#cfcfcd;--run:#0a66d8;--runbg:#eaf2fd;--you:#b84a00;--youbg:#fff1e6;--ok:#33774a;--okbg:#e9f4ec;--bad:#b3261e;--badbg:#fcebea}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1b1d;--side:#232325;--card:#262628;--ink:#f2f2f3;--mut:#a5a5ab;--line:#38383b;--edge:#4a4a4e;--run:#6db0ff;--runbg:#1d2d42;--you:#ff9d57;--youbg:#3a2616;--ok:#7dbb91;--okbg:#1f3325;--bad:#ff8a80;--badbg:#3d2220}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--run);outline-offset:2px;border-radius:6px}
+h1,h2,h3,p,ul{margin:0}h1{font-size:23px;font-weight:650;line-height:1.25;letter-spacing:-.01em;text-wrap:balance}h2{font-size:17px;font-weight:650}
+.mut{color:var(--mut)}.sm{font-size:13px}.link{color:var(--run)}.link:hover{text-decoration:underline}
+.go{background:var(--ink);color:var(--bg);font-weight:600;padding:9px 18px;border-radius:9px}.alt{padding:8px 16px;border-radius:9px;border:1px solid var(--edge)}button:disabled{opacity:.35;cursor:default}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:9px 12px;resize:vertical;min-height:62px;display:block}
+.note,.warn,.good{border-radius:10px;padding:11px 14px;background:var(--runbg)}.warn{background:var(--youbg)}.good{background:var(--okbg)}
+.tag{font-size:12.5px;font-weight:600;white-space:nowrap}.tag.f{color:var(--you)}.tag.r{color:var(--ok)}
+/* the app around it */
+.win{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:100vh}
+.side{background:var(--side);border-right:1px solid var(--line);padding:18px 12px}.side .h{font-size:12px;color:var(--mut);margin:16px 8px 4px}.side .r{padding:7px 9px;border-radius:8px;font-size:14px;line-height:1.35}.side .r small{display:block;color:var(--mut);font-size:12.5px}.side .r.on{background:var(--card);box-shadow:0 0 0 1px var(--line)}.side .r.on.need small{color:var(--you)}
+.strip{display:flex;gap:4px;padding:12px 28px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mut);overflow-x:auto;white-space:nowrap}.strip span{padding:3px 9px;border-radius:7px}.strip .on{background:var(--ink);color:var(--bg);font-weight:600}.strip .done:before{content:"✓ ";color:var(--ok)}
+.page{padding:26px 28px 130px}.mid{max-width:720px;margin:0 auto}
+/* the diagram */
+.dia{display:grid;grid-template-columns:64px minmax(0,1fr);gap:14px 12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0}
+.dia>b{font-size:13px;color:var(--mut);font-weight:600}.ch{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.stp{display:flex;align-items:center;gap:6px}.stp>i{color:var(--mut);font-style:normal}
+.st{border:1.5px solid var(--edge);border-radius:9px;padding:6px 10px;font-size:13.5px;line-height:1.3;max-width:170px}.st.x{border-color:var(--bad);background:var(--badbg);color:var(--bad)}.st.o{border-color:var(--ok);background:var(--okbg);color:var(--ok)}.fk{display:grid;gap:6px}
+/* options */
+.op{display:block;width:100%;padding:11px 0;border-top:1px solid var(--line)}.op .t{display:flex;gap:10px;align-items:baseline}.op .t>i{width:13px;height:13px;border:1.5px solid var(--mut);border-radius:50%;flex:none;transform:translateY(2px)}.op.on .t>i{border:4px solid var(--run)}.op b{font-weight:600;flex:1}.op .d{display:block;padding-left:23px;font-size:14px;color:var(--mut)}
+.ops{margin:14px 0;border-bottom:1px solid var(--line)}.own{padding:0 0 12px 23px}
+.dots{display:flex;gap:6px;margin-bottom:20px;align-items:center}.dots button{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--edge);display:grid;place-items:center;font-size:13px}.dots .ok{border-color:var(--ok);color:var(--ok)}.dots .on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.two{display:grid;grid-template-columns:minmax(230px,320px) minmax(0,1fr);gap:32px}.li{display:flex;gap:10px;width:100%;padding:10px;border-radius:9px}.li:hover{background:var(--side)}.li.on{background:var(--runbg)}.li small{display:block;color:var(--mut);font-size:13px}
+.bx{width:16px;height:16px;border:1.5px solid var(--mut);border-radius:4px;flex:none;margin-top:3px;display:grid;place-items:center;font-size:11px;line-height:1}.bx.on{background:var(--ok);border-color:var(--ok);color:var(--bg)}
+.card{border-top:1px solid var(--line);padding:14px 0}.card>button{display:block;width:100%}.card .head{display:flex;gap:12px;align-items:baseline}.card .head b{flex:1}
+details{border-top:1px solid var(--line);padding:11px 0}summary{cursor:pointer}
+.ask{margin:10px 0 4px}.ask .q{font-weight:600}.stack>*+*{margin-top:14px}
+@media(max-width:860px){.win{grid-template-columns:1fr}.side{display:none}.two{grid-template-columns:1fr}.dia{grid-template-columns:1fr}}
+/* belongs to the prototype */
+#pr{position:fixed;right:14px;bottom:92px;width:350px;max-width:94vw;max-height:66vh;overflow:auto;background:#fff;color:#1f2328;border:1px solid #888;border-radius:12px;padding:14px 16px;font-size:13px;box-shadow:0 10px 40px #0005;z-index:8}#pr p{margin:7px 0}#pr button{border:1px solid #bbb;border-radius:7px;padding:3px 9px;margin:3px 4px 0 0}#pr hr{border:0;border-top:1px solid #ddd}
+#bar{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);background:#111;color:#fff;border:1px solid #444;border-radius:12px;padding:5px 10px;font-size:12px;box-shadow:0 6px 24px #0006;z-index:9;width:max-content;max-width:96vw;text-align:center}#bar button{padding:2px 8px;border-radius:7px;color:#fff}#bar .on{background:#fff;color:#111}#bar div{padding:2px 0}#bar span{color:#aaa}
+</style>
+<div id="app"></div><div id="pr" hidden></div><div id="bar"></div>
+<script>
+// a step: 'text', '!text' goes wrong, '+text' goes right. A list inside the list is a fork.
+const G=[
+{t:'A crash leaves Claude running',f:1,now:['project-flow crashes','Claude keeps working',['!It uses up your subscription','!It changes files while you resume']],
+ why:'If project-flow crashes in the middle of a run, nobody tells Claude to stop. You would notice when your usage keeps going up, or when files change by themselves.',agreed:'The spec says: after a crash, everything left running is stopped.',
+ more:'Think of leaving the house with the oven on. project-flow keeps a list of the programs it started, and after a crash it switches off everything on that list. Claude was never put on the list.',
+ o:[['Stop Claude after a crash','The next time you open the run, leftovers are stopped first.',['project-flow crashes','You open the run again','+Claude is stopped','+The run continues cleanly']],['Only warn me','You see that Claude is still running and stop it yourself.',['project-flow crashes','You open the run again','A warning','You stop Claude by hand']]],
+ chk:'A new test crashes a run while Claude works, and sees that Claude is gone.'},
+{t:'Pressing stop twice doesn’t stop Claude at once',f:1,now:['You press Ctrl-C','You press it again','!Claude goes on for up to 5 seconds'],
+ why:'The second press means “now”. Commands stop at once, but Claude and the checks still take their 5 seconds.',agreed:'The spec says: a second Ctrl-C stops everything at once.',
+ more:'The first press asks politely and gives 5 seconds to finish. The second press should pull the plug. Today it only pulls the plug on ordinary commands.',
+ o:[['Stop everything on the second press','Claude and the checks stop immediately.',['You press Ctrl-C','You press it again','+Everything stops at once']]],
+ chk:'A new test presses stop twice and measures that Claude is gone within half a second.'},
+{t:'A stuck check can hang forever',f:1,now:['A check gets stuck','Your time limit is ignored','!The run waits forever'],
+ why:'You can set a time limit for checks. It is accepted without an error, but it does nothing. You would find a run in the morning that stopped moving at midnight.',agreed:'The spec says: a stuck command is stopped and counts as failed.',
+ more:'You write “45 minutes at most” in the flow file. For Claude that works. For checks, such as the tests, nobody looks at that line.',
+ o:[['Make the time limit work','A stuck check is stopped and counts as failed.',['A check gets stuck','The time limit is reached','+The check is stopped','+Claude gets to fix it']],['Refuse the setting','You get an error instead of a limit that does nothing.',['You set a time limit','You get an error','!A stuck check still hangs']]],
+ chk:'A new test runs a check that never ends, and sees it stopped at the limit.'},
+{t:'Some settings are refused on groups of steps',r:2,now:['You add “retry” to a group','!project-flow refuses the file'],
+ why:'The spec allows these settings on groups, the code doesn’t. No flow you have today uses them.',agreed:'The spec says: every step and every group takes the same settings.',
+ more:'You can say “try again if this fails” on one step, but not on a group of steps. You would have to write it on the last step of the group instead.',
+ o:[['Allow them on groups','Groups can be retried and skipped like single steps.',['You add “retry” to a group','+The whole group runs again if it fails']],['Correct the spec','The code stays. The spec says that groups don’t take them.',['You read the spec','+It says groups don’t take “retry”']]],
+ chk:'The spec and the flow documentation now say the same thing.'},
+{t:'A finished run can’t be started again',r:2,now:['The run is finished','You start it again','!“This run already exists”','You delete the old one by hand'],
+ why:'You only need this when you want to run the same spec a second time. Refusing protects the old run’s logs.',agreed:'The spec only refuses runs that are not finished yet.',
+ more:'Every run has a name made from what you started it with. The same spec gives the same name, and that name is taken until you delete the old run.',
+ o:[['Allow it, and keep the old one','The old run is kept under a new name.',['The run is finished','You start it again','+The old one is kept','+A new run starts']]],
+ chk:'A new test starts a finished run again and finds both.'},
+{t:'The flow file is read in two separate ways',now:['The file format changes',['First reader is updated','!Second reader is forgotten'],'!The screen shows the wrong steps'],
+ why:'Everything works today. But a later change to the file format has to be made twice, and one could be missed.',agreed:'Nothing was agreed. This is an idea for tidier code.',
+ more:'Two people each keep their own copy of the same address book. As long as nobody moves, that’s fine.',
+ o:[['Read it in one place','Both parts use the same reader.',['The file format changes','+One reader is updated','+Everything follows']]],
+ chk:'All existing tests still pass, and the second reader is gone.'}]
+G.forEach(g=>{g.o.push(['Leave it as it is','It stays on the PR with your decision.',null]);g.r=(g.r||1)-1})
+const WAYS={A:'One at a time',B:'List and gap',C:'Suggested answers'}
+const MS={ready:'Ready',unanswered:'Gaps open',red:'Checks fail',working:'Working',changed:'Code changed',blocked:'GitHub blocks',merged:'Merged'}
+const url=new URLSearchParams(location.search),e=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt()+';')
+let W=WAYS[url.get('variant')]?url.get('variant'):'A',S,timer,showPR=false
+const fresh=()=>({scene:'gaps',i:0,a:G.map(()=>null),sel:G.map(()=>null),own:G.map(()=>''),more:{},qa:G.map(()=>[]),q:'',end:false,open:null,gh:{},step:0,stuck:false,ms:'ready',bad:null,badtxt:'',fixed:false,left:null,adv:''})
+// ---------- pieces ----------
+const st=s=>Array.isArray(s)?`<span class="fk">${s.map(st).join('')}</span>`:`<span class="st ${s[0]==='!'?'x':s[0]==='+'?'o':''}">${s.replace(/^[!+]/,'')}</span>`
+const chain=l=>`<span class="ch">${l.map((x,i)=>i?`<span class="stp"><i>→</i>${st(x)}</span>`:st(x)).join('')}</span>`
+const isLeave=(g,k)=>k===g.o.length-1
+const dia=(i,k)=>{const g=G[i],after=k!=null&&k!=='own'&&!isLeave(g,k)?g.o[k][2]:null;return`<div class="dia"><b>Today</b>${chain(g.now)}<b>${k==='own'?'Your way':after?'Then':''}</b>${k==='own'?'<span class="mut sm">The AI works out how, from your words.</span>':after?chain(after):k!=null?'<span class="mut sm">Stays like this.</span>':''}</div>`}
+const said=i=>{const a=S.a[i];return a==null?'':a==='own'?`“${e(S.own[i])}”`:G[i].o[a][0]}
+const willChange=i=>S.a[i]!=null&&(S.a[i]==='own'||!isLeave(G[i],S.a[i]))
+const count=()=>S.a.filter(a=>a!=null).length,openGaps=()=>G.map((_,i)=>i).filter(i=>S.a[i]==null),todo=()=>G.map((_,i)=>i).filter(i=>willChange(i)&&S.left!==i)
+const imp=g=>g.f?'<span class="tag f">Fix before merging</span>':'<span class="tag mut">Can wait</span>'
+const ghNote=i=>S.gh[i]&&S.a[i]==null?`<div class="warn sm" style="margin-top:12px"><b>You ticked this on GitHub, without a decision.</b> What should happen with it?</div>`:''
+function options(i){const g=G[i],s=S.sel[i]??(W==='C'?g.r:null);return`<div class="ops">${g.o.map((o,k)=>[o,k]).sort((x,y)=>(y[1]===g.r)-(x[1]===g.r)).map(([o,k])=>`<button class="op ${s===k?'on':''}" data-a="sel:${i}:${k}"><span class="t"><i></i><b>${o[0]}</b>${k===g.r?'<span class="tag r">Recommended</span>':''}</span><span class="d">${o[1]}</span></button>`).join('')}<button class="op ${s==='own'?'on':''}" data-a="sel:${i}:own"><span class="t"><i></i><b>Something else</b></span><span class="d">Say it in your own words.</span></button>${s==='own'?`<div class="own"><textarea data-own="${i}" aria-label="Your answer" placeholder="What should happen instead?">${e(S.own[i])}</textarea></div>`:''}</div>`}
+const explain=i=>`${S.more[i]?`<div class="note stack"><p>${G[i].more}</p><p class="sm mut">${G[i].agreed}</p>${S.qa[i].map(([q,a])=>`<div class="ask"><p class="q">${e(q)}</p><p>${a}</p></div>`).join('')}<div class="row" style="flex-wrap:nowrap"><textarea data-q style="min-height:40px;height:40px" aria-label="Ask about this gap" placeholder="Ask anything about this gap">${e(S.q)}</textarea><button class="alt" data-a="askq:${i}">Ask</button></div></div>`:`<button class="link" data-a="more:${i}">Explain more</button>`}`
+const gap=(i,k)=>`<h1>${G[i].t}</h1><p style="margin-top:8px">${G[i].why}</p>${ghNote(i)}${dia(i,k)}${explain(i)}`
+const ready=i=>S.sel[i]!=null&&(S.sel[i]!=='own'||S.own[i].trim())
+const summary=()=>{const o=openGaps(),n=todo().length;return`<p class="mut" style="margin:6px 0 14px">${n?`The AI makes ${n===1?'one change':n+' changes'} together.`:'Nothing to change.'}</p>${G.map((g,i)=>`<div class="card"><div class="head"><b>${g.t}</b><button class="link" data-a="goto:${i}">${S.a[i]==null?'Decide':'Change'}</button></div><span class="${S.a[i]==null?'tag f':'mut'}">${S.a[i]==null?'Skipped, stays open on the PR':said(i)}</span></div>`).join('')}<div class="row" style="margin-top:18px"><button class="go" data-a="start">${n?'Make these changes':'Go to the merge'}</button>${o.length?`<span class="mut sm">You can still decide the skipped ${o.length===1?'one':'ones'} before you merge.</span>`:''}</div>`}
+// ---------- the three versions of the Gaps stage ----------
+const VAR={
+A(){const i=S.i,dots=`<div class="dots">${G.map((_,j)=>`<button class="${j===i&&!S.end?'on':S.a[j]!=null?'ok':''}" data-a="goto:${j}" aria-label="Gap ${j+1}">${S.a[j]!=null?'✓':j+1}</button>`).join('')}<span class="sp"></span><span class="sm mut">${count()} of ${G.length} decided</span></div>`
+ if(S.end)return`<div class="mid">${dots}<h1>Your decisions</h1>${summary()}</div>`
+ return`<div class="mid">${dots}<p style="margin-bottom:4px">${imp(G[i])}</p>${gap(i,S.sel[i])}${options(i)}<div class="row"><button class="go" data-a="next:${i}" data-need="${i}">Next</button><button class="alt" data-a="skip:${i}">Skip for now</button></div></div>`},
+B(){const i=S.i,grp=(h,l)=>`<h2 style="margin:16px 10px 4px;font-size:14px">${h}</h2>${l.map(j=>`<button class="li ${j===i&&!S.end?'on':''}" data-a="goto:${j}"><span class="bx ${S.a[j]!=null?'on':''}">${S.a[j]!=null?'✓':''}</span><span>${G[j].t}<small>${S.a[j]!=null?said(j):S.gh[j]?'Ticked on GitHub, no decision':''}</small></span></button>`).join('')}`
+ return`<div class="two"><div><p class="mut sm" style="padding:0 10px">${count()} of ${G.length} decided</p>${grp('Fix before merging',[0,1,2])}${grp('Can wait',[3,4,5])}<div style="padding:16px 10px"><button class="go" data-a="finish">${openGaps().length?'Finish':'See my decisions'}</button></div></div><div style="max-width:680px">${S.end?`<h1>Your decisions</h1>${summary()}`:`${gap(i,S.sel[i])}${options(i)}<div class="row"><button class="go" data-a="next:${i}" data-need="${i}">Decide</button><button class="alt" data-a="skip:${i}">Skip for now</button></div>`}</div></div>`},
+C(){const n=G.filter((g,i)=>{const s=S.sel[i]??g.r;return s==='own'||(s!=='skip'&&!isLeave(g,s))}).length
+ return`<div class="mid"><h1>This is what I would do</h1><p class="mut" style="margin:6px 0 18px">Open one to see why, or to change it. Nothing happens until you say go.</p>${G.map((g,i)=>{const s=S.sel[i]??g.r,o=S.open===i;return`<div class="card"><button data-a="open:${i}" aria-expanded="${o}"><span class="head"><b>${g.t}</b>${imp(g)}</span><span style="display:block" class="${s===g.r?'mut':''}">→ ${s==='skip'?'Skipped':s==='own'?(e(S.own[i])||'Your own words'):g.o[s][0]}${s===g.r?'':' <span class="tag" style="color:var(--run)">Changed by you</span>'}</span></button>${o?`<p style="margin-top:12px">${g.why}</p>${ghNote(i)}${dia(i,s==='skip'?null:s)}${explain(i)}${options(i)}<button class="link" data-a="sel:${i}:skip">Skip for now</button>`:''}</div>`}).join('')}<div class="row" style="margin-top:18px"><button class="go" data-a="all">Agree and make ${n} changes</button></div></div>`}}
+// ---------- changes and merge ----------
+function changes(){const t=todo()
+ if(S.stuck)return`<div class="mid"><h1>One change breaks the checks</h1><p style="margin-top:8px">I tried three times. With “${G[t[t.length-1]].t}” changed, the tests for the run’s screen fail. The other changes are fine and already on the PR.</p><div class="ops">${[['Leave this change out','It goes back on the PR as an open gap.'],['Try again with advice','Tell the AI what to do differently.'],['Stop here','Nothing is lost. The PR keeps the changes that work.']].map((o,k)=>`<button class="op ${S.sk===k?'on':''}" data-a="sk:${k}"><span class="t"><i></i><b>${o[0]}</b>${k?'':'<span class="tag r">Recommended</span>'}</span><span class="d">${o[1]}</span></button>`).join('')}${S.sk===1?`<div class="own"><textarea data-adv aria-label="Advice" placeholder="What should it try?">${e(S.adv)}</textarea></div>`:''}</div><button class="go" data-a="unstick" ${S.sk==null?'disabled':''}>Continue</button></div>`
+ return`<div class="mid"><h1>Making your changes</h1><p class="mut" style="margin:6px 0 16px">Nothing needs you. You get a notification when it’s ready to merge.</p>${t.map((i,k)=>`<div class="card"><div class="head"><b>${G[i].t}</b><span class="${k<S.step?'tag r':'sm mut'}">${k<S.step?'Done':k===S.step?'Working on it…':'Next'}</span></div><span class="mut">${said(i)}</span></div>`).join('')}<div class="card"><div class="head"><b>All checks</b><span class="sm mut">${S.step>=t.length?'Running…':'After the changes'}</span></div></div></div>`}
+function merge(){const t=todo(),o=openGaps(),left=G.map((_,i)=>i).filter(i=>S.a[i]!=null&&!willChange(i)),m=S.ms
+ if(m==='merged')return`<div class="mid stack"><h1>Merged</h1><p>The change is in <b>main</b>. The spec and its 16 issues are closed.</p><button class="link">Open the PR on GitHub</button></div>`
+ const H={ready:['Ready to merge','All your changes are made and every check passes.'],unanswered:['Ready to merge','All your changes are made and every check passes.'],red:['Not ready to merge','The checks fail. The AI is working on it.'],working:['Merging','You can close the app. It continues by itself.'],changed:['The code changed since you said yes','Someone else’s change touched the same file, so the AI had to combine the two.'],blocked:['GitHub doesn’t allow the merge yet','This repo needs a review from someone else first.']}[m]
+ const act={ready:`<button class="go" data-a="merge">Merge</button>`,unanswered:`<button class="go" data-a="merge">Merge</button>`,
+  red:`<button class="go" disabled>Merge</button><span class="mut sm">Off until the checks pass. Second try of three.</span>`,
+  changed:`<button class="go" data-a="m:working">Merge with this change</button><button class="alt" data-a="bad:x">Something is wrong</button>`,blocked:`<button class="go" data-a="m:working">Try again</button><button class="link">Open the PR on GitHub</button>`,working:''}[m]
+ const warn=S.warn?`<div class="warn stack"><p><b>${o.length===1?'One gap has':o.length+' gaps have'} no decision yet</b></p>${o.map(i=>`<p>${G[i].t}</p>`).join('')}<div class="row"><button class="go" data-a="decide">Decide now</button><button class="alt" data-a="m:working">Merge anyway</button></div></div>`:''
+ const work=m==='working'?`<div>${[['Bring in the latest main','Done'],['Run all checks again','Running…'],['Wait for GitHub’s checks','Next'],['Merge','Next']].map(x=>`<div class="card"><div class="head"><b style="font-weight:500">${x[0]}</b><span class="${x[1]==='Done'?'tag r':'sm mut'}">${x[1]}</span></div></div>`).join('')}</div>`:''
+ const diff=m==='changed'?`<div class="dia"><b>You saw</b>${chain(['A check gets stuck','+Stopped after your limit'])}<b>Now</b>${chain(['A check gets stuck','+Stopped after your limit','+The new log line from main is kept'])}</div><button class="link">See the code that changed</button>`:''
+ const res=['ready','unanswered','red'].includes(m)?`<div><h2 style="margin:8px 0">What changed</h2>${t.map(i=>`<details><summary><b>${G[i].t}</b> <span class="tag r">Fixed</span><br><span class="mut" style="padding-left:14px">${said(i)}</span></summary><div style="padding:4px 0 6px 14px">${S.a[i]==='own'?'':dia(i,S.a[i])}<p class="sm"><b>How it was checked:</b> ${G[i].chk}</p><p class="row sm" style="margin-top:8px"><button class="link">See the code</button><button class="link" data-a="bad:${i}">This isn’t right</button></p>${S.bad==i?`<div style="margin-top:10px"><textarea data-bad aria-label="What is wrong" placeholder="What is wrong with it?">${e(S.badtxt)}</textarea><button class="alt" style="margin-top:8px" data-a="redo">Change it again</button></div>`:''}</div></details>`).join('')||'<p class="mut">Nothing.</p>'}${left.length?`<h2 style="margin:18px 0 4px">Left as it is</h2>${left.map(i=>`<p class="mut">${G[i].t}</p>`).join('')}`:''}${o.length?`<h2 style="margin:18px 0 4px">No decision yet</h2>${o.map(i=>`<p>${G[i].t} <button class="link" data-a="decide:${i}">Decide</button></p>`).join('')}`:''}</div>`:''
+ return`<div class="mid stack"><div><h1>${H[0]}</h1><p style="margin-top:6px">${H[1]}</p></div>${diff}${warn||(act?`<div class="row">${act}</div>`:'')}${m==='changed'&&S.bad==='x'?`<div><textarea data-bad aria-label="What is wrong" placeholder="What is wrong with it?">${e(S.badtxt)}</textarea><button class="alt" style="margin-top:8px" data-a="redo">Change it again</button></div>`:''}${work}${res}${['ready','unanswered'].includes(m)?'<p class="sm mut">If something turns out wrong, this merge can be undone.</p>':''}</div>`}
+// ---------- the PR next to it ----------
+const prText=()=>{const o=openGaps().length,done=S.scene==='merge'
+ return`<b>The PR on GitHub, right now</b><p>${S.ms==='merged'&&done?'<b>Merged.</b>':o?`<b>Not ready to merge: ${o} of 6 points need your decision.</b>`:done?'<b>Ready to merge.</b>':'<b>Every point is decided. The changes are being made.</b>'}</p>${G.map((g,i)=>`<p>${S.a[i]!=null||S.gh[i]?'☑':'☐'} <b>${i+1}. ${g.t}.</b>${S.a[i]!=null?`<br>→ <b>${willChange(i)?(done?'Fixed':'Decided'):'Decided'}:</b> ${said(i)}`:''}</p>`).join('')}<hr><p style="color:#666">Do something on GitHub and see what the app makes of it:</p><button data-a="ghtick">Tick gap 3 by hand</button><button data-a="ghdec">Decide gap 5 with the PR’s prompt</button>`}
+// ---------- what the buttons do ----------
+const later=(ms,f)=>{clearTimeout(timer);timer=setTimeout(()=>{f();draw()},ms)}
+const nextOpen=i=>{for(let k=1;k<=G.length;k++){const j=(i+k)%G.length;if(S.a[j]==null&&!S.skipped?.[j])return j}return-1}
+const go=i=>{const j=nextOpen(i);if(j<0)S.end=true;else S.i=j;S.q='';scrollTo(0,0)}
+function work(){const t=todo();S.scene='changes';S.step=0;const tick=()=>{S.step++;if(S.step>t.length){S.scene='merge';S.ms=openGaps().length?'unanswered':'ready';S.warn=false;return}later(1300,tick)};if(t.length)later(1300,tick);else{S.scene='merge';S.ms='ready'}}
+const fill=()=>{if(!count())G.forEach((g,i)=>{if(i!==4){S.a[i]=g.r;S.sel[i]=g.r}})}
+const act={
+ sel(i,k){S.sel[i]=/^\d$/.test(k)?+k:k},more(i){S.more[i]=true},askq(i){const q=S.q.trim();if(q){S.qa[i].push([q,'(Made-up answer.) Claude reads the code and answers here in plain words. Your question changes nothing yet.']);S.q=''}},
+ goto(i){S.i=+i;S.end=false;S.q='';if(W==='C')S.open=+i;scrollTo(0,0)},next(i){S.a[i]=S.sel[i];go(+i)},skip(i){S.a[i]=null;S.sel[i]=null;(S.skipped??={})[i]=1;go(+i)},
+ finish(){S.end=true},open(i){S.open=S.open===+i?null:+i;S.q=''},all(){G.forEach((g,i)=>{const s=S.sel[i]??g.r;S.a[i]=s==='skip'||(s==='own'&&!S.own[i].trim())?null:s});work()},
+ start(){work()},sk(k){S.sk=+k},unstick(){const t=todo();S.stuck=false;if(S.sk===0){const i=t[t.length-1];S.a[i]=null;S.sel[i]=null}S.sk===1?work():(S.scene='merge',S.ms=openGaps().length?'unanswered':'ready')},
+ merge(){if(openGaps().length&&!S.warn)S.warn=true;else act.m('working')},m(k){S.scene='merge';S.warn=false;S.bad=null;fill();if(k==='ready')G.forEach((g,i)=>{if(S.a[i]==null)S.a[i]=g.o.length-1});if(k==='unanswered'&&!openGaps().length){S.a[4]=null;S.sel[4]=null}S.ms=k;clearTimeout(timer);if(k==='working')later(2600,()=>S.ms='merged')},
+ decide(i){S.scene='gaps';S.skipped={};S.warn=false;S.i=i==null?openGaps()[0]:+i;S.end=false;S.open=S.i},bad(i){S.bad=S.bad==i?null:i},redo(){if(S.badtxt.trim()){S.badtxt='';S.bad=null;work()}},
+ scene(n){clearTimeout(timer);if(n==='gaps')S=fresh();else{fill();S.stuck=false;if(n==='changes')work();else if(n==='stuck'){S.scene='changes';S.stuck=true;S.sk=null}}},
+ way(w){W=w;url.set('variant',w);try{history.replaceState(null,'','?'+url)}catch{}act.scene('gaps')},prev(){turn(-1)},next2(){turn(1)},pr(){showPR=!showPR},
+ ghtick(){S.gh[2]=true;S.a[2]=null;S.sel[2]=null;if(W==='C')S.open=2},ghdec(){S.a[4]=1;S.sel[4]=1}}
+const turn=d=>{const k=Object.keys(WAYS);act.way(k[(k.indexOf(W)+d+k.length)%k.length])}
+function need(){document.querySelectorAll('[data-need]').forEach(b=>b.disabled=!ready(+b.dataset.need))}
+function draw(){
+ const openD=[...document.querySelectorAll('details')].map(d=>d.open),was=S.scene+S.ms===draw.k;draw.k=S.scene+S.ms
+ const idx={gaps:6,changes:7,merge:8}[S.scene],line=S.scene==='gaps'?openGaps().length?`${openGaps().length} ${openGaps().length===1?'gap':'gaps'} to decide`:'All gaps decided':S.scene==='changes'?(S.stuck?'One change breaks the checks':'Making your changes'):S.ms==='merged'?'Merged':S.ms==='working'?'Merging':S.ms==='red'?'Fixing the checks':'Ready for you'
+ const nd=S.scene==='gaps'||S.stuck&&S.scene==='changes'||S.scene==='merge'&&!['merged','working','red'].includes(S.ms)
+ document.getElementById('app').innerHTML=`<div class="win"><nav class="side"><div class="h">project-flow</div><div class="r on ${nd?'need':''}">Steps from a file<small>${line}</small></div><div class="h">supper-club</div><div class="r">Potluck<small>Build, 9 of 17</small></div></nav><div><div class="strip">${['Start','Planning','Design','Spec','Build','Review and test','Gaps','Changes','Merge'].map((s,i)=>`<span class="${i===idx?'on':i<idx?'done':''}">${s}</span>`).join('')}</div><div class="page">${S.scene==='gaps'?VAR[W]():S.scene==='changes'?changes():merge()}</div></div></div>`
+ if(was)document.querySelectorAll('details').forEach((d,i)=>d.open=openD[i])
+ const p=document.getElementById('pr');p.hidden=!showPR;p.innerHTML=prText()
+ const b=(on,a,t)=>`<button class="${on?'on':''}" data-a="${a}">${t}</button>`
+ document.getElementById('bar').innerHTML=`<div><span>Gaps:</span> ${b(0,'prev','←')}${Object.entries(WAYS).map(([k,t])=>b(W===k&&S.scene==='gaps','way:'+k,k+' '+t)).join('')}${b(0,'next2','→')} <span>Changes:</span> ${b(S.scene==='changes'&&!S.stuck,'scene:changes','Working')}${b(S.scene==='changes'&&S.stuck,'scene:stuck','Stuck')} ${b(showPR,'pr','Show the PR')}</div><div><span>Merge:</span> ${Object.entries(MS).map(([k,t])=>b(S.scene==='merge'&&S.ms===k,'m:'+k,t)).join('')}</div>`
+ need()}
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b||b.disabled)return;const[f,...a]=b.dataset.a.split(':');act[f](...a);draw()})
+document.addEventListener('input',ev=>{const d=ev.target.dataset,v=ev.target.value;if('own'in d){S.own[d.own]=v;need()}else if('q'in d)S.q=v;else if('bad'in d)S.badtxt=v;else if('adv'in d)S.adv=v})
+document.addEventListener('keydown',ev=>{if(/TEXTAREA|INPUT/.test(ev.target.tagName))return;const d={ArrowLeft:-1,ArrowRight:1}[ev.key];if(d){turn(d);draw()}})
+S=fresh();draw()
+</script></html>
