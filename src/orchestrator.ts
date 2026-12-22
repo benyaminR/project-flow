@@ -819,28 +819,89 @@ function readPlan(node: AskNode, scope: Record<string, unknown>): { ok: true, pl
     if (typeof plan?.summary !== 'string' || !Array.isArray(plan.issues)) return { ok: false, error: `the plan ${rendered.text} needs a "summary" and a list of "issues"` }
     const isIssue = (issue: { id?: unknown, title?: unknown }): boolean => ['string', 'number'].includes(typeof issue?.id) && typeof issue.title === 'string'
     if (!plan.issues.every(isIssue)) return { ok: false, error: `each issue of the plan ${rendered.text} needs an "id" and a "title"` }
+    const { test_paths: testPaths, no_test_paths: noTestPaths, test_setup: testSetup } = plan as { test_paths?: unknown, no_test_paths?: unknown, test_setup?: unknown }
+    if (testPaths !== undefined) {
+      const error = findTestPathsError(testPaths)
+      if (error !== null) return { ok: false, error: `the plan ${rendered.text}: "test_paths" ${error}` }
+    }
+    const hasTestPaths = Array.isArray(testPaths) && testPaths.length > 0
+    if (!hasTestPaths && (typeof noTestPaths !== 'string' || noTestPaths.trim() === '')) return { ok: false, error: `the plan ${rendered.text}: a plan without test paths says why, in "no_test_paths"` }
+    if (testSetup !== undefined) {
+      const setup = testSetup as { file?: unknown, text?: unknown }
+      if (typeof setup?.file !== 'string' || typeof setup.text !== 'string') return { ok: false, error: `the plan ${rendered.text}: "test_setup" needs the "file" it is kept in and its "text"` }
+      const remote = findRemoteBackend(setup.text)
+      if (remote !== null) return { ok: false, error: `the plan ${rendered.text}: the test setup names a backend that is not on this Mac: ${remote}` }
+    }
     return { ok: true, plan }
   } catch (err) {
     return { ok: false, error: `the plan ${rendered.text} is not valid JSON: ${(err as Error).message}` }
   }
 }
 
+/** The first address in a test setup that is not on this Mac, or null: the tester never touches anything else. */
+function findRemoteBackend(text: string): string | null {
+  for (const [found] of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s`'"<>)\]]+/gi)) {
+    // A sentence's full stop or comma is not part of the address.
+    const url = found.replace(/[.,;:!?]+$/, '')
+    let host: string
+    try {
+      host = new URL(url).hostname.toLowerCase()
+    } catch {
+      return url
+    }
+    // A file on this Mac, such as file:///Users/me/.env, has no host.
+    const isOnMac = host === '' || host === 'localhost' || host.endsWith('.localhost') || /^127(\.\d{1,3}){3}$/.test(host) || host === '0.0.0.0' || host === '[::1]'
+    if (!isOnMac) return url
+  }
+  return null
+}
+
+/** Writes the test paths of a plan approval's answer into its plan file, in place of those the plan had. */
+function writeApprovedTestPaths(node: AskNode, scope: Record<string, unknown>, testPaths: unknown): { ok: true } | { ok: false, error: string } {
+  const rendered = render(node.plan!, scope)
+  if (!rendered.ok) return rendered
+  const error = findTestPathsError(testPaths)
+  if (error !== null) return { ok: false, error: `the answer's "test_paths": ${error}` }
+  const plan = JSON.parse(readFileSync(rendered.text, 'utf8')) as Record<string, unknown>
+  writeFileSync(`${rendered.text}.tmp`, JSON.stringify({ ...plan, test_paths: testPaths }, null, 2) + '\n')
+  renameSync(`${rendered.text}.tmp`, rendered.text)
+  return { ok: true }
+}
+
+/**
+ * What is wrong with a plan's test paths, or null: each has an `id`, a `title`, what it `needs` to start,
+ * and `steps`, each with what to `do` and what you should `see`; `missing` lists what it needs that isn't there.
+ */
+function findTestPathsError(testPaths: unknown): string | null {
+  if (!Array.isArray(testPaths)) return 'must be a list of test paths'
+  for (const [i, path] of (testPaths as Record<string, unknown>[]).entries()) {
+    const at = `test path ${i + 1}`
+    if (typeof path !== 'object' || path === null || typeof path.id !== 'string' || typeof path.title !== 'string' || typeof path.needs !== 'string') return `${at} needs an "id", a "title" and what it "needs" to start`
+    if (!Array.isArray(path.steps) || path.steps.length === 0) return `${at} needs its "steps"`
+    const isText = (value: unknown): boolean => typeof value === 'string' && value.trim() !== ''
+    const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && isText(step.do) && isText(step.see)
+    if (!(path.steps as Record<string, unknown>[]).every(isStep)) return `each step of ${at} needs what to "do" and what you should "see"`
+    if (path.missing !== undefined && (!Array.isArray(path.missing) || !path.missing.every((m) => typeof m === 'string'))) return `${at}: "missing" must be a list of texts`
+  }
+  return null
+}
+
 /** An answer saved in the run home: one per question, each the user's own words or the options they picked,
  * or null for a question that can be skipped and was. */
-type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown, onGitHub?: 'merged' | 'closed' } | { ok: false, error: string } | null
+type AnswerRead = { ok: true, answers: (string | string[] | null)[], comment?: string, decided?: string[], attachments?: string[], decisions?: unknown, testPaths?: unknown, onGitHub?: 'merged' | 'closed' } | { ok: false, error: string } | null
 
 /** Reads the answer to the question `id`; with `decided`, the small things the agent decided by itself, as the user kept or changed them. */
 function readAnswer(runHome: string, id: string, questions: Question[], decidedCount = 0): AnswerRead {
   const count = questions.length
   const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
-  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, onGitHub?: unknown }
+  let body: { answers?: unknown, comment?: unknown, decided?: unknown, attachments?: unknown, decisions?: unknown, test_paths?: unknown, onGitHub?: unknown }
   try {
     body = JSON.parse(readFileSync(path, 'utf8'))
   } catch (err) {
     return { ok: false, error: `the answer ${path} is not valid JSON: ${(err as Error).message}` }
   }
-  const { answers, comment, decided, attachments, decisions, onGitHub } = body ?? {}
+  const { answers, comment, decided, attachments, decisions, test_paths: testPaths, onGitHub } = body ?? {}
   const isAnswer = (a: unknown): boolean => typeof a === 'string' || (Array.isArray(a) && a.every((p) => typeof p === 'string'))
   if (!Array.isArray(answers) || answers.length !== count || !answers.every((a) => a === null || isAnswer(a))) return { ok: false, error: `the answer ${path} needs "answers", one for each of the ${count} questions` }
   const unskippable = answers.findIndex((a, i) => a === null && questions[i].can_skip !== true)
@@ -850,7 +911,7 @@ function readAnswer(runHome: string, id: string, questions: Question[], decidedC
   if (attachments !== undefined && (!Array.isArray(attachments) || !attachments.every((a) => typeof a === 'string'))) return { ok: false, error: `the answer ${path}: "attachments" must be a list of files` }
   return {
     ok: true, answers: answers as (string | string[] | null)[], ...comment !== undefined && { comment }, ...decided !== undefined && { decided: decided as string[] },
-    ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions },
+    ...attachments !== undefined && { attachments: attachments as string[] }, ...decisions !== undefined && { decisions }, ...testPaths !== undefined && { testPaths },
     ...(onGitHub === 'merged' || onGitHub === 'closed') && { onGitHub },
   }
 }
@@ -998,6 +1059,11 @@ async function runAsk(
       store.appendEvent({ item, node: node.id, n, mark: 'fail', text: `merge failed · ${merged.error.split('\n')[0]}` })
       nodeState.runs += 1
       return await ask(nodeState.runs, merged) ?? 'asking'
+    }
+    // The test paths as the user changed, added or removed them on the plan screen are approved with it.
+    if (node.kind === 'plan' && (first === 'Yes' || first === 'Later') && answer.testPaths !== undefined) {
+      const written = writeApprovedTestPaths(node, scope, answer.testPaths)
+      if (!written.ok) return fail(`answer unreadable · ${written.error}`, written.error)
     }
     if (first === 'Yes') {
       nodeState.output = 'Yes'
@@ -1932,8 +1998,9 @@ function sendBack(node: TopLevelNode, body: TopLevelNode[], nodes: Record<string
   if (node.retry_from === undefined) return undefined
   const target = body.findIndex((n) => n.id === node.retry_from)
   const targetState = nodes[node.retry_from]
-  // An approval's No always sends the work back, and the run it causes is never charged.
-  if ('ask' in node) {
+  // An approval's No always sends the work back, and the run it causes is never charged; an approval
+  // that couldn't be asked, such as a plan that can't be read, is charged like any failure.
+  if ('ask' in node && targetState.sentBack !== undefined) {
     targetState.unchargedRuns = (targetState.unchargedRuns ?? 0) + 1
     targetState.lastFailure = failure
     return target

@@ -485,6 +485,11 @@ const GUIDED_PLAN = {
     { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] as string[] },
     { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
   ],
+  test_paths: [
+    { id: 'export', title: 'Export your orders', needs: 'Signed in as the test customer, with two orders.', steps: [{ do: 'Open Orders, then tap Export', see: 'A CSV file with two rows' }] },
+    { id: 'empty', title: 'Export without orders', needs: 'Signed in as a new customer.', steps: [{ do: 'Open Orders', see: 'No Export button' }] },
+  ],
+  test_setup: { file: '.project-flow/test-setup.md', text: '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.\n' },
 }
 
 /**
@@ -531,6 +536,13 @@ if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt)) {
     console.log(readFileSync(h + '/wrong-plan-' + n, 'utf8'))
   } else {
     writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
+    // The plan turned out wrong while the button was built: its test path changes with it.
+    if (n === '42' && existsSync(h + '/plan-changes')) {
+      const planPath = readFileSync(h + '/plan-path', 'utf8')
+      const plan = JSON.parse(readFileSync(planPath, 'utf8'))
+      plan.test_paths[0].steps = [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }]
+      writeFileSync(planPath, JSON.stringify(plan))
+    }
     console.log('implemented\\n<finished/>')
   }
 } else if (/answered your questions/.test(prompt)) {
@@ -680,7 +692,7 @@ test('the guided flow loads with its own prompts and scripts, and its dry run wa
 
 /** A plan in which the button finds the plan wrong after the CSV is merged; the docs need only the CSV, and the icon waits for the button. */
 const WRONG_PLAN = {
-  summary: 'Customers can export their orders as a CSV file.',
+  ...GUIDED_PLAN,
   issues: [
     { id: 'csv', title: 'Orders as CSV', body: '## What to build\n\nThe orders as CSV.', depends_on: [] as string[] },
     { id: 'button', title: 'Export button', body: '## What to build\n\nA button that downloads them.', depends_on: ['csv'] },
@@ -769,4 +781,19 @@ test('in the guided flow, the answer to a wrong plan updates the spec and its is
   assert.doesNotMatch(icon.prompt, /An icon on the button\./)
   assert.ok(repo.claudeSessions().some((s) => /^Implement issue #45/.test(s.prompt)))
   assert.equal(repo.git('show', 'project-flow/spec-40:issue-41.txt'), 'built', 'nothing is rewound')
+})
+
+test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'plan-changes'), '')
+  assert.equal(repo.cli('start', 'guided', '--spec', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const built = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(built.code, 4, built.stderr + built.stdout)
+  assert.equal(repo.git('show', 'project-flow/spec-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
+  const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
+  assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
+  assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
 })

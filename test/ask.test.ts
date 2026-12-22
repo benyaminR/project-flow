@@ -1,7 +1,7 @@
 // The `ask` node: a flow stops to ask the user something, and goes on once the answer is in the run home.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { RunState } from '../src/store.ts'
 import { TestRepo, waitFor } from './test-repo.ts'
@@ -494,6 +494,7 @@ test('a plan approval shows the plan the agent wrote, offers to start now or lat
       { id: '12', number: 12, title: 'Orders table', body: 'An existing issue.', depends_on: [] },
       { id: 'export', title: 'Export button', body: 'A new issue.', depends_on: ['12'] },
     ],
+    no_test_paths: 'This plan changes no screen.',
   }
   repo.scriptClaude({ sessions: [{ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` }] })
 
@@ -511,4 +512,94 @@ test('a plan approval shows the plan the agent wrote, offers to start now or lat
   assert.equal(resumed.code, 0, resumed.stderr + resumed.stdout)
   assert.equal(repo.git('show', 'pf/plan:approved.txt'), 'later')
   assert.equal(repo.claudeSessions().length, 1)
+})
+
+/** A plan with its test paths and the test setup the AI wrote the first time something is to be tested. */
+const PLAN_WITH_PATHS = {
+  summary: 'You can export your orders as a CSV file.',
+  issues: [{ id: 'export', title: 'Export button', body: 'A new issue.', depends_on: [] }],
+  test_paths: [
+    {
+      id: 'export-orders', title: 'Export your orders', needs: 'Signed in as the test customer, with two orders.',
+      steps: [{ do: 'Open Orders', see: 'Your two orders' }, { do: 'Tap Export', see: 'A CSV file with two rows' }],
+    },
+    {
+      id: 'export-offline', title: 'Export without a connection', needs: 'Signed in, and the backend stopped.',
+      steps: [{ do: 'Tap Export', see: 'A message that the export needs a connection' }], missing: ['A way to stop the backend'],
+    },
+  ],
+  test_setup: {
+    file: '.project-flow/test-setup.md',
+    text: '# Test setup\n\nBackend: `npm run dev` in `server/`, on http://localhost:8080.\nApp: the `Shop` scheme.\nLogin: test@example.com / test1234.\nTest data: `npm run seed`.\nCopy: `.env`.\n',
+  },
+}
+
+const writePlanSession = (plan: unknown): { run: string } => ({ run: `node -e "require('fs').writeFileSync(process.env.PLAN, process.argv[1])" '${JSON.stringify(plan)}'` })
+
+test('test paths changed, added or removed on the plan screen are approved with the plan, also when a test path needs something that is missing', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', PLAN_APPROVAL)
+  repo.scriptClaude({ sessions: [writePlanSession(PLAN_WITH_PATHS)] })
+  const planFile = join(repo.runHome('plan'), 'plan.json')
+  assert.equal(repo.cliWithEnv({ PLAN: planFile }, 'start', 'plan').code, 4)
+  const asked = JSON.parse(repo.runFile('plan', 'questions/run/approve_plan-1.json'))
+  assert.deepEqual(asked.questions[0].plan.test_paths, PLAN_WITH_PATHS.test_paths)
+  assert.deepEqual(asked.questions[0].plan.test_setup, PLAN_WITH_PATHS.test_setup)
+
+  const edited = [
+    { ...PLAN_WITH_PATHS.test_paths[1], steps: [{ do: 'Tap Export', see: 'A message: "Export needs a connection"' }] },
+    { id: 'share', title: 'Share the export', needs: 'Signed in, with one order.', steps: [{ do: 'Tap Export, then Share', see: 'The share sheet with the CSV file' }] },
+  ]
+  answer(repo, 'plan', 'run/approve_plan-1', { answers: ['Yes'], test_paths: edited })
+  const r = repo.cli('resume', 'plan')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const approved = JSON.parse(readFileSync(planFile, 'utf8'))
+  assert.deepEqual(approved.test_paths, edited)
+  assert.deepEqual(approved.issues, PLAN_WITH_PATHS.issues)
+  assert.deepEqual(approved.test_setup, PLAN_WITH_PATHS.test_setup)
+})
+
+test('a plan without test paths says why, and one that doesn\'t say why is not shown', () => {
+  const said = new TestRepo()
+  said.writeFlow('plan', PLAN_APPROVAL)
+  const noScreen = { ...PLAN_WITH_PATHS, test_paths: [], no_test_paths: 'This plan changes no screen.', test_setup: undefined }
+  said.scriptClaude({ sessions: [writePlanSession(noScreen)] })
+  assert.equal(said.cliWithEnv({ PLAN: join(said.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 4)
+  const asked = JSON.parse(said.runFile('plan', 'questions/run/approve_plan-1.json'))
+  assert.deepEqual(asked.questions[0].plan.test_paths, [])
+  assert.equal(asked.questions[0].plan.no_test_paths, 'This plan changes no screen.')
+
+  const silent = new TestRepo()
+  silent.writeFlow('plan', PLAN_APPROVAL)
+  silent.scriptClaude({ sessions: [writePlanSession({ ...noScreen, no_test_paths: undefined })] })
+  const r = silent.cliWithEnv({ PLAN: join(silent.runHome('plan'), 'plan.json') }, 'start', 'plan')
+  assert.notEqual(r.code, 0)
+  assert.equal(silent.runFileExists('plan', 'questions/run/approve_plan-1.json'), false)
+  assert.match(silent.runFile('plan', 'events.log'), /a plan without test paths says why, in "no_test_paths"/)
+
+  const left = new TestRepo()
+  left.writeFlow('plan', PLAN_APPROVAL)
+  left.scriptClaude({ sessions: [writePlanSession({ ...noScreen, test_paths: undefined, no_test_paths: undefined })] })
+  assert.notEqual(left.cliWithEnv({ PLAN: join(left.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 0)
+  assert.match(left.runFile('plan', 'events.log'), /a plan without test paths says why, in "no_test_paths"/)
+})
+
+test('a plan whose test setup names a backend that is not on the Mac is not shown', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', PLAN_APPROVAL)
+  const remote = { ...PLAN_WITH_PATHS, test_setup: { ...PLAN_WITH_PATHS.test_setup, text: 'Backend: https://api.shop.example.com\nLogin: test@example.com / test1234.\n' } }
+  repo.scriptClaude({ sessions: [writePlanSession(remote)] })
+
+  const r = repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan')
+
+  assert.notEqual(r.code, 0)
+  assert.equal(repo.runFileExists('plan', 'questions/run/approve_plan-1.json'), false)
+  assert.match(repo.runFile('plan', 'events.log'), /the test setup names a backend that is not on this Mac: https:\/\/api\.shop\.example\.com/)
+
+  const lookalike = new TestRepo()
+  lookalike.writeFlow('plan', PLAN_APPROVAL)
+  lookalike.scriptClaude({ sessions: [writePlanSession({ ...remote, test_setup: { ...remote.test_setup, text: 'Backend: http://127.shop.example.com:8080\n' } })] })
+  assert.notEqual(lookalike.cliWithEnv({ PLAN: join(lookalike.runHome('plan'), 'plan.json') }, 'start', 'plan').code, 0)
+  assert.match(lookalike.runFile('plan', 'events.log'), /not on this Mac: http:\/\/127\.shop\.example\.com:8080/)
 })

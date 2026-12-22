@@ -52,6 +52,7 @@ nodes:
   - id: plan                                 # fills in only what is missing; builds nothing
     label: Plan
     agent: guided/plan.md
+    max_runs: 3                              # a plan that can't be shown goes back to it; a No costs nothing
 
   # The plan screen: what you get and the issues as a graph. Yes starts the build, Later approves it
   # and waits for you, and a No with your words goes back to the plan, which is shown again.
@@ -71,6 +72,13 @@ nodes:
       question: The plan is approved. Start the build now?
       options:
         - { label: Start, explanation: "The build starts with the latest main." }
+
+  # The test setup, written by the plan the first time something is to be tested, goes into the repo,
+  # and the test paths the tester walks are kept in the run home as they were approved.
+  - id: test_setup
+    shell: "node .project-flow/scripts/guided/write-test-setup.mjs {{run.home}}/plan.json .project-flow/test-setup.md"
+  - id: keep_test_paths
+    shell: "node .project-flow/scripts/guided/keep-test-paths.mjs {{run.home}}/plan.json {{run.home}}/test-paths.json"
 
   # ---- Build ------------------------------------------------------------------------------------
   - id: issues                               # creates the plan's new issues, and lists every issue to build
@@ -132,6 +140,10 @@ nodes:
             retry_from: implement
           - id: built                        # merged for good: a corrected plan never rewinds it
             shell: 'echo {{item.id}} >> "{{run.home}}/built"'
+
+  # A plan that changed during the build changed its test paths too: they are marked as changed.
+  - id: changed_test_paths
+    shell: "node .project-flow/scripts/guided/keep-test-paths.mjs {{run.home}}/plan.json {{run.home}}/test-paths.json"
 
   # ---- Review -----------------------------------------------------------------------------------
   # Names that break the repo's rules are fixed first, without asking; a red full gate undoes them.

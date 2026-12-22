@@ -12,12 +12,14 @@ they are filled in, the run stops at its first gate and says so.
 | Step | Nodes |
 | --- | --- |
 | The spec and its open issues, from GitHub | `read_spec` → [`read-spec.mjs`](scripts/guided/read-spec.mjs) |
-| Fill in what is missing: a spec without issues gets them, with their dependencies. Builds nothing | `plan` ([prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
+| Fill in what is missing: a spec without issues gets them, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` ([prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
 | The plan screen: approve and start, approve and start later, or ask for a change | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
+| The test setup the plan wrote goes into the repo, and the approved test paths are kept in the run home | `test_setup` → [`write-test-setup.mjs`](scripts/guided/write-test-setup.mjs), `keep_test_paths` → [`keep-test-paths.mjs`](scripts/guided/keep-test-paths.mjs) |
 | Create the new issues, each with `## Parent` and `## Blocked by` | `issues` → [`create-issues.mjs`](scripts/guided/create-issues.mjs) |
 | Bring in the latest main, and run the gates before the first issue | `latest_main`, `baseline` |
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
 | A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
+| Test paths the plan changed during the build are marked as changed | `changed_test_paths` |
 | Fix the names, then the spec and architecture reviews, then check every finding | `naming_fix` … `check_findings`, `describe` |
 | The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
 | Close the spec and its issues | `close_spec` |
