@@ -23,7 +23,7 @@ enum ShellEnvironment {
 
   /// Runs the shell as a terminal would, so that its PATH and tools are the developer's own. Its rc
   /// files may print terminal codes and greetings, so only what is between the markers counts.
-  static func read() async -> Result<[String: String], ShellProblem> {
+  static func read() async -> Result<[String: String], HelperFailure> {
     let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
     let process = Process(), output = Pipe()
     process.executableURL = URL(filePath: shell)
@@ -32,21 +32,22 @@ enum ShellEnvironment {
     let collected = Collected()
     output.fileHandleForReading.readabilityHandler = { h in
       let d = h.availableData
-      if d.isEmpty { h.readabilityHandler = nil; collected.finish() } else { collected.append(d) }
+      // The end marker is enough: something the rc files started in the background may keep the pipe open.
+      if d.isEmpty { h.readabilityHandler = nil; collected.finish() } else if collected.append(d, until: Data("\n\(end)\n".utf8)) { collected.finish() }
     }
     do { try process.run() } catch { return .failure(.notStarted(shell)) }
     let answered = await collected.wait(timeout: timeout)
     if !answered { process.terminate(); return .failure(.noAnswer(shell)) }
-    return parse(collected.data).map { .success($0) } ?? .failure(.noAnswer(shell))
+    return parse(collected.data).map { .success($0) } ?? .failure(.noEnvironment(shell))
   }
 
   private static func parse(_ data: Data) -> [String: String]? {
     guard let text = String(data: data, encoding: .utf8),
           let a = text.range(of: "\n\(begin)\n"), let b = text.range(of: "\n\(end)\n", range: a.upperBound..<text.endIndex) else { return nil }
     var env: [String: String] = [:]
-    for entry in text[a.upperBound..<b.lowerBound].split(separator: "\0") {
-      guard let eq = entry.firstIndex(of: "=") else { continue }
-      env[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
+    for pair in text[a.upperBound..<b.lowerBound].split(separator: "\0") {
+      guard let eq = pair.firstIndex(of: "=") else { continue }
+      env[String(pair[..<eq])] = String(pair[pair.index(after: eq)...])
     }
     return env
   }
@@ -57,12 +58,14 @@ enum ShellEnvironment {
   }
 }
 
-enum ShellProblem: Error {
-  case notStarted(String), noAnswer(String), noNode, noClone
+/** Why the helper couldn't be started: the shell, Node or the clone, in one sentence. */
+enum HelperFailure: Error {
+  case notStarted(String), noAnswer(String), noEnvironment(String), noNode, noClone
   var sentence: String {
     switch self {
     case .notStarted(let shell): "Your shell \(shell) could not be started."
-    case .noAnswer(let shell): "Your shell \(shell) didn't answer within 10 seconds, so project-flow can't find Node."
+    case .noAnswer(let shell): "Your shell \(shell) didn't answer within \(Int(ShellEnvironment.timeout)) seconds, so project-flow can't find Node."
+    case .noEnvironment(let shell): "Your shell \(shell) ended without printing its environment, so project-flow can't find Node."
     case .noNode: "Node isn't installed in your shell. Install it, then check again."
     case .noClone: "This app doesn't know where its project-flow clone is. Install it again from the clone."
     }
@@ -75,7 +78,8 @@ private final class Collected: @unchecked Sendable {
   private let lock = NSLock(); private var buffer = Data(); private var done = false
   private var waiter: CheckedContinuation<Bool, Never>?
   var data: Data { lock.withLock { buffer } }
-  func append(_ d: Data) { lock.withLock { buffer.append(d) } }
+  /** Appends `d`, and says whether what was collected now holds `marker`. */
+  func append(_ d: Data, until marker: Data) -> Bool { lock.withLock { buffer.append(d); return buffer.range(of: marker) != nil } }
   func finish() { resume(true) }
   func wait(timeout: TimeInterval) async -> Bool {
     await withCheckedContinuation { c in
@@ -90,11 +94,24 @@ private final class Collected: @unchecked Sendable {
   }
 }
 
+/** Splits a pipe's output into whole lines, from any thread; a line's end that hasn't come yet is kept. */
+private final class Lines: @unchecked Sendable {
+  private let lock = NSLock(); private var buffer = Data()
+  func take(_ d: Data) -> [Data] {
+    lock.withLock {
+      buffer.append(d)
+      var lines: [Data] = []
+      while let nl = buffer.firstIndex(of: 10) { lines.append(buffer[buffer.startIndex..<nl]); buffer = Data(buffer[(nl + 1)...]) }
+      return lines
+    }
+  }
+}
+
 /** The helper process, alive as long as the app: closing its stdin when the app ends ends it too. */
 @MainActor @Observable final class Helper {
   var repos: [RepoGroup] = []
-  /** Why there is no helper: the shell or Node, in one sentence. */
-  var problem: ShellProblem?
+  /** Why there is no helper: the shell, Node or the clone, in one sentence. */
+  var failure: HelperFailure?
   var isStarting = true
   var isGone = false
   /** The last thing the helper refused, such as a folder that is no repo. */
@@ -105,29 +122,27 @@ private final class Collected: @unchecked Sendable {
   init() { Task { await start() } }
 
   func start() async {
-    isStarting = true; problem = nil; isGone = false
+    isStarting = true; failure = nil; isGone = false
     defer { isStarting = false }
     guard let clone = Bundle.main.url(forResource: "clone-path", withExtension: nil).flatMap({ try? String(contentsOf: $0, encoding: .utf8) })?
-      .trimmingCharacters(in: .whitespacesAndNewlines), !clone.isEmpty else { problem = .noClone; return }
+      .trimmingCharacters(in: .whitespacesAndNewlines), !clone.isEmpty else { failure = .noClone; return }
     let env: [String: String]
     switch await ShellEnvironment.read() {
-    case .failure(let p): problem = p; return
+    case .failure(let f): failure = f; return
     case .success(let e): env = e
     }
-    guard let node = ShellEnvironment.find("node", in: env) else { problem = .noNode; return }
+    guard let node = ShellEnvironment.find("node", in: env) else { failure = .noNode; return }
     let process = Process(), stdin = Pipe(), stdout = Pipe()
     process.executableURL = URL(filePath: node)
     process.arguments = ["--no-warnings", "\(clone)/bin/project-flow-helper.js"]
     process.environment = env
     process.currentDirectoryURL = URL(filePath: clone)
     process.standardInput = stdin; process.standardOutput = stdout; process.standardError = FileHandle.standardError
-    var buffer = Data()
+    let lines = Lines()
     stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
       if d.isEmpty { h.readabilityHandler = nil; Task { @MainActor in self?.isGone = true }; return }
-      buffer.append(d)
-      while let nl = buffer.firstIndex(of: 10) {
-        let line = buffer[buffer.startIndex..<nl]; buffer = Data(buffer[(nl + 1)...])
+      for line in lines.take(d) {
         if let m = try? JSONDecoder().decode(Message.self, from: line) { Task { @MainActor in self?.receive(m) } }
       }
     }

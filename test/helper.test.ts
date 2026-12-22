@@ -203,3 +203,18 @@ test('a chosen folder that is no git repo is refused in one sentence, and the he
   assert.equal(readGroups(added).find((g) => g.path === folder), undefined)
   await endHelper(helper)
 })
+
+test('a message that is not JSON is refused in one sentence, and the helper goes on', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.child.stdin!.write('not json\n')
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'error')
+  helper.send({ type: 'add-repo', path: repo.dir })
+  const added = await helper.waitForMessage('the added repo', (m) => m.type === 'runs' && findGroup(m, repo.dir) !== undefined)
+
+  assert.equal(refused.text, 'The helper got a message that is not JSON.')
+  assert.ok(findGroup(added, repo.dir))
+  await endHelper(helper)
+})

@@ -19,9 +19,9 @@ function buildRunRow({ state }: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(state), line: describeRun(state) }
 }
 
-/** Something broke, or the run stopped unexpectedly: what only the user can see to. */
+/** A waiting run, whatever it waits for, or a run that stopped unexpectedly: only the user can move it on. */
 function isNeedingYou(state: RunState): boolean {
-  return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
+  return state.status === 'waiting' || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
 /** One line on what the run is doing, or why it isn't. */
@@ -110,8 +110,14 @@ function sendRuns(): void {
 }
 
 function receive(line: string): void {
-  const message = JSON.parse(line) as { type: string, path?: string }
-  if (message.type === 'add-repo' && message.path) {
+  let message: { type?: unknown, path?: unknown } | null
+  try {
+    message = JSON.parse(line) as { type?: unknown, path?: unknown } | null
+  } catch {
+    send({ type: 'error', text: 'The helper got a message that is not JSON.' })
+    return
+  }
+  if (message?.type === 'add-repo' && typeof message.path === 'string' && message.path) {
     addRepo(message.path)
     sendRuns()
   }

@@ -39,7 +39,7 @@ struct MainView: View {
       }
       .navigationSplitViewColumnWidth(min: 220, ideal: 260)
     } detail: {
-      if let problem = helper.problem { ProblemView(helper: helper, problem: problem) }
+      if let failure = helper.failure { HelperFailureView(helper: helper, failure: failure) }
       else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }
       else if let picked, let repo = helper.repos.first(where: { $0.id == picked.repo }), let run = repo.runs.first(where: { $0.id == picked.run }) {
         RunView(run: run).navigationTitle(run.id).navigationSubtitle(repo.name)
@@ -105,13 +105,13 @@ struct StartView: View {
   }
 }
 
-/** A missing tool in one sentence, a command to copy and "Check again". */
-struct ProblemView: View {
-  let helper: Helper; let problem: ShellProblem
+/** Why the helper couldn't start in one sentence, a command to copy and "Check again". */
+struct HelperFailureView: View {
+  let helper: Helper; let failure: HelperFailure
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(problem.sentence).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-      if let command = problem.command {
+      Text(failure.sentence).font(.system(size: 17, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+      if let command = failure.command {
         HStack {
           Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
           Button("Copy", systemImage: "doc.on.doc") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) }.labelStyle(.iconOnly)

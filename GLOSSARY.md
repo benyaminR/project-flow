@@ -124,6 +124,14 @@ _Avoid_: Runner, engine, harness
 The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on.
 _Avoid_: Server, daemon, backend
 
+**Added repo**:
+A repo the user chose by one of its folders in the app; the helper keeps the list in `~/.project-flow/repos.json`, and the sidebar shows an added repo even before it has runs.
+_Avoid_: Project, saved repo
+
+**Needs you**:
+What the helper says of a run only the user can move on: a waiting run, whatever it waits for, or one that stopped unexpectedly. The sidebar marks it in orange.
+_Avoid_: Attention, alert, blocked
+
 **Debug command**:
 The `project-flow` terminal command, for automated tests, debugging and developers trying out their own flow; everyone else uses the app.
 _Avoid_: CLI, terminal app
