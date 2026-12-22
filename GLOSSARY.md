@@ -8,6 +8,18 @@ A deterministic dev-harness builder: developers describe software factories as Y
 A YAML definition of a harness: the nodes to run and the deterministic rules for ordering, branching, retrying and running for-each groups between them.
 _Avoid_: Workflow, pipeline, profile
 
+**Guided flow**:
+The flow that comes with the app and takes work from an idea to a merged pull request, in one run.
+_Avoid_: Default flow, main flow, wizard
+
+**Stage**:
+A part of the guided flow the user can recognise, such as Planning or Testing, made up of one or more nodes.
+_Avoid_: Step, phase
+
+**Approval**:
+A point where a run waits for the user to accept something or say what to change; a planning question, which asks for information, is not an approval.
+_Avoid_: Sign-off, checkpoint, confirmation
+
 **Flow error**:
 A rule of the flow file the loader refuses before anything runs; `start` prints every flow error and exits 2, and the run is refused.
 _Avoid_: Validation error, schema error, config error
