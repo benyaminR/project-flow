@@ -12,10 +12,6 @@ _Avoid_: Workflow, pipeline, profile
 The flow that comes with the app and takes work from an idea to a merged pull request, in one run.
 _Avoid_: Default flow, main flow, wizard
 
-**Stage**:
-A part of the guided flow the user can recognise, such as Planning or Testing, made up of one or more nodes.
-_Avoid_: Step, phase
-
 **Tester**:
 The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.
 _Avoid_: Test agent, QA, design reviewer
@@ -73,8 +69,16 @@ One building block of a flow; either agentic (a Claude session does the work), d
 _Avoid_: Step, stage, task
 
 **Top-level node**:
-A node or for-each listed directly under the flow's `nodes`; top-level nodes run in list order, in the run worktree.
-_Avoid_: Root node, main step
+A node or for-each listed directly under the flow's `nodes`; top-level nodes run in list order, in the run worktree. The run view's strip shows them, for every flow.
+_Avoid_: Root node, main step, stage
+
+**Label**:
+A node's readable name, given in the flow with `label:`; the app shows it instead of the node's id, and shows the id when there is none.
+_Avoid_: Title, display name, stage name
+
+**Run view**:
+What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph with a panel for the item clicked; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
+_Avoid_: Dashboard, run page, detail view
 
 **Agent node**:
 A node whose work is done by one Claude Code session, using the developer's Claude subscription.

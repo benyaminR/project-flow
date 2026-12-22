@@ -676,3 +676,39 @@ nodes:
       - { id: report, shell: "echo {{implement.pre_sha}}" }
 `, /node "report": \{\{implement.pre_sha\}\}: a node has only "output" and "status"/)
 })
+
+test('a label that is no readable text is refused, on a node and on a for-each', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []", label: 3 }
+  - id: build
+    label: ""
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true", label: Work }
+`, /node "discover": label must be a non-empty string[\s\S]*node "build": label must be a non-empty string/)
+})
+
+test('a readable label is accepted on any node', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ok', `
+run_branch: pf/ok
+nodes:
+  - { id: discover, shell: "echo '[]'", label: Find the work }
+  - id: build
+    label: Build each piece
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true", label: Work }
+      - id: landing
+        label: Land it
+        lock: run_branch
+        nodes:
+          - { id: merge, merge: {}, label: Merge }
+`)
+
+  const r = repo.cli('start', 'ok')
+
+  assert.equal(r.code, 0, r.stdout + r.stderr)
+})

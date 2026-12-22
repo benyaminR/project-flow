@@ -42,7 +42,7 @@ struct MainView: View {
       if let failure = helper.failure { HelperFailureView(helper: helper, failure: failure) }
       else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }
       else if let picked, let repo = helper.repos.first(where: { $0.id == picked.repo }), let run = repo.runs.first(where: { $0.id == picked.run }) {
-        RunView(run: run).navigationTitle(run.id).navigationSubtitle(repo.name)
+        RunScreen(helper: helper, repo: repo.id, run: run.id).id(Picked(repo: repo.id, run: run.id)).navigationTitle(run.id).navigationSubtitle(repo.name)
       } else { StartView(helper: helper, choose: { choosing = true }).navigationTitle("New").navigationSubtitle("") }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { helper.addRepo(url) } }
@@ -79,16 +79,6 @@ struct Mark: View {
         }
       }
     }.frame(width: 18, height: 18)
-  }
-}
-
-struct RunView: View {
-  let run: RunRow
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(run.line).font(.system(size: 22, weight: .semibold))
-      Text(run.needsYou ? "This run needs you." : "Nothing needs you.").foregroundStyle(.secondary)
-    }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 }
 
