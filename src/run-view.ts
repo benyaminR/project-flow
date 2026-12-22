@@ -3,8 +3,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listSections, parseFlow, type ForEachBlock, type TopLevelNode } from './flow.ts'
-import { listOpenQuestions, type StoredRun } from './orchestrator.ts'
-import { buildLogFolderPath, parseEvent, RUN_ITEM, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import type { StoredRun } from './orchestrator.ts'
+import { buildLogFolderPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
@@ -45,22 +45,9 @@ export interface ViewGraph {
   focus: { x: number, y: number, width: number, height: number } | null
 }
 
-/** An open question, as the ask node wrote it to the run home: the app shows it and sends back its answer by `id`. */
-export interface ViewQuestion {
-  id: string, item: string, node: string, label: string
-  /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
-  isApproval: boolean
-  questions: Record<string, unknown>[]
-}
-
-/** The run's open questions, read from its run home; one that isn't written yet is left out. */
-export function readOpenQuestions(runHome: string, state: RunState): ViewQuestion[] {
-  return listOpenQuestions(state).flatMap((id) => {
-    const path = join(runHome, 'questions', `${id}.json`)
-    if (!existsSync(path)) return []
-    const { item, node, label, isApproval, questions } = JSON.parse(readFileSync(path, 'utf8')) as ViewQuestion
-    return [{ id, item, node, label, isApproval, questions }]
-  })
+/** What the run asks you, as the row and the run view say it: `Needs you: a question, <label>`. */
+export function describeOpenQuestions(questions: OpenQuestion[]): string {
+  return `Needs you: ${questions.length === 1 ? 'a question' : `${questions.length} questions`}, ${questions.map((q) => q.label).join(', ')}`
 }
 
 export interface RunView {
@@ -76,7 +63,7 @@ export interface RunView {
   /** Null for a flow without a for-each, which is drawn as a chain of its nodes. */
   graph: ViewGraph | null
   /** The questions the run asks you and that you haven't answered yet. */
-  questions: ViewQuestion[]
+  questions: OpenQuestion[]
 }
 
 /** The size of a box, and the room between columns and between rows. */
@@ -100,7 +87,7 @@ const titleOf = (id: string, items: Record<string, ItemState>): string => {
   return typeof title === 'string' && title ? title : id
 }
 
-function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: ViewQuestion[]): { sentence: string, detail: string } {
+function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[]): { sentence: string, detail: string } {
   const all = Object.entries(items ?? {})
   const done = all.filter(([, i]) => i.status === 'done').length
   const held = all.filter(([id]) => isHeldBack(id, items!)).length
@@ -112,8 +99,7 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
   }
   // An open question needs you, also while the rest of the run is still working.
   if (questions.length && (state.status === 'waiting' || state.status === 'running')) {
-    const asked = `Needs you: ${questions.length === 1 ? 'a question' : `${questions.length} questions`}, ${questions.map((q) => q.label).join(', ')}.`
-    return { sentence: asked, detail: state.status === 'running' ? 'The rest keeps going.' : 'Nothing else can run until you answer.' }
+    return { sentence: `${describeOpenQuestions(questions)}.`, detail: state.status === 'running' ? 'The rest keeps going.' : 'Nothing else can run until you answer.' }
   }
   if (state.status === 'waiting') {
     if (gaveUp.length) {

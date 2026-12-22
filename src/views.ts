@@ -1,8 +1,7 @@
 // Terminal views: the item × node grid of `status` and the live `start`, the plain exit summary printed when `start` ends, the `runs` table and `logs` lines on a TTY.
 import { listSections, type Flow, type FlowNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import { NAMES } from './names.ts'
-import { readOpenQuestions } from './run-view.ts'
-import { buildLogFolderPath, RUN_ITEM, type ItemState, type ParsedRunEvent, type EventMark, type NodeState, type RunState } from './store.ts'
+import { buildLogFolderPath, readOpenQuestions, RUN_ITEM, type ItemState, type ParsedRunEvent, type EventMark, type NodeState, type RunState } from './store.ts'
 
 /**
  * One exit code per outcome. A run still `running` when `start` exits has crashed, and so has

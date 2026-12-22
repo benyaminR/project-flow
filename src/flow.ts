@@ -282,6 +282,10 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
     if (type === 'ask') checkAsk(node.ask, label)
+    // An approval is answered Yes or No, so its options are fixed.
+    if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
+      for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)
+    }
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
     if (type === 'agent') {

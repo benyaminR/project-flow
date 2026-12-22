@@ -25,11 +25,11 @@ The text file in a repo that says how to start its app on the developer's Mac an
 _Avoid_: Repo config, test environment, profile
 
 **Question**:
-Something a run asks the user, either fixed in the flow by an `ask` node or written by an earlier agent as a question list the `ask` node shows; work that doesn't need the answer continues. The ask node writes it to the run home as `questions/<item>/<node>-<n>.json`; while it is open the node is `asking`, its item gives up its place, items that depend on it wait without being quarantined, and a lock it holds is kept. When nothing else can run, the run is `waiting` with the reason `question`.
+Something a run asks the user, either fixed in the flow by an `ask` node or written by an earlier agent as a question list the `ask` node shows; work that doesn't need the answer continues. The ask node writes it to the run home as `questions/<item>/<node>-<n>.json`, removing any answer left there from an earlier pass; while it is open the node is `asking`, its item gives up its place, items that depend on it wait without being quarantined, and a lock it holds is kept. When nothing else can run, the run is `waiting` with the reason `question`. Time an item spends asking counts towards no for-each `timeout`.
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-The user's reply to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words or the options they picked. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:

@@ -746,3 +746,12 @@ nodes:
   - { id: b, shell: "true" }
 `, /node "a": \{\{b\.output\}\} refers to "b", which can't have run yet/)
 })
+
+test('an approval is answered Yes or No, so it can\'t have its own options', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "true" }
+  - { id: b, ask: { question: "Build it?", options: [{ label: Ship }] }, retry_from: a }
+`, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
+})

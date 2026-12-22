@@ -83,13 +83,13 @@ struct QuestionsView: View {
   }
 
   private var isComplete: Bool {
-    drafts.count == open.questions.count && drafts.allSatisfy { !$0.picked.isEmpty || !$0.words.trimmingCharacters(in: .whitespaces).isEmpty }
-      && !(open.isApproval && drafts.first?.picked == ["No"] && comment.trimmingCharacters(in: .whitespaces).isEmpty)
+    drafts.count == open.questions.count && drafts.allSatisfy { !$0.picked.isEmpty || !$0.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+      && !(open.isApproval && drafts.first?.picked == ["No"] && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   private func send() {
     let answers: [Any] = zip(drafts, open.questions).map { d, q in
-      if !d.words.trimmingCharacters(in: .whitespaces).isEmpty { return d.words }
+      if !d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return d.words }
       return q.pick_several == true ? d.picked : d.picked.first ?? ""
     }
     helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: open.isApproval && drafts.first?.picked == ["No"] ? comment : nil)

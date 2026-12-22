@@ -11,9 +11,9 @@ import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
-import { buildRunView, readOpenQuestions } from './run-view.ts'
+import { buildRunView, describeOpenQuestions } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
-import type { RunState } from './store.ts'
+import { buildAnswerPath, readOpenQuestions, type RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
 export interface RunRow { id: string, status: RunState['status'], reason: string | null, needsYou: boolean, line: string }
@@ -39,7 +39,7 @@ function isNeedingYou({ state, runHome }: StoredRun): boolean {
 /** One line on what the run is doing, or why it isn't. */
 function describeRun({ state, runHome }: StoredRun): string {
   const questions = state.status === 'running' || state.status === 'waiting' ? readOpenQuestions(runHome, state) : []
-  if (questions.length) return `Needs you: ${questions.length === 1 ? 'a question' : `${questions.length} questions`}, ${questions.map((q) => q.label).join(', ')}`
+  if (questions.length) return describeOpenQuestions(questions)
   if (state.status === 'running') {
     const running = Object.entries(state.nodes).find(([, node]) => node.status === 'running')
     return running ? `Working on ${running[0]}` : 'Working'
@@ -425,7 +425,7 @@ async function saveAnswer(repo: string, id: string, questionId: string, answers:
   if (!Array.isArray(answers) || answers.length !== open.questions.length || !answers.every(isAnswer)) return refuse(`Answer each of the ${open.questions.length} questions.`)
   if (comment !== undefined && typeof comment !== 'string') return refuse('A comment must be text.')
   if (open.isApproval && answers[0] === 'No' && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
-  const path = join(run.runHome, 'answers', `${questionId}.json`)
+  const path = buildAnswerPath(run.runHome, questionId)
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, JSON.stringify({ answers, ...typeof comment === 'string' && { comment } }, null, 2) + '\n')
@@ -440,7 +440,7 @@ const continuedWithAnswers = new Set<string>()
 /** A run that waits for answers it now has is continued; a live run picks its answers up by itself. */
 function continueAnswered(repo: string, { runHome, state }: StoredRun, isAsked = false): void {
   if (state.status !== 'waiting' || state.reason !== 'question' || readLiveOrchestratorPid(runHome, state) !== null) return
-  const answered = readOpenQuestions(runHome, state).filter((q) => existsSync(join(runHome, 'answers', `${q.id}.json`))).map((q) => q.id)
+  const answered = readOpenQuestions(runHome, state).filter((q) => existsSync(buildAnswerPath(runHome, q.id))).map((q) => q.id)
   const key = JSON.stringify([repo, state.id, answered])
   if (!answered.length || (continuedWithAnswers.has(key) && !isAsked)) return
   continuedWithAnswers.add(key)

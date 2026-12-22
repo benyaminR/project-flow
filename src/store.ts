@@ -1,5 +1,5 @@
 // Run store: owns the run home `~/.project-flow/<repo key>/<run-id>/` and its versioned state.json.
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InputValue } from './flow.ts'
 
@@ -7,6 +7,9 @@ export type RunStatus = 'running' | 'waiting' | 'stopped' | 'finished'
 export type RunReason = 'question' | 'needs-you' | 'user' | 'crashed' | 'usage-limit'
 /** `asking`: an ask node whose question is open, until its answer is in the run home. */
 export type NodeStatus = 'pending' | 'running' | 'asking' | 'done' | 'failed' | 'skipped' | 'interrupted'
+
+/** An approval's No: the question asked and the user's comment, which go back to its retry_from node. */
+export interface SentBack { question: string, comment: string }
 
 /** One agent session: the `run`th run of its node. */
 export interface SessionRecord { run: number, turns: number | null, durationMs: number }
@@ -29,9 +32,9 @@ export interface NodeState {
   /** An agent node's latest session, which an approval's No continues. */
   sessionId?: string
   /** An agent node sent back by an approval's No: the comment its next run gets, which costs no budget. */
-  sentBack?: { question: string, comment: string }
+  sentBack?: SentBack
   /** Every No an approval sent back to this agent node, for a fresh session when its own is gone. */
-  earlierAnswers?: { question: string, comment: string }[]
+  earlierAnswers?: SentBack[]
   /** A merge's run branch before it merged, and its merge commit ("" until it passes). */
   preSha?: string
   mergedSha?: string
@@ -122,6 +125,50 @@ export function parseEvent(line: string): ParsedRunEvent | null {
 /** One log folder each time a node runs: `logs/<item>/<node>-<n>/`. */
 export function buildLogFolderPath(runHome: string, item: string, node: string, n: number): string {
   return join(runHome, 'logs', item, `${node}-${n}`)
+}
+
+/** Where an ask node writes the question `id` (`<item>/<node>-<n>`): `questions/<id>.json`. */
+export function buildQuestionPath(runHome: string, id: string): string {
+  return join(runHome, 'questions', `${id}.json`)
+}
+
+/** Where the answer to the question `id` is saved: `answers/<id>.json`. */
+export function buildAnswerPath(runHome: string, id: string): string {
+  return join(runHome, 'answers', `${id}.json`)
+}
+
+/** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
+export function listOpenQuestions(state: RunState): string[] {
+  const open: string[] = []
+  for (const [id, node] of Object.entries(state.nodes)) {
+    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}`)
+    for (const [itemId, item] of Object.entries(node.items ?? {})) {
+      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
+    }
+  }
+  return open
+}
+
+/** An open question, as the ask node wrote it to the run home: the app shows it and sends back its answer by `id`. */
+export interface OpenQuestion {
+  id: string, item: string, node: string, label: string
+  /** A yes or no question about the work: a No needs a comment, and sends all of the work back. */
+  isApproval: boolean
+  questions: Record<string, unknown>[]
+}
+
+/** The run's open questions, read from its run home; one that isn't written yet, or can't be read, is left out. */
+export function readOpenQuestions(runHome: string, state: RunState): OpenQuestion[] {
+  return listOpenQuestions(state).flatMap((id) => {
+    const path = buildQuestionPath(runHome, id)
+    if (!existsSync(path)) return []
+    try {
+      const { item, node, label, isApproval, questions } = JSON.parse(readFileSync(path, 'utf8')) as OpenQuestion
+      return [{ id, item, node, label, isApproval, questions }]
+    } catch {
+      return []
+    }
+  })
 }
 
 /** What the orchestrator records a run through: the run home, or nothing at all in a dry run. */

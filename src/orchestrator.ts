@@ -1,7 +1,7 @@
 // Orchestrator: runs a flow's top-level nodes in list order in the run worktree, and each
 // for-each item's body in its own item worktree.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
@@ -11,7 +11,7 @@ import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, readQuestions, type QuestionsRead } from './questions.ts'
-import { DryRunStore, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, STATE_VERSION } from './store.ts'
+import { buildAnswerPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type Store, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
@@ -431,7 +431,7 @@ interface Caller {
    */
   itemWorktree?: string
   /** Fires when nothing else in the for-each can run: an open question stops waiting, and the run waits for its answer. */
-  park?: AbortSignal
+  runWaits?: AbortSignal
   /** Called when the item starts and stops waiting for an answer: while it waits, it gives up its place. */
   onAsking?: (isAsking: boolean) => void
 }
@@ -666,29 +666,17 @@ async function runNode(
 }
 
 /** The next message to an agent's session when an approval sent all the work back to it. */
-function buildSentBackMessage({ question, comment }: { question: string, comment: string }): string {
+function buildSentBackMessage({ question, comment }: SentBack): string {
   return `The user was asked "${question}" about the work and did not approve it. An approval sends back all of the work, never single items of it. Their comment:\n\n${comment}\n\nChange the work as they ask, then finish as before.`
 }
 
 /** For a fresh session whose earlier one is gone: every question about the work, and the user's answer. */
-function buildEarlierAnswers(answers: { question: string, comment: string }[]): string {
+function buildEarlierAnswers(answers: SentBack[]): string {
   return [
     'You did this work before, in a session that no longer exists. The user was asked about it and sent all of it back:',
     ...answers.map(({ question, comment }) => `- Asked "${question}", they answered No: ${comment}`),
     'Read `git log` and `git status` to see the work as it is, and change it as they asked.',
   ].join('\n')
-}
-
-/** Every open question of the run, by its id: `<item>/<node>-<n>`, as under `questions/` and `answers/` in the run home. */
-export function listOpenQuestions(state: RunState): string[] {
-  const open: string[] = []
-  for (const [id, node] of Object.entries(state.nodes)) {
-    if (node.status === 'asking') open.push(`${RUN_ITEM}/${id}-${node.runs}`)
-    for (const [itemId, item] of Object.entries(node.items ?? {})) {
-      for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}`)
-    }
-  }
-  return open
 }
 
 /** One question as the app shows it: the question format of an agent's list, with attachments as full paths. */
@@ -720,8 +708,8 @@ function buildQuestions(node: AskNode, scope: Record<string, unknown>, worktree:
     texts.push(rendered.text)
   }
   const [questionText, titleText, ...files] = texts
-  // An approval is a yes or no question, unless the flow gives its own options.
-  const options = rest.options ?? (node.retry_from === undefined ? undefined : APPROVAL_OPTIONS)
+  // An approval is a yes or no question.
+  const options = node.retry_from === undefined ? rest.options : APPROVAL_OPTIONS
   return { ok: true, questions: [{
     title: titleText, question: questionText, ...rest, ...options && { options }, ...files.length && { attachments: files.map(locate) },
   }] }
@@ -737,7 +725,7 @@ const APPROVAL_OPTIONS = [
 type AnswerRead = { ok: true, answers: (string | string[])[], comment?: string } | { ok: false, error: string } | null
 
 function readAnswer(runHome: string, id: string, count: number): AnswerRead {
-  const path = join(runHome, 'answers', `${id}.json`)
+  const path = buildAnswerPath(runHome, id)
   if (!existsSync(path)) return null
   let body: { answers?: unknown, comment?: unknown }
   try {
@@ -769,7 +757,7 @@ async function runAsk(
   const { item } = caller
   const nodeState = caller.nodes[node.id]
   const id = `${item}/${node.id}-${n}`
-  const questionPath = join(runHome, 'questions', `${id}.json`)
+  const questionPath = buildQuestionPath(runHome, id)
   if (!isReopened) {
     const built: ReturnType<typeof buildQuestions> = whenError !== undefined ? { ok: false, error: whenError } : buildQuestions(node, scope, caller.worktree)
     if (!built.ok) {
@@ -778,7 +766,12 @@ async function runAsk(
     }
     mkdirSync(dirname(questionPath), { recursive: true })
     const asked = { id, item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, askedAt: new Date().toISOString(), questions: built.questions }
-    writeFileSync(questionPath, JSON.stringify(asked, null, 2) + '\n')
+    // Written whole, as the helper reads it at any moment; an answer left at this id from an earlier
+    // pass through the node, as after a for-each starts over, answers another question.
+    const tmp = `${questionPath}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(asked, null, 2) + '\n')
+    rmSync(buildAnswerPath(runHome, id), { force: true })
+    renameSync(tmp, questionPath)
     nodeState.status = 'asking'
     store.appendEvent({ item, node: node.id, n, mark: 'wait', text: `asking · ${built.questions.map((q) => q.title).join(', ')}` })
     store.writeState(state)
@@ -790,7 +783,7 @@ async function runAsk(
     for (;;) {
       answer = readAnswer(runHome, id, questions.length)
       if (answer !== null) break
-      if (caller.park === undefined || caller.park.aborted || isStopping(run) || caller.deadline?.aborted) return 'asking'
+      if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return 'asking'
       await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
     }
   } finally {
@@ -1079,13 +1072,29 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const running = new Map<string, Promise<void>>()
   // Past its timeout, the for-each interrupts its running items and starts no more.
   const deadline = new AbortController()
-  const timer = block.timeout === undefined ? undefined : setTimeout(() => deadline.abort(), parseDuration(block.timeout)!)
+  // Waiting for an answer counts towards no timeout: the clock stops while any item asks.
+  let timeLeft = block.timeout === undefined ? undefined : parseDuration(block.timeout)!
+  let armedAt = Date.now()
+  let timer = timeLeft === undefined ? undefined : setTimeout(() => deadline.abort(), timeLeft)
   /** The items waiting for an answer: each gives up its place while it waits. */
   const asking = new Set<string>()
+  const onAsking = (id: string, isAsking: boolean): void => {
+    const wasAsking = asking.size > 0
+    if (isAsking) asking.add(id)
+    else asking.delete(id)
+    if (timeLeft === undefined || deadline.signal.aborted || wasAsking === asking.size > 0) return
+    if (asking.size) {
+      clearTimeout(timer)
+      timeLeft -= Date.now() - armedAt
+    } else {
+      armedAt = Date.now()
+      timer = setTimeout(() => deadline.abort(), Math.max(timeLeft, 0))
+    }
+  }
   // Once nothing else can run, the open questions stop waiting and the run waits for their answers.
-  const park = new AbortController()
+  const runWaits = new AbortController()
   /** An item that can't move until the user answers: it asks, or waits for a lock an asking item holds. */
-  const isIdle = (id: string): boolean => {
+  const isAwaitingAnswer = (id: string): boolean => {
     if (asking.has(id)) return true
     const awaited = items[id].awaitedLock
     const holder = awaited === undefined ? undefined : run.locks.get(awaited)?.holder
@@ -1094,14 +1103,13 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   try {
     for (;;) {
       for (const [id, item] of order) {
-        if (running.size - [...running.keys()].filter(isIdle).length >= concurrency || isStopping(run) || deadline.signal.aborted) break
+        if (running.size - [...running.keys()].filter(isAwaitingAnswer).length >= concurrency || isStopping(run) || deadline.signal.aborted) break
         if (item.status !== 'pending' || !item.dependsOn.every((d) => items[d].status === 'done')) continue
-        const onAsking = (isAsking: boolean): void => { if (isAsking) asking.add(id); else asking.delete(id) }
-        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, park.signal, onAsking).finally(() => running.delete(id)))
+        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, runWaits.signal, (isAsking) => onAsking(id, isAsking)).finally(() => running.delete(id)))
       }
       if (!running.size) break
-      if ([...running.keys()].every(isIdle)) {
-        park.abort()
+      if ([...running.keys()].every(isAwaitingAnswer)) {
+        runWaits.abort()
         await Promise.all(running.values())
         break
       }
@@ -1118,7 +1126,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     return false
   }
   // Items waiting for an answer, and those that depend on them, stay as they are: an answer resumes them.
-  if (park.signal.aborted) {
+  if (runWaits.signal.aborted) {
     blockState.status = 'asking'
     store.writeState(state)
     return false
@@ -1143,7 +1151,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
-  isStubItem = false, deadline?: AbortSignal, park?: AbortSignal, onAsking?: (isAsking: boolean) => void,
+  isStubItem = false, deadline?: AbortSignal, runWaits?: AbortSignal, onAsking?: (isAsking: boolean) => void,
 ): Promise<void> {
   const { repo, state, store } = run
   item.status = 'running'
@@ -1172,7 +1180,7 @@ async function runItem(
     startSha: item.startSha,
     branch: item.branch,
     deadline,
-    park,
+    runWaits,
     onAsking,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
@@ -1271,7 +1279,7 @@ async function runItem(
         await acquireLock(run, section.lock, id, section.id, n)
         held = { id: section.id, lock: section.lock, n, failedNodes: new Set() }
         // An item let in only because the run is stopping is still waiting for the lock, as far as the grid goes.
-        if (isStopping(run) || deadline?.aborted || park?.aborted) return
+        if (isStopping(run) || deadline?.aborted || runWaits?.aborted) return
         delete item.awaitedLock
         // Recorded so that, stopped inside the section, the item takes the lock back first on resume.
         item.heldLock = section.lock
@@ -1304,9 +1312,9 @@ async function runItem(
   } finally {
     // A stopping item lets go of its lock, so no item waits behind it forever. An item that waits for an
     // answer keeps it on record, and takes it back first on resume.
-    if (held !== undefined) releaseLock(run, held.lock, park?.aborted)
+    if (held !== undefined) releaseLock(run, held.lock, runWaits?.aborted)
     // An item the run stopped in the middle of, or its for-each's timeout, or a question, is still to do.
-    if (item.status === 'running' && (isStopping(run) || deadline?.aborted || park?.aborted)) item.status = 'pending'
+    if (item.status === 'running' && (isStopping(run) || deadline?.aborted || runWaits?.aborted)) item.status = 'pending'
   }
   item.status = 'done'
   item.endedAt = new Date().toISOString()
