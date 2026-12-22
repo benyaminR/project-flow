@@ -104,7 +104,7 @@ test('a conflict with the latest main undoes the half-done merge and brings the 
   const [again] = JSON.parse(repo.runFile('merge', 'questions/run/merge_approval-2.json')).questions
   assert.match(again.merge.error, /The latest main conflicts with this branch in README\.md/)
   assert.equal(again.merge.pr, 'https://github.com/example/project/pull/7')
-  assert.equal(again.merge.blockedBy, null)
+  assert.equal(again.merge.offBecause, null)
   assert.equal(repo.git('rev-parse', 'pf/merge'), before, 'the run branch is where it was')
   const run = `${repo.runHome('merge')}/run`
   assert.equal(repo.git('-C', run, 'status', '--porcelain'), '', 'no merge is left in progress')
@@ -121,7 +121,7 @@ test('a conflict with the latest main undoes the half-done merge and brings the 
 test('the first merge screen links to the PR and has no error', () => {
   const repo = reachMergeApproval()
   const [first] = JSON.parse(repo.runFile('merge', 'questions/run/merge_approval-1.json')).questions
-  assert.deepEqual(first.merge, { pr: 'https://github.com/example/project/pull/7', error: null, blockedBy: null })
+  assert.deepEqual(first.merge, { pr: 'https://github.com/example/project/pull/7', error: null, offBecause: null })
 })
 
 test('gates that are red with the latest main push nothing, undo the merge, and turn Merge off with the reason', () => {
@@ -135,7 +135,7 @@ test('gates that are red with the latest main push nothing, undo the merge, and 
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const [again] = JSON.parse(repo.runFile('merge', 'questions/run/merge_approval-2.json')).questions
-  assert.equal(again.merge.blockedBy, 'check tests failed')
+  assert.equal(again.merge.offBecause, 'check tests failed')
   assert.match(again.merge.error, /The gates are red with the latest main: check tests failed/)
   assert.equal(repo.git('rev-parse', 'pf/merge'), before)
   assert.equal(repo.remoteGit('rev-parse', 'pf/merge'), pushed, 'nothing was pushed')

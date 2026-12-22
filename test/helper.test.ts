@@ -1535,7 +1535,7 @@ function reachMerge(repo: TestRepo): void {
   repo.git('push', '-q', 'origin', 'pf/gaps')
 }
 
-test('Merge from the app merges with a gap left without a decision: gaps never block it', { timeout: 60_000 }, async () => {
+test('Merge from the app merges with a gap left without a decision: gaps never turn it off', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   reachMerge(repo)
   const helper = startHelper(repo)

@@ -434,8 +434,8 @@ async function saveAnswer(
     const unskippable = gaps.find((g, i) => decisions[i] === null && g.can_skip !== true)
     if (unskippable) return refuse(`Decide "${String(unskippable.title)}": it can't be skipped.`)
   }
-  const merge = (open.questions[0].merge ?? null) as { blockedBy?: string | null } | null
-  if (answers[0] === 'Yes' && merge?.blockedBy) return refuse(`Merge is off while the gates are red: ${merge.blockedBy}.`)
+  const merge = (open.questions[0].merge ?? null) as { offBecause?: string | null } | null
+  if (answers[0] === 'Yes' && merge?.offBecause) return refuse(`Merge is off while the gates are red: ${merge.offBecause}.`)
   if (open.isApproval && answers[0] === 'No' && decisions === undefined && (typeof comment !== 'string' || comment.trim() === '')) return refuse('Say what to change: a No needs a comment.')
   const decidedCount = open.decided?.length ?? 0
   if (decided !== undefined && (!Array.isArray(decided) || decided.length !== decidedCount || !decided.every((d) => typeof d === 'string' && d.trim() !== ''))) return refuse(`Keep or change each of the ${decidedCount} things decided for you.`)

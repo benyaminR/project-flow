@@ -25,7 +25,7 @@ struct CheckedChanges: Decodable, Equatable {
 }
 
 /** How Merge stands: the pull request's address, the error of the last Merge, and why Merge is off while the gates are red. */
-struct MergeStatus: Decodable, Equatable { let pr: String?; let error: String?; let blockedBy: String? }
+struct MergeStatus: Decodable, Equatable { let pr: String?; let error: String?; let offBecause: String? }
 
 struct ChangesAtWorkView: View {
   let changes: ChangesAtWork
@@ -54,8 +54,8 @@ struct MergeApprovalView: View {
   @State private var deciding: Int?
   @State private var picked: String?
   @State private var ownWords = ""
-  /** Gaps without a decision get one warning before Merge. */
-  @State private var isWarningUndecided = false
+  /** Gaps without a decision are listed once before Merge. */
+  @State private var isListingUndecided = false
 
   private var changes: CheckedChanges? { open.questions.first?.changes }
   private var merge: MergeStatus? { open.questions.first?.merge }
@@ -67,15 +67,15 @@ struct MergeApprovalView: View {
           if let error = merge?.error { mergeError(error) }
           HStack(spacing: 12) {
             if merge != nil {
-              Button("Merge") { changes.undecided.isEmpty ? approve() : (isWarningUndecided = true) }
-                .buttonStyle(.borderedProminent).disabled(merge?.blockedBy != nil)
+              Button("Merge") { changes.undecided.isEmpty ? approve() : (isListingUndecided = true) }
+                .buttonStyle(.borderedProminent).disabled(merge?.offBecause != nil)
             } else {
               Button("These are right") { approve() }.buttonStyle(.borderedProminent)
             }
             Button("Something else isn't right") { wrong = ""; words = "" }
           }
-          if let blockedBy = merge?.blockedBy { Text("Merge is off while the gates are red: \(blockedBy).").font(.callout).foregroundStyle(.orange) }
-          if isWarningUndecided { undecidedWarning(changes.undecided) }
+          if let offBecause = merge?.offBecause { Text("Merge is off while the gates are red: \(offBecause).").font(.callout).foregroundStyle(.orange) }
+          if isListingUndecided { undecidedNotice(changes.undecided) }
           if wrong == "" { sendBack(placeholder: "What is wrong?") }
           if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
           Text("What changed").font(.title3.weight(.semibold))
@@ -95,7 +95,7 @@ struct MergeApprovalView: View {
   }
 
   private func approve() {
-    isWarningUndecided = false
+    isListingUndecided = false
     helper.answer(repo: repo, run: run, question: open.id, answers: ["Yes"], comment: nil)
   }
 
@@ -108,14 +108,14 @@ struct MergeApprovalView: View {
     }
   }
 
-  /** The one warning before merging gaps that have no decision; gaps left as they are get none. */
-  @ViewBuilder private func undecidedWarning(_ undecided: [CheckedChanges.Undecided]) -> some View {
+  /** The one notice before merging gaps that have no decision; gaps left as they are get none. */
+  @ViewBuilder private func undecidedNotice(_ undecided: [CheckedChanges.Undecided]) -> some View {
     card {
       Text(undecided.count == 1 ? "This gap has no decision:" : "These \(undecided.count) gaps have no decision:").fontWeight(.semibold)
       ForEach(Array(undecided.enumerated()), id: \.offset) { _, u in Text("• \(u.title)") }
       HStack(spacing: 12) {
         Button("Merge anyway") { approve() }.buttonStyle(.borderedProminent)
-        Button("Cancel") { isWarningUndecided = false }
+        Button("Cancel") { isListingUndecided = false }
       }
     }
   }

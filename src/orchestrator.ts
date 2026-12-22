@@ -922,7 +922,7 @@ async function runAsk(
     }
     if (node.kind === 'changes') built.questions[0].changes = await askMergeApproval(run, node, caller)
     if (node.pr_merge !== undefined) {
-      built.questions[0].merge = { pr: await readPrUrl(buildPrTarget(state), process.env), error: merged?.error ?? null, blockedBy: merged?.blockedBy ?? null }
+      built.questions[0].merge = { pr: await readPrUrl(buildPrTarget(state), process.env), error: merged?.error ?? null, offBecause: merged?.offBecause ?? null }
     }
     writeQuestion(run, `${item}/${node.id}-${at}`, { item, node: node.id, label: node.label ?? node.id, isApproval: node.retry_from !== undefined, ...node.kind && { kind: node.kind }, ...node.pr_checklist === true && { prChecklist: true as const }, questions: built.questions })
     nodeState.status = 'asking'
@@ -995,7 +995,7 @@ async function runAsk(
 }
 
 /** Why a Merge failed, and, when the gates are red, why Merge is off until they are green again. */
-interface MergeFailure { ok: false, error: string, blockedBy: string | null }
+interface MergeFailure { ok: false, error: string, offBecause: string | null }
 
 /** Runs git in `cwd`; never throws. */
 function tryGit(cwd: string, ...args: string[]): { ok: boolean, output: string } {
@@ -1034,10 +1034,10 @@ async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number
   const worktree = state.worktree
   const repo = state.repo ?? worktree
   const preSha = runGit(worktree, 'rev-parse', 'HEAD')
-  const undo = (error: string, blockedBy: string | null = null): MergeFailure => {
+  const undo = (error: string, offBecause: string | null = null): MergeFailure => {
     abortMergeInProgress(worktree)
     runGit(worktree, 'reset', '-q', '--hard', preSha)
-    return { ok: false, error, blockedBy }
+    return { ok: false, error, offBecause }
   }
   const message = `${node.id}: ${state.id}`
   store.appendEvent({ item: caller.item, node: node.id, n, mark: 'start', text: `merge ${state.branch} into ${state.base} on GitHub` })
@@ -1070,7 +1070,7 @@ async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number
   // From here the pull request's branch is pushed: nothing half-done is left to undo.
   const method = readMergeMethod(repo)
   const merged = tryGh(repo, 'pr', 'merge', state.branch, method)
-  if (!merged.ok) return { ok: false, error: `GitHub didn't merge the pull request: ${merged.output}`, blockedBy: null }
+  if (!merged.ok) return { ok: false, error: `GitHub didn't merge the pull request: ${merged.output}`, offBecause: null }
   return { ok: true, method: method.slice(2) }
 }
 
