@@ -1,6 +1,6 @@
 // The test report, ready to draw: one sentence on how many test paths work, every path with its
-// video and steps, the mismatches as dots on its timeline, and where the screen opens.
-import type { Box, Mismatch, PathReport, StepReport, TestReport } from './tester.ts'
+// video and steps, the mismatches as dots on its video's bar, and where the screen opens.
+import type { Box, Mismatch, PathReport, StepReport, TestPathToCome, TestReport } from './tester.ts'
 
 export interface ViewMismatch {
   kind: Mismatch['kind'], expected: string, seen: string, screenshot: string | null, design: string | null
@@ -52,7 +52,7 @@ export interface ViewPath {
   /** `testing` and `next` while the tester works: the path it walks now, and those after it. */
   id: string, title: string, result: PathReport['result'] | 'testing' | 'next', notTestedBecause: string | null, video: string | null
   steps: ViewStep[]
-  /** The seconds of the video at which a mismatch is, as dots on its timeline. */
+  /** The seconds of the video at which a mismatch is, as dots on its video's bar. */
   dots: number[]
 }
 
@@ -65,14 +65,26 @@ export interface ViewTestReport {
 
 const count = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
 
-/** How many test paths work, have a mismatch or weren't tested, in one sentence. */
-function describeReport(paths: PathReport[]): string {
-  const of = (result: PathReport['result']): number => paths.filter((p) => p.result === result).length
-  if (of('passed') === paths.length) return `All ${paths.length} test paths work.`
-  const parts = [`${of('passed')} of ${paths.length} test paths work`]
-  if (of('mismatch')) parts.push(`${count(of('mismatch'), 'has', 'have')} a mismatch`)
-  if (of('not-tested')) parts.push(`${of('not-tested')} wasn't tested`)
-  return `${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`
+/** "a", "a and b", "a, b and c". */
+const listInWords = (parts: string[]): string => parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+
+/** How many of `paths` have a mismatch and weren't tested, each a part of a sentence; none for none. */
+function describeProblems(paths: PathReport[], notWalked: number): string[] {
+  const mismatches = paths.filter((p) => p.result === 'mismatch').length
+  const notTested = paths.filter((p) => p.result === 'not-tested').length + notWalked
+  return [
+    ...mismatches ? [`${count(mismatches, 'has', 'have')} a mismatch`] : [],
+    ...notTested ? [`${count(notTested, 'wasn\'t', 'weren\'t')} tested`] : [],
+  ]
+}
+
+/** How many test paths work, have a mismatch or weren't tested, in one sentence; `notWalked` were never walked. */
+function describeReport(paths: PathReport[], notWalked: number): string {
+  const total = paths.length + notWalked
+  const passed = paths.filter((p) => p.result === 'passed').length
+  if (total === 0) return 'There are no test paths.'
+  if (passed === total) return total === 1 ? 'The test path works.' : `All ${total} test paths work.`
+  return `${listInWords([`${passed} of ${count(total, 'test path works', 'test paths work')}`, ...describeProblems(paths, notWalked)])}.`
 }
 
 function toViewPath(path: PathReport, findGap: FindGap): ViewPath {
@@ -91,29 +103,25 @@ function toViewPath(path: PathReport, findGap: FindGap): ViewPath {
   }
 }
 
-/** How far the tester is, and how many of the paths it walked so far work, have a mismatch or weren't tested. */
+/** How far the tester is, and how many of the test paths it walked so far work, have a mismatch or weren't tested. */
 function describeProgress(walked: PathReport[], total: number): string {
-  const of = (result: PathReport['result']): number => walked.filter((p) => p.result === result).length
-  const parts = [
-    of('passed') && count(of('passed'), 'works', 'work'),
-    of('mismatch') && `${count(of('mismatch'), 'has', 'have')} a mismatch`,
-    of('not-tested') && `${of('not-tested')} wasn't tested`,
-  ].filter((part) => typeof part === 'string')
-  const soFar = parts.length === 0 ? '' : `; so far ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}`
-  return `Testing path ${walked.length + 1} of ${total}${soFar}.`
+  const passed = walked.filter((p) => p.result === 'passed').length
+  const parts = [...passed ? [count(passed, 'works', 'work')] : [], ...describeProblems(walked, 0)]
+  return `Walking test path ${walked.length + 1} of ${total}${parts.length ? `; so far ${listInWords(parts)}` : ''}.`
 }
 
 /**
- * The report ready to draw. While the tester works, `toCome` names the paths it hasn't finished: the
- * first is the one it walks now when `isWorking`.
+ * The report ready to draw. While the tester works, `toCome` names the test paths it hasn't finished: the
+ * first is the one it walks now. When it stopped before them, they weren't tested.
  */
-export function buildTestReportView(report: TestReport, findGap: FindGap, toCome: { id: string, title: string }[] = [], isWorking = false): ViewTestReport {
+export function buildTestReportView(report: TestReport, findGap: FindGap, toCome: TestPathToCome[] = [], isWorking = false): ViewTestReport {
   const coming = toCome.map(({ id, title }, k): ViewPath => ({
-    id, title, result: k === 0 && isWorking ? 'testing' : 'next', notTestedBecause: null, video: null, steps: [], dots: [],
+    id, title, result: !isWorking ? 'not-tested' : k === 0 ? 'testing' : 'next',
+    notTestedBecause: isWorking ? null : 'The tester stopped before this test path.', video: null, steps: [], dots: [],
   }))
   const paths = [...report.paths.map((p) => toViewPath(p, findGap)), ...coming]
   const first = paths.findIndex((p) => p.steps.some((s) => s.mismatches.length))
   const open = first === -1 ? { path: 0, at: 0 } : { path: first, at: paths[first].steps.find((s) => s.mismatches.length)!.at ?? 0 }
-  const sentence = isWorking && toCome.length ? describeProgress(report.paths, paths.length) : describeReport(report.paths)
+  const sentence = isWorking && toCome.length ? describeProgress(report.paths, paths.length) : describeReport(report.paths, toCome.length)
   return { sentence, paths, open }
 }

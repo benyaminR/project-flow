@@ -1911,7 +1911,7 @@ nodes:
   await endHelper(helper)
 })
 
-/** What the tester reported, made up: one path works, one has a mismatch, and one wasn't tested. */
+/** What the tester reported, made up: one test path works, one has a mismatch, and one wasn't tested. */
 const TEST_REPORT = {
   paths: [
     {
@@ -1961,7 +1961,7 @@ interface ViewStep { step: number, do: string, see: string, result: string, retr
 interface ViewPath { id: string, title: string, result: string, notTestedBecause: string | null, video: string | null, steps: ViewStep[], dots: number[] }
 interface ViewTestReport { sentence: string, paths: ViewPath[], open: { path: number, at: number } }
 
-test('a node whose result is a test report shows one sentence on how many paths work, every path with its video and steps, and opens at the first mismatch', { timeout: 60_000 }, async () => {
+test('a node whose result is a test report shows one sentence on how many test paths work, every test path with its video and steps, and opens at the first mismatch', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   startTestReport(repo, TEST_REPORT)
 
@@ -1985,7 +1985,7 @@ test('a node whose result is a test report shows one sentence on how many paths 
   await endHelper(helper)
 })
 
-test('a test report where every path works says so, and opens on the first path', { timeout: 60_000 }, async () => {
+test('a test report where every test path works says so, and opens on the first test path', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   startTestReport(repo, { paths: [TEST_REPORT.paths[0], { ...TEST_REPORT.paths[0], id: 'again', title: 'Bring a second dish' }] })
 
@@ -1998,7 +1998,21 @@ test('a test report where every path works says so, and opens on the first path'
   await endHelper(helper)
 })
 
-test('while the tester works, the paths it finished can be watched, and the one it walks and those still to come are named', { timeout: 60_000 }, async () => {
+test('the sentence of a test report counts in words: one test path that works, and several that weren\'t tested', { timeout: 60_000 }, async () => {
+  const one = new TestRepo()
+  startTestReport(one, { paths: [TEST_REPORT.paths[0]] })
+  const several = new TestRepo()
+  startTestReport(several, { paths: [TEST_REPORT.paths[2], { ...TEST_REPORT.paths[2], id: 'again', title: 'Change a dish without internet' }] })
+
+  for (const [repo, sentence] of [[one, 'The test path works.'], [several, '0 of 2 test paths work and 2 weren\'t tested.']] as const) {
+    const helper = startHelper(repo)
+    const view = await showRun(helper, repo, 'tested', 'the run view')
+    assert.equal((view.nodes as (ViewNode & { testReport: ViewTestReport | null })[])[0].testReport!.sentence, sentence)
+    await endHelper(helper)
+  }
+})
+
+test('while the tester works, the test paths it finished can be watched, and the one it walks and those still to come are named', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.fakeSimulator()
   const step = (title: string): { do: string, see: string } => ({ do: title, see: 'It works' })
@@ -2036,7 +2050,7 @@ nodes:
     const view = await showRun(helper, repo, 'tests', 'the run view with the test report', (m) => (m.nodes as { testReport: unknown }[])[1].testReport !== null)
 
     const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[1].testReport
-    assert.equal(report.sentence, 'Testing path 2 of 3; so far 1 works.')
+    assert.equal(report.sentence, 'Walking test path 2 of 3; so far 1 works.')
     assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'passed'], ['Change your dish', 'testing'], ['Bring a dish without internet', 'next']])
     assert.match(report.paths[0].video!, /path-1\/video\.mp4$/)
     assert.deepEqual(report.open, { path: 0, at: 0 })

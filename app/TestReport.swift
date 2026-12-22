@@ -1,6 +1,6 @@
 // What the tester did: one sentence on how many test paths work, then every path, the video of the
 // one you pick and its steps beside it. Clicking a step jumps to it, the step being played is
-// highlighted, and mismatches are dots on the timeline. It opens where the helper says: at the first
+// highlighted, and mismatches are dots on the video's bar. It opens where the helper says: at the first
 // mismatch, or on the first path. A gap the tester saw shows the app next to the design, or the video
 // at that moment. Everything is laid out by the helper; the app only plays the video.
 import AVKit
@@ -92,7 +92,7 @@ struct ResultMark: View {
   func toggle() { if player.rate != 0 { player.pause() } else { if length > 0 && now >= length - 0.1 { seek(0) }; player.play() }; isPlaying = player.rate != 0 }
 }
 
-/** The video with its controls: play, the timeline with a dot per mismatch, and the time. */
+/** The video with its controls: play, the video's bar with a dot per mismatch, and the time. */
 struct ReportPlayer: View {
   let clock: VideoClock; let dots: [Double]; var width = 300.0
   var body: some View {
@@ -101,13 +101,13 @@ struct ReportPlayer: View {
       HStack(spacing: 9) {
         Button { clock.toggle() } label: { Image(systemName: clock.isPlaying ? "pause.fill" : "play.fill").frame(width: 28, height: 28).background(.primary, in: .circle).foregroundStyle(Color(nsColor: .windowBackgroundColor)) }
           .buttonStyle(.plain).accessibilityLabel("Play or pause")
-        timeline
+        bar
         Text("\(clockTime(clock.now)) / \(clockTime(clock.length))").font(.callout).foregroundStyle(.secondary).monospacedDigit()
       }.frame(width: width)
     }
   }
 
-  private var timeline: some View {
+  private var bar: some View {
     GeometryReader { geo in
       let w = geo.size.width, span = max(clock.length, 0.001)
       ZStack(alignment: .leading) {
@@ -115,7 +115,7 @@ struct ReportPlayer: View {
         Capsule().fill(Color.accentColor).frame(width: w * min(1, clock.now / span), height: 4)
         ForEach(Array(dots.enumerated()), id: \.offset) { _, at in
           Circle().fill(.red).overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2)).frame(width: 12, height: 12)
-            .offset(x: w * min(1, at / span) - 3).help("Mismatch")
+            .offset(x: w * min(1, at / span) - 6).help("Mismatch")
         }
       }.frame(height: 18).contentShape(.rect)
         .onTapGesture { p in clock.seek(min(0.999, max(0, p.x / w)) * clock.length) }
@@ -144,7 +144,7 @@ struct TestReportScreen: View {
           if report.paths.indices.contains(picked) {
             let p = report.paths[picked]
             if p.video != nil { ReportPlayer(clock: clock, dots: p.dots) }
-            else { Text(p.notTestedBecause ?? (["testing", "next"].contains(p.result) ? "The video shows here once the tester has walked this path." : "There is no video of this path.")).foregroundStyle(.secondary).frame(width: 300, alignment: .leading) }
+            else { Text(p.notTestedBecause ?? (["testing", "next"].contains(p.result) ? "The video shows here once the tester has walked this test path." : "There is no video of this test path.")).foregroundStyle(.secondary).frame(width: 300, alignment: .leading) }
             steps(p).frame(minWidth: 240, maxWidth: .infinity, alignment: .leading)
           }
         }

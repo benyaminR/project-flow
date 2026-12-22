@@ -6,7 +6,7 @@ import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevel
 import type { StoredRun } from './orchestrator.ts'
 import { buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { buildTestReportView, findGapMismatch, type FindGap, type GapLink, type MismatchRef, type ViewTestReport } from './test-report-view.ts'
-import type { TestReport } from './tester.ts'
+import type { TestReport, TestReportSoFar } from './tester.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
@@ -247,34 +247,37 @@ function addPlanGraph(question: OpenQuestion): OpenQuestion {
   }) }
 }
 
+/** A test report as text, read; null when it is none. */
+function parseTestReport(text: string): TestReportSoFar | null {
+  try {
+    const report = JSON.parse(text) as TestReportSoFar
+    return Array.isArray(report?.paths) ? report : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * A node's test report: its output once it is done, or, while the tester works, what it kept in the run
  * home so far, with the paths still to come. Null while there is none, or when it is no test report.
  */
 function readTestReport(runHome: string, id: string, nodeState: NodeState, findGap: FindGap): ViewTestReport | null {
+  // While it runs again, its output is still that of the run before.
+  const isWorking = nodeState.status === 'running'
+  const output = isWorking ? undefined : nodeState.output
   const kept = join(runHome, 'tests', `${id}-${nodeState.runs}`, 'report.json')
-  const text = nodeState.output ?? (existsSync(kept) ? readFileSync(kept, 'utf8') : undefined)
-  if (text === undefined) return null
-  try {
-    const report = JSON.parse(text) as TestReport & { to_come?: { id: string, title: string }[] }
-    if (!Array.isArray(report?.paths)) return null
-    return nodeState.output === undefined ? buildTestReportView(report, findGap, report.to_come ?? [], nodeState.status === 'running') : buildTestReportView(report, findGap)
-  } catch {
-    return null
-  }
+  const text = output ?? (existsSync(kept) ? readFileSync(kept, 'utf8') : undefined)
+  const report = text === undefined ? null : parseTestReport(text)
+  if (report === null) return null
+  return output === undefined ? buildTestReportView(report, findGap, report.to_come ?? [], isWorking) : buildTestReportView(report, findGap)
 }
 
 /** The finished test reports of the run's nodes whose result is a test report. */
 function readFinishedTestReports(flow: TopLevelNode[], state: RunState): TestReport[] {
   return flow.flatMap((node) => {
     const output = !('for_each' in node) && node.result === 'test-report' ? state.nodes[node.id]?.output : undefined
-    if (output === undefined) return []
-    try {
-      const report = JSON.parse(output) as TestReport
-      return Array.isArray(report?.paths) ? [report] : []
-    } catch {
-      return []
-    }
+    const report = output === undefined ? null : parseTestReport(output)
+    return report === null ? [] : [report]
   })
 }
 
@@ -286,7 +289,13 @@ function readGaps(flow: TopLevelNode[], state: RunState, runHome: string): (GapL
     const question = `${RUN_ITEM}/${node.id}-${runs}`
     const path = buildQuestionPath(runHome, question)
     if (!existsSync(path)) return []
-    const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number, mismatches?: MismatchRef[] }[] }
+    let questions: { title: string, number?: number, mismatches?: MismatchRef[] }[]
+    try {
+      questions = (JSON.parse(readFileSync(path, 'utf8')) as { questions: typeof questions }).questions
+    } catch {
+      return []
+    }
+    if (!Array.isArray(questions)) return []
     return questions.map((q, index) => ({ question, index, number: Number(q.number ?? index + 1), title: q.title, mismatches: Array.isArray(q.mismatches) ? q.mismatches : [] }))
   })
 }

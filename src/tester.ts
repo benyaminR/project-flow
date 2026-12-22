@@ -53,6 +53,12 @@ export interface PathReport {
 
 export interface TestReport { paths: PathReport[] }
 
+/** A test path the tester hasn't finished yet. */
+export interface TestPathToCome { id: string, title: string }
+
+/** The report the tester keeps in the run home while it works: the test paths it finished, and those still to come. */
+export type TestReportSoFar = TestReport & { to_come?: TestPathToCome[] }
+
 /** What the start session read from the test setup: how to get the app and its backend going. */
 interface StartApp {
   copy?: string[], backend?: string | null, ready?: string | null, seed?: string | null
@@ -105,7 +111,7 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
   "steps": [{ "step": 1, "result": "passed" | "mismatch" | "not-tested", "retried": false,
               "not_tested_because": "only for not-tested", "started_at": <unix seconds, from \`date +%s\`, when you began the step> }],
   "mismatches": [{ "step": 1, "kind": "does-not-work" | "differs-from-design" | "broken-on-the-way",
-                   "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the design file, if any",
+                   "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the picture of the design you compared with (for a design page, your screenshot of it), if any",
                    "where": { "app": { "x": 0, "y": 0, "width": 0, "height": 0 }, "design": { "x": 0, "y": 0, "width": 0, "height": 0 } } }],
   "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"]
 }`
@@ -349,7 +355,7 @@ export async function runTester(
   }
 
   /** Writes the report to the run home; while the tester works, with the paths still to come. */
-  function writeReport(report: TestReport & { to_come?: { id: string, title: string }[] }): void {
+  function writeReport(report: TestReportSoFar): void {
     writeFileSync(`${join(dir, 'report.json')}.tmp`, JSON.stringify(report, null, 2) + '\n')
     renameSync(`${join(dir, 'report.json')}.tmp`, join(dir, 'report.json'))
   }
