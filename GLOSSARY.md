@@ -21,8 +21,8 @@ The approval of a plan before anything is built: an ask node with `kind: plan`, 
 _Avoid_: Plan review, sign-off
 
 **Plan correction**:
-What the answer to a wrong plan changes, once the plan is approved and the build has started: an issue's agent in the guided flow, which may ask only when the plan can't work as written, writes the spec's and the changed issues' new text to `plan-corrections/<item>.json` in the run home, and the run takes it to GitHub and to `plan.json`. An issue not yet built gets the new text, keeping its `## Parent` and `## Blocked by`; an issue already merged into the run branch is never rewound, and gets a new issue instead, which the growing list of the build picks up and builds.
-_Avoid_: Replan, plan change, rewind
+What the answer to a wrong plan changes, once the plan is approved and the build has started: an issue's agent in the guided flow, which may ask only when the plan can't work as written, writes the spec's and the changed issues' new text to `plan-corrections/<item>.json` in the run home, and `correct-plan.mjs` takes it to GitHub and to `plan.json`: the agent runs it as soon as it has written the file, and the node `correct_plan` after it applies whatever is left. Not a correction, which sends a malformed turn back to its session. An issue not yet built gets the new text, keeping its `## Parent` and `## Blocked by`; an issue already merged into the run branch is never rewound, and gets a new issue instead, which the growing list of the build picks up and builds.
+_Avoid_: Replan, plan change, plan update
 
 **Tester**:
 The part of the guided flow that walks the test paths in the real app on a simulator and reports what does not work or does not look like the design; it never fixes anything.

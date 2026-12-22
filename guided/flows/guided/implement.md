@@ -54,7 +54,14 @@ changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
   title and body you give it, and builds it later. Write that body as the change still to make.
 - If the answer changes nothing, write no file.
 
-The run updates the spec and its issues on GitHub. Don't edit them yourself.
+Then apply it at once, so that the issues that start while you build already get the new text:
+
+```sh
+node .project-flow/scripts/guided/correct-plan.mjs {{inputs.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
+```
+
+It updates the spec and its issues on GitHub, and the plan. Don't edit them yourself any other way.
+If it fails, say so in your report and build on: the run applies the file again after you.
 
 ## You are not alone on this machine
 

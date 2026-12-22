@@ -26,7 +26,8 @@ Nothing is built before the plan is approved.
 
 When an issue's agent finds during the build that the plan can't work as written, it asks you why
 instead of getting stuck; it never asks about ordinary choices. Your answer goes back to it, and it
-writes a plan correction, which `correct_plan` takes to GitHub: the spec and the issues not yet built
+writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies
+what is left after it): the spec and the issues not yet built
 get the new text, and the build's list, read again after each issue, builds them from it. An issue
 already merged is never rewound: it gets a new issue, which the build picks up. Issues that don't
 need your answer go on while the question is open. A change asked for at the plan goes back to the same

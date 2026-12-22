@@ -47,7 +47,7 @@ for (const entry of correction.issues ?? []) {
     plan.issues.push({
       id,
       title: entry.title ?? `${issue.title}: what changed`,
-      body: `${String(entry.body).trim()}\n\nThe plan changed after #${number} was merged${correction.why ? `: ${correction.why}` : '.'}`,
+      body: `${String(entry.body).trim()}\n\nThe plan was corrected after #${number} was merged${correction.why ? `: ${correction.why}` : '.'}`,
       depends_on: [],
     })
     told.push(`#${number} is merged: a new issue follows it`)
