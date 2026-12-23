@@ -134,9 +134,12 @@ struct TestReportScreen: View {
   @State private var picked = 0
   @State private var clock = VideoClock()
   @State private var opened = false
+  @State private var room = 0.0
+  /** The least width the paths, the video and the steps fit in side by side; with less room they scroll sideways. */
+  private static let leastWidth = 886.0
 
   var body: some View {
-    ScrollView {
+    ScrollView([.horizontal, .vertical]) {
       VStack(alignment: .leading, spacing: 0) {
         Text(report.sentence).font(.system(size: 22, weight: .semibold)).padding(.bottom, 20)
         HStack(alignment: .top, spacing: 30) {
@@ -148,8 +151,9 @@ struct TestReportScreen: View {
             steps(p).frame(minWidth: 240, maxWidth: .infinity, alignment: .leading)
           }
         }
-      }.padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
+      }.padding(.horizontal, 28).padding(.vertical, 20).frame(width: max(room, Self.leastWidth), alignment: .leading)
     }
+    .onGeometryChange(for: Double.self) { $0.size.width } action: { room = $0 }
     .onAppear { guard !opened else { return }; opened = true; let place = opensAt ?? report.open; show(place.path, at: place.at) }
     .onDisappear { clock.player.pause() }
   }

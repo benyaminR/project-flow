@@ -20,7 +20,8 @@ cat > "$app/Contents/Info.plist" <<P
 <key>NSHighResolutionCapable</key><true/></dict></plist>
 P
 printf '%s\n' "$clone" > "$app/Contents/Resources/clone-path"
-swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx26.0" "$here"/*.swift -o "$app/Contents/MacOS/project-flow"
+# AVKit is named, as `import AVKit` alone doesn't link it, and the app then crashes at its first video.
+swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx26.0" -framework AVKit "$here"/*.swift -o "$app/Contents/MacOS/project-flow"
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macosx26.0" "$here/video/main.swift" -o "$here/build/project-flow-video"
 
 # The first valid code-signing certificate; a revoked one is left out.

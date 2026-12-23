@@ -176,12 +176,14 @@ struct RunViewScreen: View {
         TestReportScreen(report: tested).id(shown.id)
       } else { phases(r) }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    // Without a least width of its own: one that is wider than the room the sidebar and the panel leave
+    // has the window lay itself out over and over, until macOS ends the app.
+    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .overlay {
       if isAsking && !asked.isEmpty { QuestionSheet(helper: helper, repo: repo, run: run, open: asked, parts: parts(of: asked, in: r), rounds: $rounds) { isAsking = false } }
     }
     .inspector(isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } })) {
-      Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 460)
+      Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 360)
     }
     .toolbar {
       ToolbarItem {
@@ -243,7 +245,9 @@ struct RunViewScreen: View {
 
   /** A phase at full size, scrolled to what is running; a small one stands in the middle. */
   func canvas(_ phase: Phase, _ r: RunView) -> some View {
-    ScrollView([.horizontal, .vertical]) {
+    // Without scroll bars: in a short window each takes room from the other, so the graph is laid out over
+    // and over, until macOS ends the app.
+    ScrollView([.horizontal, .vertical], showsIndicators: false) {
       graph(phase, r).padding(.horizontal, 28).padding(.vertical, 22).frame(minWidth: room.width, minHeight: room.height)
     }
     .scrollPosition($scroll).scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])

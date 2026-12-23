@@ -103,7 +103,17 @@ ${repo}. Write ${dir}/start.json (also in $${TEST_DIR_ENV}), as JSON:
   "app": "where the build puts the .app, relative to the repo root",
   "bundle": "the app's bundle id",
   "missing": "what the test setup lacks to start the app, in one sentence, or null"
-}`
+}
+
+The commands run from the repo root in this order: \`build\`, \`backend\`, \`ready\`, \`seed\`. So \`build\`
+installs the dependencies for all of them, and test data that has to be there before the backend starts
+is filled in at the start of the \`backend\` command, with \`seed\` null.
+
+Never turn code signing off in the build command, such as with \`CODE_SIGNING_ALLOWED=NO\`: a build for
+the simulator needs no certificate, and without its signature the app is refused the keychain.`
+
+/** Build settings that leave the app unsigned, and so without its entitlements: iOS then refuses it the keychain. */
+const SIGNING_OFF = /\s+CODE_SIGN(?:ING_ALLOWED|ING_REQUIRED)=(["']?)NO\1(?=\s|$)|\s+CODE_SIGN_IDENTITY=(?:""|'')?(?=\s|$)/g
 
 /** Told to each test path's session after its own prompt: its device, its path and its report. */
 function buildWalkFacts(path: TestPath, dir: string, udid: string, bundle: string, designs: string[]): string {
@@ -128,8 +138,15 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
                    "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the design file, if any",
                    "design_screenshot": "your picture of that design, in ${dir}, if any",
                    "where": { "app": { "x": 0, "y": 0, "width": 0, "height": 0 }, "design": { "x": 0, "y": 0, "width": 0, "height": 0 } } }],
-  "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"]
-}`
+  "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"],
+  "app_did_not_open": "only when the app itself does not open: what you saw instead, in one sentence"
+}
+
+If the app shows nothing to use when you begin, such as a blank screen, a splash screen that stays or a
+crash, wait 30 seconds, open it again once and wait 30 seconds more. If there is still nothing, stop
+there: report the first step as a mismatch, the others as not-tested, and say so in
+\`app_did_not_open\`. The other test paths are then not walked. Leave it out in every other case, also
+when a screen opens and does not work.`
 }
 
 export async function runTester(
@@ -258,6 +275,12 @@ export async function runTester(
       if (!existsSync(from)) return finish(notTestedAll(paths, `the git-ignored file ${name} the test setup names is not in ${run.repo}`))
       cpSync(from, join(appDir, name), { recursive: true })
     }
+    // The build comes first: it installs the dependencies, which the backend and the test data need too.
+    const build = start.app.build.replace(SIGNING_OFF, '')
+    if (build !== start.app.build) event('start', 'the build command turned code signing off · left on')
+    const built = await tool('sh', ['-c', build], { timeoutMs: sessionTimeoutMs() })
+    if (run.stopSignal.aborted) return interrupt()
+    if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
     if (start.app.backend) {
       // It runs until the last path is walked, in its own process group, and is stopped with it.
       const backend = start.app.backend
@@ -279,9 +302,6 @@ export async function runTester(
       if (run.stopSignal.aborted) return interrupt()
       if (seeded.exitCode !== 0) return finish(notTestedAll(paths, `filling in the test data failed: ${readLastLines(seeded.combined, 5)}`))
     }
-    const built = await tool('sh', ['-c', start.app.build], { timeoutMs: sessionTimeoutMs() })
-    if (run.stopSignal.aborted) return interrupt()
-    if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
     const installed = await tool('xcrun', ['simctl', 'install', udid, app])
     if (run.stopSignal.aborted) return interrupt()
@@ -363,6 +383,14 @@ export async function runTester(
       } else if (notStarted === undefined) report.tool_failures.push('the video was not written')
       reports.push(report)
       event(report.result === 'passed' ? 'ok' : 'fail', `test path ${i + 1} · ${path.title} · ${report.result}`)
+      // An app that doesn't open fails every test path the same way: the rest are not walked. Once a
+      // step has passed the app does open, so what this session saw is about its own path.
+      const notOpened = readAppDidNotOpen(pathDir)
+      if (notOpened !== undefined && !reports.some((p) => p.steps.some((s) => s.result === 'passed'))) {
+        const rest = paths.slice(i + 1)
+        event('fail', `the app does not open · ${rest.length} test path${rest.length === 1 ? '' : 's'} not walked`)
+        return finish([...reports, ...notTestedAll(rest, `the app does not open: ${notOpened}`)])
+      }
     }
     return finish(reports)
   } finally {
@@ -522,6 +550,16 @@ function readPathReport(path: TestPath, pathDir: string, session: AgentResult | 
     id: path.id, title: path.title, result, steps, mismatches,
     tool_failures: (raw.tool_failures ?? []).map(String),
     ...result === 'not-tested' && { not_tested_because: steps.find((s) => s.not_tested_because)?.not_tested_because },
+  }
+}
+
+/** What the session saw instead of the app, when it reports that the app itself did not open. */
+function readAppDidNotOpen(pathDir: string): string | undefined {
+  try {
+    const { app_did_not_open: seen } = JSON.parse(readFileSync(join(pathDir, 'report.json'), 'utf8')) as { app_did_not_open?: unknown }
+    return typeof seen === 'string' && seen.trim() ? seen.trim() : undefined
+  } catch {
+    return undefined
   }
 }
 

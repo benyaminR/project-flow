@@ -430,3 +430,83 @@ test('while the tester works, the report in the run home already has every finis
   assert.deepEqual(done.paths.map((p) => p.result), ['passed', 'passed'])
   assert.equal(done.to_come, undefined)
 })
+
+test('the app is built with code signing on: the start session is told so, and a build command that turns it off has that taken out', () => {
+  const repo = newTesterRepo()
+  const args = join(repo.claudeDir, 'build-args')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  // The build keeps the arguments it was given.
+  repo.write('build.sh', `printf '%s\\n' "$@" > '${args}'; mkdir -p build/Shop.app\n`)
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'build')
+  const start = { ...JSON.parse(startApp(repo)), build: 'sh build.sh -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED="NO" CODE_SIGN_IDENTITY="" -derivedDataPath build && echo built' }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.claudeSessions()[0].prompt, /Never turn code signing off/)
+  assert.deepEqual(readFileSync(args, 'utf8').trim().split('\n'), ['-configuration', 'Release', '-derivedDataPath', 'build'])
+  assert.match(repo.runFile('tests', 'events.log'), /the build command turned code signing off · left on/)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
+
+const SEARCH_PATH = { id: 'search', title: 'Search orders', needs: 'Two orders.', steps: [{ do: 'Type 42', see: 'Order 42' }] }
+
+test('when the app does not open, the first test path reports it and the others are not walked, with the reason', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH, SEARCH_PATH] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    writesInTestFolder('report.json', JSON.stringify({
+      steps: [{ step: 1, result: 'mismatch', retried: true }, { step: 2, result: 'not-tested', not_tested_because: 'The app is blank.' }],
+      mismatches: [{ step: 1, kind: 'does-not-work', expected: 'Your two orders', seen: 'A blank white screen' }],
+      app_did_not_open: 'It shows a blank white screen, also after a relaunch.',
+    })),
+    passesEveryStep(1),
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.claudeSessions().length, 2, 'no session walks the second path')
+  assert.match(repo.claudeSessions()[1].prompt, /app_did_not_open/)
+  const { paths } = readTestReport(repo)
+  assert.deepEqual(paths.map((p) => [p.id, p.result, p.mismatches.length]), [['export-orders', 'mismatch', 1], ['search', 'not-tested', 0]])
+  assert.match(paths[1].not_tested_because!, /the app does not open: It shows a blank white screen, also after a relaunch\./)
+  assert.match(repo.runFile('tests', 'events.log'), /the app does not open · 1 test path not walked/)
+  assert.ok(repo.simulatorCalls('xcrun').includes('simctl delete FAKE-UDID'))
+})
+
+test('once a step has passed, a session that says the app did not open does not end the testing', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [SEARCH_PATH, EXPORT_PATH, { ...SEARCH_PATH, id: 'search-again' }] })
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    passesEveryStep(1),
+    writesInTestFolder('report.json', JSON.stringify({ steps: [{ step: 1, result: 'mismatch' }], mismatches: [], app_did_not_open: 'It is blank.' })),
+    passesEveryStep(1),
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'mismatch', 'passed'])
+})
+
+test('the app is built before its backend starts, as the build installs what the backend runs with, and the start session is told the order', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = {
+    ...JSON.parse(startApp(repo)),
+    build: 'mkdir -p build/Shop.app installed', backend: `test -d installed || exit 1; echo up > ${d}/backend-up; exec sleep 600`, ready: `test -s ${d}/backend-up`,
+  }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.claudeSessions()[0].prompt, /in this order: `build`, `backend`, `ready`, `seed`/)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})

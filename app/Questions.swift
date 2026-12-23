@@ -160,7 +160,7 @@ struct QuestionSheet: View {
             }.frame(height: min(tallest.height, max(120, room.size.height - 210))).scrollBounceBehavior(.basedOnSize)
             footer(page).padding(.horizontal, 30).padding(.bottom, 24).padding(.top, 6)
           }
-          .frame(width: min(680, room.size.width - 48))
+          .frame(width: max(0, min(680, room.size.width - 48)))
           .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 20))
           .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color(nsColor: .separatorColor)) }
           .compositingGroup().shadow(color: .black.opacity(0.3), radius: 30, y: 12)
