@@ -1,8 +1,7 @@
 // Applies what an issue's agent wrote after the user corrected the plan during the build: the spec's
 // new body, and each changed issue's. An issue not yet built takes its new title and body, on GitHub
 // and in the plan, keeping its `## Parent` and `## Blocked by`; an issue already merged into the run
-// branch is never rewound, and gets a new issue in the plan instead, which the build's list creates
-// and builds the next time it is read. Without a plan correction, the plan is unchanged.
+// branch stays as it is, and the agent that asked makes the change in its own issue. Without a plan correction, the plan is unchanged.
 // Usage: node correct-plan.mjs <spec> <plan.json> <correction.json> <built>
 //   <correction.json> is {"why", "spec"?, "issues": [{"number", "title"?, "body"}]}; <built> lists the
 //   issues merged into the run branch, one per line. The plan correction is kept as <correction>.applied.json.
@@ -33,7 +32,7 @@ function readKeptSections(body) {
 const told = []
 if (typeof correction.spec === 'string' && correction.spec.trim()) {
   gh(['issue', 'edit', spec, '--body-file', '-'], correction.spec)
-  // The list is read again by publishing the plan once more, which would put a spec the run created back as the plan had it.
+  // Publishing the plan once more would put a spec the run created back as the plan had it.
   if (plan.spec) plan.spec.body = correction.spec
   told.push(`spec #${spec} updated`)
 }
@@ -45,14 +44,7 @@ for (const entry of correction.issues ?? []) {
     continue
   }
   if (built.has(number)) {
-    const id = `correction-${number}-${plan.issues.filter((i) => String(i.id).startsWith(`correction-${number}-`)).length + 1}`
-    plan.issues.push({
-      id,
-      title: entry.title ?? `${issue.title}: what changed`,
-      body: `${String(entry.body).trim()}\n\nThe plan was corrected after #${number} was merged${correction.why ? `: ${correction.why}` : '.'}`,
-      depends_on: [],
-    })
-    told.push(`#${number} is merged: a new issue follows it`)
+    told.push(`#${number} is merged, left as it is: make its change as part of your issue`)
     continue
   }
   const now = JSON.parse(gh(['issue', 'view', String(number), '--json', 'body'])).body

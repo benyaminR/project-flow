@@ -57,6 +57,9 @@ them. Fix that failure first, then finish the review:
 
 {{item.body}}
 
+This is the issue as the plan was approved. Read it with `gh issue view {{item.id}}` too: where its text
+there differs, the plan was corrected during the build, and the text on GitHub counts.
+
 ## What to return
 
 The findings of both axes, what you fixed, and what you did not fix and why. A machine reads this

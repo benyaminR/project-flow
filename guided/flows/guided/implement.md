@@ -54,8 +54,9 @@ changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
 
 - List every issue of the spec the answer changes, this one too, with its whole new body. Leave
   out `## Parent` and `## Blocked by`: the run keeps them.
-- An issue already merged into `{{run.branch}}` is never rewound: the run opens a new issue with the
-  title and body you give it, and builds it later. Write that body as the change still to make.
+- An issue already merged into `{{run.branch}}` is never rewound, and no issue is added during the
+  build: leave it out of the list. If its work has to change, make that change as part of your issue,
+  and say so in your issue's new body.
 - If the answer changes nothing, write no file.
 
 Then apply it at once, so that the issues that start while you build already get the new text:
@@ -103,6 +104,9 @@ empty, it is why the last attempt failed:
 ### #{{item.id}} — {{item.title}}
 
 {{item.body}}
+
+This is the issue as the plan was approved. Read it with `gh issue view {{item.id}}` too: where its text
+there differs, the plan was corrected during the build, and the text on GitHub counts.
 
 ## What to return
 

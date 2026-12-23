@@ -927,7 +927,7 @@ test('in the guided flow, an issue that finds the plan wrong asks why, and the i
   assert.match(implement.prompt, /ordinary choices/)
 })
 
-test('in the guided flow, the answer to a wrong plan updates the spec and its issues: an issue not yet built uses the new text, and a merged one gets a new issue that the run builds', { timeout: 240_000 }, () => {
+test('in the guided flow, the answer to a wrong plan updates the spec and its issues: an issue not yet built takes the new text, a merged one stays as it is, and the list is not read again', { timeout: 240_000 }, () => {
   const repo = guidedRunAskingAboutThePlan()
   const before = github(repo).issues!.find((i) => i.number === 41)!.body
   writeFileSync(join(repo.home, 'correction-42.json'), JSON.stringify({
@@ -955,19 +955,15 @@ test('in the guided flow, the answer to a wrong plan updates the spec and its is
   assert.match(issue(43).body, /## Blocked by\n\n- #42/, 'and what it waits for')
   assert.equal(issue(41).body, before, 'the merged issue is not rewound')
   assert.equal(issue(44).title, 'Export docs', 'an issue the answer does not change stays as it is')
-  const added = issue(45)
-  assert.equal(added.title, 'Orders as a link by email')
-  assert.match(added.body, /The CSV made in the background, and a link to it sent by email\./)
-  assert.match(added.body, /#41/, 'the new issue names the merged issue it changes')
-  assert.match(added.body, /## Parent\n\n#40/)
+  assert.equal(issue(45), undefined, 'no issue is added during the build')
 
   const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
-  assert.equal(state.nodes.build.items['45'].status, 'done', 'the run picks up the new issue and builds it')
+  assert.deepEqual(Object.keys(state.nodes.build.items), ['41', '42', '43', '44'])
+  // Publishing again while other issues build would hide the spec's number from them.
+  assert.equal(state.nodes.publish.runs, 1, 'the plan is published once')
   assert.equal(state.nodes.build.items['43'].status, 'done')
   const icon = repo.claudeSessions().find((s) => /^Implement issue #43/.test(s.prompt))!
-  assert.match(icon.prompt, /An envelope icon on the button\./, 'the issue not yet built is built from the new text')
-  assert.doesNotMatch(icon.prompt, /An icon on the button\./)
-  assert.ok(repo.claudeSessions().some((s) => /^Implement issue #45/.test(s.prompt)))
+  assert.match(icon.prompt, /gh issue view 43[\s\S]*the text on GitHub counts/, 'the issue not yet built is built from its new text on GitHub')
   assert.equal(repo.git('show', 'project-flow/guided-40:issue-41.txt'), 'built', 'nothing is rewound')
 })
 

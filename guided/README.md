@@ -51,6 +51,6 @@ When an issue's agent finds during the build that the plan can't work as written
 instead of getting stuck; it never asks about ordinary choices. Your answer goes back to it, and it
 writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies
 what is left after it): the spec and the issues not yet built
-get the new text, and the build's list, read again after each issue by publishing the plan once more, builds them from it. An issue
-already merged is never rewound: it gets a new issue, which the build picks up. Issues that don't
+get the new text on GitHub, where their agents read it. No issue is added during the build: one
+already merged is never rewound, and the agent that asked makes its change in its own issue. Issues that don't
 need your answer go on while the question is open.

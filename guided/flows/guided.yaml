@@ -169,11 +169,10 @@ nodes:
     gate: full
     when: "{{has_code.output}}"
 
-  # The list is read again after each issue, so that an issue a corrected plan adds is built too.
+  # The issues are the ones you approved: the list isn't read again while they are built.
   - id: build
     label: Build
     for_each: "{{publish.output.issues}}"
-    reread: true
     concurrency: 3
     item_branch: "{{run.branch}}-{{item.id}}"
     catch_up: true
@@ -185,8 +184,8 @@ nodes:
         can_ask: true
         max_runs: 3
         timeout: 90m
-      # What the answer to a wrong plan changed goes to the spec and its issues on GitHub, and to the
-      # plan: issues not yet built take the new text, a merged one gets a new issue.
+      # What the answer to a wrong plan changed goes to the spec and its issues on GitHub, where the
+      # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
       - id: correct_plan
         shell: 'node .project-flow/scripts/guided/correct-plan.mjs {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"'
       - id: unit_gate
