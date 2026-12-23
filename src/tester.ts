@@ -105,6 +105,10 @@ ${repo}. Write ${dir}/start.json (also in $${TEST_DIR_ENV}), as JSON:
   "missing": "what the test setup lacks to start the app, in one sentence, or null"
 }
 
+The commands run from the repo root in this order: \`build\`, \`backend\`, \`ready\`, \`seed\`. So \`build\`
+installs the dependencies for all of them, and test data that has to be there before the backend starts
+is filled in at the start of the \`backend\` command, with \`seed\` null.
+
 Never turn code signing off in the build command, such as with \`CODE_SIGNING_ALLOWED=NO\`: a build for
 the simulator needs no certificate, and without its signature the app is refused the keychain.`
 
@@ -271,6 +275,12 @@ export async function runTester(
       if (!existsSync(from)) return finish(notTestedAll(paths, `the git-ignored file ${name} the test setup names is not in ${run.repo}`))
       cpSync(from, join(appDir, name), { recursive: true })
     }
+    // The build comes first: it installs the dependencies, which the backend and the test data need too.
+    const build = start.app.build.replace(SIGNING_OFF, '')
+    if (build !== start.app.build) event('start', 'the build command turned code signing off · left on')
+    const built = await tool('sh', ['-c', build], { timeoutMs: sessionTimeoutMs() })
+    if (run.stopSignal.aborted) return interrupt()
+    if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
     if (start.app.backend) {
       // It runs until the last path is walked, in its own process group, and is stopped with it.
       const backend = start.app.backend
@@ -292,11 +302,6 @@ export async function runTester(
       if (run.stopSignal.aborted) return interrupt()
       if (seeded.exitCode !== 0) return finish(notTestedAll(paths, `filling in the test data failed: ${readLastLines(seeded.combined, 5)}`))
     }
-    const build = start.app.build.replace(SIGNING_OFF, '')
-    if (build !== start.app.build) event('start', 'the build command turned code signing off · left on')
-    const built = await tool('sh', ['-c', build], { timeoutMs: sessionTimeoutMs() })
-    if (run.stopSignal.aborted) return interrupt()
-    if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
     const installed = await tool('xcrun', ['simctl', 'install', udid, app])
     if (run.stopSignal.aborted) return interrupt()

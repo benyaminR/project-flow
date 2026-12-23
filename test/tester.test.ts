@@ -493,3 +493,20 @@ test('once a step has passed, a session that says the app did not open does not 
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'mismatch', 'passed'])
 })
+
+test('the app is built before its backend starts, as the build installs what the backend runs with, and the start session is told the order', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = {
+    ...JSON.parse(startApp(repo)),
+    build: 'mkdir -p build/Shop.app installed', backend: `test -d installed || exit 1; echo up > ${d}/backend-up; exec sleep 600`, ready: `test -s ${d}/backend-up`,
+  }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.claudeSessions()[0].prompt, /in this order: `build`, `backend`, `ready`, `seed`/)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
