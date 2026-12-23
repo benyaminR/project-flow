@@ -1,10 +1,11 @@
 // The debug command: `project-flow start <flow|path>` (plain event lines), `resume [run]` and `stop [run]`.
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { ClaudeCli } from './agent.ts'
 import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
+import { findFlowPath } from './shipped.ts'
 import { readLiveOrchestratorPid, resolveRun, resumeRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
 import { computeDryRunExitCode, buildDryRunSummary, EXIT_CODES, computeExitCode, buildExitSummary } from './views.ts'
@@ -74,10 +75,10 @@ async function stop(runArg?: string): Promise<void> {
   console.log(`stopped ${state.id}`)
 }
 
-/** `start <name>` finds the flow in the flows folder; anything that looks like a path is a path. */
+/** `start <name>` finds the flow in the flows folder, and `guided` is project-flow's own; anything that looks like a path is a path. */
 function resolveFlowPath(repo: string, target: string): string {
   if (target.includes('/') || /\.ya?ml$/.test(target)) return resolve(process.cwd(), target)
-  return join(repo, NAMES.flowsFolder, `${target}.yaml`)
+  return findFlowPath(repo, target)
 }
 
 /** `start <flow> --help`: the flow's inputs as flags, with their descriptions. */
@@ -128,6 +129,8 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
 
 function parseInputValue(input: Input, raw: string): InputValue | undefined {
   if (input.type === 'string') return raw
+  // A run works in a worktree of its own, where a relative path would lead nowhere.
+  if (input.type === 'files') return raw.split('\n').map((f) => f.trim()).filter(Boolean).map((f) => /^https?:\/\//.test(f) ? f : resolve(f)).join('\n')
   if (input.type === 'number') return /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : undefined
   return raw === 'true' ? true : raw === 'false' ? false : undefined
 }

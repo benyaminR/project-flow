@@ -22,6 +22,18 @@ the plan before anything is built.
 - `map`: a map that existed before the run, as `map`, `title` and `body`. There is no spec yet: you
   write it, from the map below.
 
+## The design they attached
+
+What the user attached at the start to show how it should look; `[]` when they attached nothing:
+
+```json
+{{keep_design.output}}
+```
+
+Each is a `file` kept in the run home, such as a picture, a PDF or a web page, or a `link`. **Look at every
+one before you ask anything**: what it shows about screens, their content and what they do is decided,
+so never ask about it. Never ask how a screen looks when something is attached.
+
 ## How it was planned
 
 What a grilling session settled with the user, when there was one; empty otherwise:
@@ -61,7 +73,7 @@ never with a tool.
 Read `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words.
 
 **The stack is never a question.** When the repo has no code yet, it is settled in
-`.project-flow/flows/guided/stack.md`: read it, and write the spec with it. Its `## Testing Decisions`
+`{{flow.dir}}/guided/stack.md`: read it, and write the spec with it. Its `## Testing Decisions`
 name the places that file gives for the tests, the first issue is the skeleton it describes, and every
 other issue waits for that one, directly or through another issue. When the repo has code, the code
 settles the stack.
@@ -101,9 +113,10 @@ test paths with the plan.
    `screens` empty when no screen changes.
 9. **Don't ask how a screen looks**: once the plan is written, the run settles that with the user, from
    how the app looks today. But a design the user already gave counts, and they are not asked again:
-   a design attached at the start, such as an image or a web page in the file or link they started
-   from, or attached to an answer, and a prototype they picked while you planned. Copy each such file
-   into `{{run.home}}/designs/`, never into the repo, and write `{{run.home}}/design.json` with each
+   a design attached at the start (above), such as an image or a web page in the file or link they started
+   from, or attached to an answer, and a prototype they picked while you planned. Keep each such file
+   in `{{run.home}}/designs/`, where one attached at the start already is, never in the repo; save what a link
+   shows there as a picture or a page. Match each to the screens it shows, and write `{{run.home}}/design.json` with each
    screen it shows:
 
    ```json
@@ -111,7 +124,10 @@ test paths with the plan.
    ```
 
    `file` is the file's full path in the run home, and `from` is `attached`, or `picked` for a
-   prototype picked while planning. Leave out the screens it doesn't show: the run asks about them.
+   prototype picked while planning. One file may show several
+   screens. Leave out the screens it doesn't show: the run draws them to match, or asks when nothing was
+   attached. A link you can't open, such as one behind a login, is the one thing to ask about: ask for a
+   picture of it, attached to the answer.
    Keep the screens that are already in `design.json`, unless the user asks for a change to a design:
    then take that screen out, and the run asks about it again.
 

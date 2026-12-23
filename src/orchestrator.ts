@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { flattenLockBlocks, listSections, loadFlow, parseDuration, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
+import { flattenLockBlocks, listSections, loadFlow, parseDuration, readGate, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
@@ -18,6 +18,7 @@ import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
 import { runTester } from './tester.ts'
+import { isShipped } from './shipped.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
 
@@ -199,6 +200,14 @@ async function drive(
     return finish()
   }
 
+  /** Something failed that only the user can move on. */
+  const waitForUser = (why: string): StartResult => {
+    state.status = 'waiting'
+    state.reason = 'needs-you'
+    store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
+    return finish()
+  }
+
   /** Nothing else can run until the user answers: the run waits, and an answer resumes it. */
   const waitForAnswers = (): StartResult => {
     state.status = 'waiting'
@@ -226,7 +235,21 @@ async function drive(
   try {
     /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
     let forEachFailure: string | undefined
-    for (let i = findResumeIndex(flow.nodes, state.nodes); i < flow.nodes.length; i++) {
+    /** Runs one top-level node that is no for-each. */
+    const runTopLevelNode = (node: FlowNode, caller = topLevel): ReturnType<typeof runNode> => {
+      const forEachesOverNode = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && readReferences(b.for_each)[0][0] === node.id)
+      return runNode(run, node, caller, () => {
+        // A stubbed node's stub output is no item list: its for-each iterates over the stub item.
+        if (isDryRun && !isRunInDryRun(node)) return undefined
+        for (const block of forEachesOverNode) {
+          const list = parseItemList(block, buildTemplateScope(state, runHome))
+          if (!list.ok) return `for-each "${block.id}": ${list.error}`
+        }
+        return undefined
+      })
+    }
+    const resumeIndex = findResumeIndex(flow.nodes, state.nodes)
+    for (let i = resumeIndex; i < flow.nodes.length; i++) {
       const node = flow.nodes[i]
       const stopped = finishIfStopping()
       if (stopped) return stopped
@@ -248,16 +271,18 @@ async function drive(
         }
         continue
       }
-      const forEachesOverNode = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && readReferences(b.for_each)[0][0] === node.id)
-      const outcome = await runNode(run, node, topLevel, () => {
-        // A stubbed node's stub output is no item list: its for-each iterates over the stub item.
-        if (isDryRun && !isRunInDryRun(node)) return undefined
-        for (const block of forEachesOverNode) {
-          const list = parseItemList(block, buildTemplateScope(state, runHome))
-          if (!list.ok) return `for-each "${block.id}": ${list.error}`
-        }
-        return undefined
-      })
+      if (node.together !== undefined) {
+        const group = listGroup(flow.nodes, i)
+        // Resumed halfway, only those that aren't done run; reached again after work was sent back, all of them do.
+        const left = i === resumeIndex ? group.filter((n) => !isCompleted(n, state.nodes[n.id])) : group
+        const outcomes = await Promise.all(left.map((n) => runTopLevelNode(n, { ...topLevel, isTogether: true })))
+        if (outcomes.includes('interrupted')) return finishIfStopping() ?? stop()
+        const failed = left.filter((n, k) => outcomes[k] === 'failed' && !n.continue_on_error)
+        if (failed.length) return waitForUser(failed.map((n) => `${n.id} failed`).join(', '))
+        i += group.length - 1 - group.indexOf(node)
+        continue
+      }
+      const outcome = await runTopLevelNode(node)
       if (outcome === 'interrupted') return finishIfStopping() ?? stop()
       if (outcome === 'asking' && run.isPrClosed) {
         state.status = 'stopped'
@@ -273,20 +298,14 @@ async function drive(
         const target = sendBack(node, flow.nodes, state.nodes, failure)
         if (target !== undefined) { i = target - 1; continue }
         const why = node.retry_from === undefined ? `${node.id} failed` : `${node.id} failed · ${BUDGET_USED_UP}`
-        state.status = 'waiting'
-        state.reason = 'needs-you'
-        store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}` })
-        return finish()
+        return waitForUser(why)
       }
     }
     // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
     const forEachesWithQuarantine = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
     if (forEachFailure !== undefined || forEachesWithQuarantine.length) {
-      state.status = 'waiting'
-      state.reason = 'needs-you'
       const why = forEachFailure ?? forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')
-      store.appendEvent({ item: RUN_ITEM, mark: 'wait', text: `run waiting · needs-you · ${why}, items are quarantined` })
-      return finish()
+      return waitForUser(`${why}, items are quarantined`)
     }
     state.status = 'finished'
     store.appendEvent({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
@@ -335,7 +354,7 @@ async function resumeClaimedRun(
   const snapshotPath = join(runHome, 'flow.yaml')
   if (!existsSync(snapshotPath)) return { ok: false, errors: [`${NAMES.cli}: the flow snapshot ${snapshotPath} of run "${state.id}" is gone`] }
   const snapshot = readFileSync(snapshotPath, 'utf8')
-  if (flow.source !== snapshot && !isFlowChangeAccepted) {
+  if (flow.source !== snapshot && !isFlowChangeAccepted && !isShipped(flowPath)) {
     return { ok: false, errors: [
       `${NAMES.cli}: the flow file ${flowPath} changed since run "${state.id}" started`,
       `  to resume on the changed flow: ${NAMES.cli} resume ${state.id} --accept-flow-changes`,
@@ -353,6 +372,7 @@ async function resumeClaimedRun(
       if (nodeState.status === 'running') nodeState.status = 'interrupted'
     }
   }
+  state.flowPath = flowPath
   state.status = 'running'
   delete state.reason
   delete state.resetsAt
@@ -387,11 +407,21 @@ function findMissingWorkspace(repo: string, state: RunState): string[] {
  * Everything after the first node that didn't complete runs again.
  */
 function findResumeIndex(body: TopLevelNode[], nodes: Record<string, NodeState>): number {
-  const at = body.findIndex((node) => {
-    const { status } = nodes[node.id]
-    return !(status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error && !('for_each' in node)))
-  })
+  const at = body.findIndex((node) => !isCompleted(node, nodes[node.id]))
   return at === -1 ? body.length : at
+}
+
+function isCompleted(node: TopLevelNode, { status }: NodeState): boolean {
+  return status === 'done' || status === 'skipped' || (status === 'failed' && node.continue_on_error === true && !('for_each' in node))
+}
+
+/** The nodes that run at the same time as the one at `index`: those next to it with the same `together`. */
+function listGroup(body: TopLevelNode[], index: number): FlowNode[] {
+  const isIn = (node: TopLevelNode | undefined): boolean => node?.together === body[index].together
+  let [from, to] = [index, index]
+  while (from > 0 && isIn(body[from - 1])) from--
+  while (isIn(body[to + 1])) to++
+  return body.slice(from, to + 1) as FlowNode[]
 }
 
 export interface RunContext {
@@ -464,6 +494,8 @@ export interface Caller {
   itemWorktree?: string
   /** Fires when nothing else in the for-each can run: an open question stops waiting, and the run waits for its answer. */
   runWaits?: AbortSignal
+  /** Other nodes run in the same worktree at the same time. */
+  isTogether?: boolean
   /** Called when the item starts and stops waiting for an answer: while it waits, it gives up its place. */
   onAsking?: (isAsking: boolean) => void
 }
@@ -554,7 +586,9 @@ async function runNode(
     const timeout = node.timeout ?? flow.defaults.timeout
     const gateDeadline = timeout === undefined ? undefined : AbortSignal.timeout(parseDuration(timeout)!)
     const signals = [stopSignal, caller.deadline, gateDeadline].filter((signal) => signal !== undefined)
-    const result = await runGate(flow.gates[node.gate], caller.worktree, logFolder, {
+    const gate = readGate(node.gate, flow.gates[node.gate], caller.worktree)
+    if (!gate.ok) return fail(gate.error, gate.error)
+    const result = await runGate(gate.gate, caller.worktree, logFolder, {
       supervisor, item, node: node.id, signal: AbortSignal.any(signals), changedFiles: changed,
       env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
       onCheckSkipped: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
@@ -593,7 +627,8 @@ async function runNode(
   }
   if ('agent' in node) {
     let prompt = whenError !== undefined ? { ok: false as const, error: whenError } : render(node.prompt, scope)
-    const env: Record<string, string> = {}
+    // A session that only reads must not lock the git index while another node next to it commits.
+    const env: Record<string, string> = caller.isTogether ? { GIT_OPTIONAL_LOCKS: '0' } : {}
     for (const [name, value] of Object.entries(node.env ?? {})) {
       const rendered = render(value, scope)
       if (rendered.ok) env[name] = rendered.text
@@ -1275,7 +1310,9 @@ async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number
     if (!merged.ok) return undo(`${what} conflicts with this branch in ${merged.conflicts.join(', ')}. Resolve it on the pull request's branch, then press Merge again.`)
   }
   const logFolder = run.store.makeLogFolder(caller.item, node.id, n)
-  const gate = await runGate(run.flow.gates[node.pr_merge!], worktree, logFolder, {
+  const read = readGate(node.pr_merge!, run.flow.gates[node.pr_merge!], worktree)
+  if (!read.ok) return undo(`The gates can't run: ${read.error}`, read.error)
+  const gate = await runGate(read.gate, worktree, logFolder, {
     supervisor, item: caller.item, node: node.id, signal: stopSignal, env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
   })
   if (stopSignal.aborted) {
@@ -1504,7 +1541,9 @@ async function dryRunNode(
     return pass('stubbed')
   }
   if ('gate' in node) {
-    trace('STUBBED', `gate ${node.gate}: ${describeChecks(run.flow.gates[node.gate].checks)} · pass`)
+    const gate = readGate(node.gate, run.flow.gates[node.gate], run.repo)
+    if (!gate.ok) return failed(gate.error)
+    trace('STUBBED', `gate ${node.gate}: ${describeChecks(gate.gate.checks)} · pass`)
     return pass('stubbed')
   }
   trace('STUBBED', `merge ${caller.branch} into ${run.state.branch} · pass`)
@@ -2200,6 +2239,7 @@ function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknow
 function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
   const scope = buildNodeScope(state.nodes)
   scope.inputs = state.inputs
+  scope.flow = { dir: dirname(state.flowPath ?? '') }
   scope.run = { id: state.id, branch: state.branch, base: state.base, last_green: state.lastGreen, worktree: state.worktree, home: runHome }
   return scope
 }

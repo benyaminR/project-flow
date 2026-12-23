@@ -37,6 +37,19 @@ link, copy it into `{{run.home}}/designs/attached/` and match it to the screens,
 design, but still without asking: draw each screen it doesn't show to match it, as the suggested
 version.
 
+## When a design was attached at the start
+
+What the user attached at the start:
+
+```json
+{{keep_design.output}}
+```
+
+If this is not `[]`, **don't ask anything**. They have settled the look. Match what they attached to the
+screens it shows, and draw each screen it doesn't show **to match it**: the same colours, type, spacing,
+components and words, as a clickable page as below, in `{{run.home}}/designs/drawn/`, with
+`"from": "drawn"`. The plan screen shows every one, and the user approves them with the plan.
+
 ## Otherwise, ask how it should look
 
 Ask one round, with one question for all the screens not covered, naming them:

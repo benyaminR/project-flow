@@ -1,7 +1,7 @@
 // Helper: the process beside the app. It reads every run home and tells the app about them, one
 // JSON message per line on stdout, and takes the app's messages one per line on stdin.
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { accessSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { buildSessionEnv } from './agent.ts'
 import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeChecklist, buildPrTarget, type ChecklistGap } from './checklist.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
-import { readCurrentBranch, readDefaultBranch, readRepoRoot, runGit } from './git.ts'
+import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
-import { buildRunView, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
+import { createRepo, listOwners, makeProjectFolder, readProjectState, startHistory, type NewRepo } from './projects.ts'
+import { findFlowPath, GUIDED_NAME, isShipped } from './shipped.ts'
+import { buildRunView, describeWork, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
 
@@ -38,13 +40,11 @@ function isNeedingYou({ state, runHome }: StoredRun): boolean {
 }
 
 /** One line on what the run is doing, or why it isn't. */
-function describeRun({ state, runHome }: StoredRun): string {
+function describeRun(run: StoredRun): string {
+  const { state, runHome } = run
   const questions = state.status === 'running' || state.status === 'waiting' ? readOpenQuestions(runHome, state) : []
   if (questions.length) return describeOpenQuestions(questions)
-  if (state.status === 'running') {
-    const running = Object.entries(state.nodes).find(([, node]) => node.status === 'running')
-    return running ? `Working on ${running[0]}` : 'Working'
-  }
+  if (state.status === 'running') return describeWork(run)
   if (state.status === 'waiting') {
     const failed = Object.entries(state.nodes).filter(([, node]) => node.status === 'failed').map(([id]) => `${id} failed`)
     const gaveUp = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
@@ -82,7 +82,11 @@ function isStoppedByUsageLimit(state: RunState): boolean {
 }
 
 /** The app's settings, kept beside the run homes. */
-interface Settings { isContinuedAfterReset: boolean }
+interface Settings {
+  isContinuedAfterReset: boolean
+  /** The folder new projects go into, once the user picked it. */
+  projectsFolder?: string
+}
 
 function buildSettingsPath(): string {
   return join(homedir(), NAMES.homeFolder, 'settings.json')
@@ -91,7 +95,7 @@ function buildSettingsPath(): string {
 function readSettings(): Settings {
   const path = buildSettingsPath()
   const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Partial<Settings> : {}
-  return { isContinuedAfterReset: saved.isContinuedAfterReset !== false }
+  return { ...saved, isContinuedAfterReset: saved.isContinuedAfterReset !== false }
 }
 
 function writeSettings(settings: Settings): void {
@@ -112,17 +116,58 @@ function writeAddedRepos(repos: string[]): void {
   writeFileAtomically(buildReposPath(), JSON.stringify(repos, null, 2) + '\n')
 }
 
-/** Adds the repo a chosen folder belongs to; a folder outside any repo is refused. */
+/** Adds a chosen folder: the repo it belongs to, or the folder itself, whose repo can then be made from the app. */
 function addRepo(folder: string): void {
+  if (!existsSync(folder) || !statSync(folder).isDirectory()) return send({ type: 'error', text: `There is no folder ${folder}.` })
   let repo: string
   try {
     repo = readRepoRoot(folder)
   } catch {
-    send({ type: 'error', text: `${folder} is not in a git repo.` })
-    return
+    // As git will name it once it is a repo, so that it stays one entry.
+    repo = realpathSync(folder)
   }
   const repos = readAddedRepos()
   if (!repos.includes(repo)) writeAddedRepos([...repos, repo])
+  send({ type: 'repo-added', repo })
+}
+
+/** The folders a GitHub repo is being made for, so that a second click makes no second one. */
+const creating = new Set<string>()
+
+/** Makes the GitHub repo of a folder, or of a new project in the folder projects go into, and adds it. */
+async function createProject(target: { folder: string } | { parent: string }, repo: NewRepo): Promise<void> {
+  const key = 'folder' in target ? target.folder : join(target.parent, repo.name)
+  if (creating.has(key)) return
+  creating.add(key)
+  try {
+    const folder = realpathSync('folder' in target ? target.folder : makeProjectFolder(target.parent, repo.name))
+    if ('parent' in target) writeSettings({ ...readSettings(), projectsFolder: target.parent })
+    await createRepo(folder, repo, await readGhEnvironment())
+    addRepo(folder)
+    sendRuns()
+    sendFlows(readRepoRoot(folder))
+    send({ type: 'repo-created', repo: readRepoRoot(folder) })
+  } catch (err) {
+    send({ type: 'create-refused', errors: [(err as Error).message] })
+  } finally {
+    creating.delete(key)
+  }
+}
+
+/** What the start screen needs to know about a project: its flows, and whether it is ready for runs. */
+function sendFlows(repo: string): void {
+  send({ type: 'flows', repo, flows: listFlows(repo), project: readProjectState(repo) })
+}
+
+/** Who a new repo can belong to, and the folder new projects go into. */
+async function sendOwners(): Promise<void> {
+  const projectsFolder = readSettings().projectsFolder ?? null
+  try {
+    send({ type: 'owners', owners: await listOwners(homedir(), await readGhEnvironment()), projectsFolder })
+  } catch {
+    // The repo then goes to whoever gh is logged in as; if nobody is, making it says so.
+    send({ type: 'owners', owners: [], projectsFolder })
+  }
 }
 
 function buildRepoGroups(runs: (StoredRun & { repoKey: string })[]): RepoGroup[] {
@@ -146,24 +191,19 @@ export interface FlowField { name: string, type: InputType, description: string 
 /** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
 export interface FlowChoice { name: string, inputs: FlowField[], errors: string[] }
 
-/** The guided flow as project-flow ships it: its flow file with its prompts, and its scripts. */
-const GUIDED = join(dirname(fileURLToPath(import.meta.url)), '..', 'guided')
-const GUIDED_NAME = 'guided'
-
 /**
- * The flows in a repo's flows folder, by name: the `.yaml` files, as `start <flow>` finds them. The
- * guided flow comes first, the default, also before the repo has its own copy of it.
+ * The flows of a repo, by name: the guided flow first, the default, which comes with project-flow, then
+ * the `.yaml` files of the repo's flows folder, as `start <flow>` finds them.
  */
 function listFlows(repo: string): FlowChoice[] {
   const folder = join(repo, NAMES.flowsFolder)
   const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.yaml')).sort() : []
-  const paths = files.map((file) => join(folder, file))
-  const guided = paths.find((path) => basename(path) === `${GUIDED_NAME}.yaml`) ?? join(GUIDED, 'flows', `${GUIDED_NAME}.yaml`)
-  return [guided, ...paths.filter((path) => path !== guided)].map((path) => {
-    const loaded = loadFlow(path)
-    if (!loaded.ok) return { name: basename(path, '.yaml'), inputs: [], errors: loaded.errors }
+  const names = [GUIDED_NAME, ...files.map((file) => basename(file, '.yaml')).filter((name) => name !== GUIDED_NAME)]
+  return names.map((name) => {
+    const loaded = loadFlow(findFlowPath(repo, name))
+    if (!loaded.ok) return { name, inputs: [], errors: loaded.errors }
     const inputs = loaded.flow.inputs.map((i) => ({ name: i.name, type: i.type, description: i.description ?? null, default: i.default ?? null }))
-    return { name: loaded.flow.name, inputs, errors: [] }
+    return { name, inputs, errors: [] }
   })
 }
 
@@ -246,7 +286,7 @@ function readInputs(declared: Input[], fields: Record<string, unknown>): { ok: t
       continue
     }
     const value = readInputValue(input.type, field)
-    if (value === undefined) errors.push(`"${input.name}" must be a ${input.type}, not ${JSON.stringify(field)}.`)
+    if (value === undefined) errors.push(input.type === 'files' ? `"${input.name}" must be files that are there, or links.` : `"${input.name}" must be a ${input.type}, not ${JSON.stringify(field)}.`)
     else values[input.name] = value
   }
   for (const name of Object.keys(fields)) {
@@ -261,11 +301,19 @@ function readInputValue(type: InputType, field: unknown): InputValue | undefined
   const link = typeof field === 'string' ? readGitHubLink(field) : null
   if (type === 'number' && link?.kind === 'issues') return link.number
   if (type === 'string' && link?.kind === 'issues') return String(link.number)
+  if (type === 'files') return readFilesValue(field)
   if (typeof field === type) return field as InputValue
   if (typeof field !== 'string') return undefined
   if (type === 'number') return /^-?\d+(?:\.\d+)?$/.test(field.trim()) ? Number(field) : undefined
   if (type === 'boolean') return field === 'true' ? true : field === 'false' ? false : undefined
   return field
+}
+
+/** Files and links as one per line: each a link, or the full path of a file that is there. */
+function readFilesValue(field: unknown): string | undefined {
+  const entries = (Array.isArray(field) ? field : String(field).split('\n')).map((e) => String(e).trim()).filter(Boolean)
+  const isEntry = (e: string): boolean => /^https?:\/\/\S+$/.test(e) || (isAbsolute(e) && existsSync(e) && statSync(e).isFile())
+  return entries.every(isEntry) ? entries.join('\n') : undefined
 }
 
 /** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
@@ -322,15 +370,25 @@ function buildInputFlags(inputs: Record<string, InputValue>): string[] {
   return Object.entries(inputs).map(([name, value]) => typeof value === 'boolean' ? (value ? `--${name}` : `--no-${name}`) : `--${name}=${value}`)
 }
 
+/** The names of a flow's inputs that take files and links; none when the flow doesn't load. */
+function readFileInputs(path: string): string[] {
+  const loaded = existsSync(path) ? loadFlow(path) : null
+  return loaded?.ok ? loaded.flow.inputs.filter((i) => i.type === 'files').map((i) => i.name) : []
+}
+
 /**
  * Starts a run as its own process: detached, so that it goes on when the helper and the app end, and
  * writing nothing to the helper's pipes. The run opens once its run home is there.
  */
 async function startFlow(repo: string, flowName: string, fields: Record<string, unknown>): Promise<void> {
   const refuse = (errors: string[]): void => send({ type: 'start-refused', errors })
+  if (readProjectState(repo) === 'no-repo') return refuse([`${basename(repo)} has no repo yet. Create it first.`])
   // A link to another repo's issue or pull request would silently build this repo's one of that number.
   const origin = readOriginRepo(repo)
-  const links = Object.values(fields).filter((f) => typeof f === 'string').map(readGitHubLink).filter((l) => l !== null)
+  // What a file input attaches is only read, wherever it is.
+  const path = findFlowPath(repo, flowName)
+  const attached = new Set(readFileInputs(path))
+  const links = Object.entries(fields).filter(([name, f]) => typeof f === 'string' && !attached.has(name)).map(([, f]) => f as string).map(readGitHubLink).filter((l) => l !== null)
   const foreign = links.find((l) => origin !== null && l.repo.toLowerCase() !== origin.toLowerCase())
   if (foreign !== undefined) return refuse([`This link is to ${foreign.repo}, but this repo is ${origin}. Paste a link of ${origin}, or choose its repo.`])
   // In the guided flow, a pull request is a starting point only when a run opened it: then that run opens.
@@ -338,14 +396,6 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   if (flowName === GUIDED_NAME && prLink !== undefined) {
     const found = await findRunOfPr(repo, prLink.url)
     return found.ok ? send({ type: 'opened', repo, run: found.run }) : refuse([found.error])
-  }
-  const path = join(repo, NAMES.flowsFolder, `${flowName}.yaml`)
-  // The gates of a repo are its own: the first Start of the guided flow gives the repo its copy, and goes
-  // on when the shipped gates fit the repo.
-  if (flowName === GUIDED_NAME && !existsSync(path)) {
-    const copied = copyGuidedFlow(repo)
-    if (!copied.ok) return refuse([copied.error])
-    if (copied.todo !== null) return send({ type: 'flow-copied', repo, flow: GUIDED_NAME, path, text: copied.todo })
   }
   // A flow is a file of the flows folder, never a path that could lead out of it.
   if (basename(flowName) !== flowName || !existsSync(path)) return refuse([`There is no flow "${flowName}" in ${repo}.`])
@@ -360,51 +410,17 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   if (listRuns(repo).some((r) => r.state.id === runId.runId)) return send({ type: 'opened', repo, run: runId.runId })
   const env = await readCheckedEnvironment()
   if (!env) return
+  if (readProjectState(repo) === 'ready') {
+    try {
+      await startHistory(repo, env)
+    } catch (err) {
+      return refuse([`This repo has no commit yet, and making the first one failed: ${(err as Error).message}`])
+    }
+  }
   const runHome = join(buildRunsRoot(repo), runId.runId)
   const spawned = await spawnOrchestrator(repo, env, ['start', flowName, ...buildInputFlags(inputs)], () => existsSync(join(runHome, 'state.json')))
   if (spawned.ok) send({ type: 'opened', repo, run: runId.runId })
   else refuse(spawned.errors)
-}
-
-/**
- * Gives the repo its own copy of the guided flow. When the shipped gates fit the repo, the copy is
- * committed, and nothing else with it, so that a run, which starts from what is committed, has it.
- * Otherwise `todo` says what the developer has to do before starting again.
- */
-function copyGuidedFlow(repo: string): { ok: true, todo: string | null } | { ok: false, error: string } {
-  try {
-    cpSync(join(GUIDED, 'flows'), join(repo, NAMES.flowsFolder), { recursive: true, force: false })
-    cpSync(join(GUIDED, 'scripts'), join(repo, NAMES.homeFolder, 'scripts'), { recursive: true, force: false })
-  } catch (err) {
-    return { ok: false, error: `The guided flow couldn't be copied into ${NAMES.homeFolder}/: ${(err as Error).message}` }
-  }
-  const copied = `This repo now has its own copy of the guided flow, in ${NAMES.homeFolder}/.`
-  try {
-    if (!areShippedGatesFitting(repo)) {
-      return { ok: true, todo: `${copied} Its gates run "npm ci" and "npm run gate", which this repo doesn't have. Put your repo's checks in ${NAMES.flowsFolder}/${GUIDED_NAME}.yaml, commit the copy, then start again.` }
-    }
-    // A run starts from the default branch: a commit on another one would not reach it.
-    const branch = readCurrentBranch(repo)
-    const base = readDefaultBranch(repo)
-    if (base !== 'HEAD' && branch !== base) return { ok: true, todo: `${copied} Commit it on ${base}, which runs start from, then start again.` }
-    runGit(repo, 'add', '--', NAMES.homeFolder)
-    runGit(repo, 'commit', '-q', '-m', 'Add the guided flow of project-flow', '--', NAMES.homeFolder)
-    return { ok: true, todo: null }
-  } catch (err) {
-    return { ok: false, error: `${copied} It couldn't be committed: ${(err as Error).message} Commit it, then start again.` }
-  }
-}
-
-/** Whether the shipped gates fit the repo: it has their command, or no code yet, so that its first issue adds it. */
-function areShippedGatesFitting(repo: string): boolean {
-  const hasCode = execFileSync(process.execPath, [join(GUIDED, 'scripts', GUIDED_NAME, 'has-code.mjs')], { cwd: repo, encoding: 'utf8' }).trim() === 'true'
-  if (!hasCode) return true
-  try {
-    const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
-    return manifest.scripts?.gate !== undefined && existsSync(join(repo, 'package-lock.json'))
-  } catch {
-    return false
-  }
 }
 
 /** A link to an issue or a pull request on GitHub: its repo as `owner/name`, which of the two, and its number. */
@@ -491,6 +507,8 @@ function stopRun(repo: string, id: string): void {
  * is left for `resume` to refuse. */
 function isFlowChanged(repo: string, { runHome, state }: StoredRun): boolean {
   const flowPath = state.flowPath ?? join(repo, NAMES.flowsFolder, `${state.flowName}.yaml`)
+  // A run of the flow that comes with project-flow goes on with the installed version of it.
+  if (isShipped(flowPath)) return false
   const snapshotPath = join(runHome, 'flow.yaml')
   return existsSync(flowPath) && existsSync(snapshotPath) && readFileSync(flowPath, 'utf8') !== readFileSync(snapshotPath, 'utf8')
 }
@@ -802,6 +820,7 @@ function sendRuns(): void {
 function receive(line: string): void {
   let message: {
     type?: unknown, acceptFlowChanges?: unknown, isOn?: unknown, path?: unknown, repo?: unknown, run?: unknown, flow?: unknown, inputs?: unknown
+    name?: unknown, owner?: unknown, isPrivate?: unknown, parent?: unknown
     question?: unknown, answers?: unknown, comment?: unknown, draft?: unknown, decided?: unknown, attachments?: unknown
   } | null
   try {
@@ -835,7 +854,13 @@ function receive(line: string): void {
   if (message?.type === 'draft' && typeof message.repo === 'string' && typeof message.run === 'string' && typeof message.question === 'string') {
     saveDraft(message.repo, message.run, message.question, message.draft)
   }
-  if (message?.type === 'list-flows' && typeof message.repo === 'string') send({ type: 'flows', repo: message.repo, flows: listFlows(message.repo) })
+  if (message?.type === 'list-flows' && typeof message.repo === 'string') sendFlows(message.repo)
+  if (message?.type === 'list-owners') void sendOwners()
+  if (message?.type === 'create-repo' && typeof message.name === 'string' && (typeof message.path === 'string' || typeof message.parent === 'string')) {
+    // Private unless the message says otherwise in so many words.
+    const repo = { name: message.name.trim(), owner: typeof message.owner === 'string' ? message.owner : '', isPrivate: message.isPrivate !== false }
+    void createProject(typeof message.path === 'string' ? { folder: message.path } : { parent: String(message.parent) }, repo)
+  }
 }
 
 sendRuns()

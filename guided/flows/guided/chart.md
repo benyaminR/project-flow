@@ -18,10 +18,22 @@ map, when there was one; empty otherwise:
 {{grill.output}}
 ```
 
+## The design they attached
+
+What the user attached at the start to show how it should look; `[]` when they attached nothing:
+
+```json
+{{keep_design.output}}
+```
+
+Each is a `file` kept in the run home, such as a picture, a PDF or a web page, or a `link`. **Look at every
+one before you ask anything**: what it shows about screens, their content and what they do is decided,
+so never ask about it. Never ask how a screen looks when something is attached.
+
 ## Chart it
 
 **The stack is never a question.** When the repo has no code yet, it is settled in
-`.project-flow/flows/guided/stack.md`: read it, and plan with it. When the repo has code, the code
+`{{flow.dir}}/guided/stack.md`: read it, and plan with it. When the repo has code, the code
 settles it.
 So no ticket decides it either.
 

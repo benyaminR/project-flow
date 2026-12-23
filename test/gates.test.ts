@@ -489,3 +489,44 @@ nodes:
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
 })
+
+const OWN_CHECKS = `
+run_branch: pf/g
+gates:
+  full:
+    checks_file: .project-flow/checks.json
+    checks:
+      - { id: shipped, run: echo shipped >> order.txt }
+nodes:
+  - { id: check, gate: full }
+`
+
+test('a gate runs the checks of its checks_file where the repo has it, instead of its own', () => {
+  const without = new TestRepo()
+  without.writeFlow('g', OWN_CHECKS)
+  assert.equal(without.cli('start', 'g').code, 0)
+  assert.equal(readWorktreeFile(without, 'g', 'order.txt'), 'shipped\n')
+
+  const repo = new TestRepo()
+  repo.writeFlow('g', OWN_CHECKS)
+  repo.write('.project-flow/checks.json', '{ "checks": [{ "id": "own", "run": "echo own >> order.txt" }] }')
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'checks')
+  assert.equal(repo.cli('start', 'g').code, 0)
+  assert.equal(readWorktreeFile(repo, 'g', 'order.txt'), 'own\n')
+})
+
+test('a checks_file that holds no checks fails the gate and says what is wrong, and never passes it', () => {
+  for (const [text, message] of [['{', /checks\.json: not valid JSON/], ['{ "checks": [] }', /checks\.json: needs a list of "checks"/], ['{ "checks": [{ "id": "a", "ruin": "x" }] }', /check "a": needs run/]] as const) {
+    const repo = new TestRepo()
+    repo.writeFlow('g', OWN_CHECKS)
+    repo.write('.project-flow/checks.json', text)
+    repo.git('add', '-A')
+    repo.git('commit', '-q', '-m', 'checks')
+
+    const r = repo.cli('start', 'g')
+
+    assert.equal(r.code, 4, r.stdout)
+    assert.match(JSON.parse(repo.runFile('g', 'state.json')).nodes.check.failure, message)
+  }
+})

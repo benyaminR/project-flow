@@ -1,5 +1,5 @@
 // Whether the repo in the current folder has code yet: any file git tracks besides a README, a license,
-// git's own files and the flow's copy in .project-flow/. In a repo without code there is nothing for the
+// git's own files and what runs keep in .project-flow/. In a repo without code there is nothing for the
 // gates to check until the first issue has built the skeleton.
 // Usage: node has-code.mjs
 // Prints true or false.

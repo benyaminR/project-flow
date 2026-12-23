@@ -11,9 +11,21 @@ and planning starts after that.
 
 `from` says what it is: an idea in the user's own words (`text`), a file they gave (`path` and
 `text`), or a link (`url`), which you read. A repo without code yet
-gets the stack in `.project-flow/flows/guided/stack.md`, so choosing one is not part of the work.
+gets the stack in `{{flow.dir}}/guided/stack.md`, so choosing one is not part of the work.
 Look at the repo as far as you need to judge its size:
 `GLOSSARY.md`, `CONTEXT.md` and ADRs where it has them, and the code it would touch.
+
+## The design they attached
+
+What the user attached at the start to show how it should look; `[]` when they attached nothing:
+
+```json
+{{keep_design.output}}
+```
+
+Each is a `file` kept in the run home, such as a picture, a PDF or a web page, or a `link`. **Look at every
+one before you ask anything**: what it shows about screens, their content and what they do is decided,
+so never ask about it. Never ask how a screen looks when something is attached.
 
 ## The two ways to plan
 
