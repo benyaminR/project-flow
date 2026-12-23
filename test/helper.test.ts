@@ -438,6 +438,31 @@ nodes:
   await endHelper(helper)
 })
 
+test('an idea of several lines, also one that ends in line breaks, starts a run with every line', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('plan', `
+inputs:
+  start:
+    type: string
+nodes:
+  - id: show
+    shell: printf '%s' "$START" > "$HOME/started"
+    env:
+      START: "{{inputs.start}}"
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  const idea = 'Track my calories.\n--with macros=yes\n\nI have no designs.\n\n'
+
+  helper.send({ type: 'start', repo: repo.dir, flow: 'plan', inputs: { start: idea } })
+  const answer = await helper.waitForMessage('the answer', (m) => m.type === 'opened' || m.type === 'start-refused')
+
+  assert.equal(answer.type, 'opened', JSON.stringify(answer))
+  await waitFor('the run to finish', () => JSON.parse(repo.runFile(String(answer.run), 'state.json')).status === 'finished')
+  assert.equal(readFileSync(join(repo.home, 'started'), 'utf8'), idea)
+  await endHelper(helper)
+})
+
 test('a link to an issue or a PR of another repo is refused in one sentence, and starts nothing', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.git('remote', 'add', 'origin', 'git@github.com:example/project.git')

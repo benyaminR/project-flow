@@ -207,19 +207,33 @@ struct RunViewScreen: View {
     .accessibilityElement().accessibilityLabel("\(g.items.filter { $0.status == "done" }.count) of \(g.items.count) done")
   }
 
-  /** The flow's top-level nodes; clicking one that ran shows what came out of it. */
+  /** The flow's top-level nodes; clicking one that ran shows what came out of it. A long flow is wider
+  than the window, so the strip scrolls by itself, and follows the node the run is at. */
   func strip(_ r: RunView) -> some View {
-    HStack(spacing: 18) {
-      ForEach(r.nodes) { n in
-        let now = ["running", "gaveUp"].contains(n.status)
-        Button { if n.testReport != nil { report = reportNode(r)?.id == n.id ? "" : n.id } else { pick(.node(n.id)) } } label: {
-          HStack(spacing: 6) {
-            StatusMark(status: n.status)
-            Text(n.items.map { "\(n.label) \($0.done)/\($0.total)" } ?? n.label).fontWeight(now ? .semibold : .regular).foregroundStyle(now ? .primary : .secondary)
-          }.fixedSize()
-        }.buttonStyle(.plain).disabled(n.testReport == nil && (n.items != nil || n.runs == 0))
+    let at = (r.nodes.last { ["running", "asking", "gaveUp"].contains($0.status) } ?? r.nodes.last { $0.runs > 0 })?.id
+    return ScrollViewReader { reader in
+      ScrollView(.horizontal) {
+        HStack(spacing: 18) {
+          ForEach(r.nodes) { n in
+            let now = ["running", "asking", "gaveUp"].contains(n.status)
+            Button { if n.testReport != nil { report = reportNode(r)?.id == n.id ? "" : n.id } else { pick(.node(n.id)) } } label: {
+              HStack(spacing: 6) {
+                StatusMark(status: n.status)
+                Text(n.items.map { "\(n.label) \($0.done)/\($0.total)" } ?? n.label).fontWeight(now ? .semibold : .regular).foregroundStyle(now ? .primary : .secondary)
+              }.fixedSize()
+            }.buttonStyle(.plain).disabled(n.testReport == nil && (n.items != nil || n.runs == 0)).id(n.id)
+          }
+        }.font(.system(size: 13)).padding(.horizontal, 28).padding(.vertical, 8)
       }
-    }.font(.system(size: 13)).padding(.horizontal, 28).padding(.top, 16)
+      .scrollIndicators(.never).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+      // Also once the strip and what is in it have their widths, and when those change: before that there is nowhere to scroll.
+      .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentSize.width, $0.containerSize.width] } action: { _, _ in follow(at, in: reader) }
+      .onChange(of: at) { follow(at, in: reader) }
+    }
+  }
+
+  private func follow(_ node: String?, in reader: ScrollViewProxy) {
+    if let node { DispatchQueue.main.async { reader.scrollTo(node, anchor: .center) } }
   }
 
   /** The node whose test report fills the screen: the one picked on the strip, else the one the tester works on now. */

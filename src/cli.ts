@@ -103,7 +103,7 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
   const byName = new Map(inputs.map((i) => [i.name, i]))
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    const flag = /^--([^=]+)(?:=(.*))?$/.exec(arg)
+    const flag = /^--([^=]+)(?:=(.*))?$/s.exec(arg)
     if (!flag) { errors.push(`unexpected argument "${arg}"`); continue }
     const [, name, inline] = flag
     const negatedInput = name.startsWith('no-') ? byName.get(name.slice(3)) : undefined
