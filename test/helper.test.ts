@@ -296,25 +296,65 @@ test('the guided flow is offered first, as the default, also in a repo that has 
   await endHelper(helper)
 })
 
-test('the first Start of the guided flow in a repo gives the repo its own copy, says that its gates have to be filled in there, and starts nothing', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
+/** Starts the guided flow in the app and returns what the helper answers. */
+async function startGuided(repo: TestRepo): Promise<Record<string, unknown>> {
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
-
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: '40' } })
-  const copied = await helper.waitForMessage('the copy', (m) => m.type === 'flow-copied')
-
-  const path = join(repo.dir, NAMES.flowsFolder, 'guided.yaml')
-  assert.deepEqual(copied, {
-    type: 'flow-copied', repo: repo.dir, flow: 'guided', path,
-    text: 'This repo now has its own copy of the guided flow, in .project-flow/. Fill in its gates in .project-flow/flows/guided.yaml with your repo\'s checks, commit the copy, then start again.',
-  })
-  assert.match(readFileSync(path, 'utf8'), /Fill in the gates/)
-  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided', 'plan.md')), true)
-  assert.equal(existsSync(join(repo.dir, '.project-flow', 'scripts', 'guided', 'publish-plan.mjs')), true)
-  assert.equal(existsSync(repo.runHome('guided-40')), false, 'nothing started')
-  assert.equal(helper.messages().some((m) => m.type === 'opened'), false)
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'Track what I eat' } })
+  const answer = await helper.waitForMessage('the answer', (m) => m.type === 'opened' || m.type === 'flow-copied' || m.type === 'start-refused')
+  if (answer.type === 'opened') await waitFor('the run to stop', () => JSON.parse(repo.runFile(String(answer.run), 'state.json')).status !== 'running')
   await endHelper(helper)
+  return answer
+}
+
+test('the first Start of the guided flow in a repo without code commits the repo\'s own copy, and nothing else, and starts the run', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.write('README.md', '# changed, not committed\n')
+  repo.git('add', 'README.md')
+
+  const answer = await startGuided(repo)
+
+  assert.equal(answer.type, 'opened', JSON.stringify(answer))
+  assert.equal(repo.git('log', '-1', '--format=%s'), 'Add the guided flow of project-flow')
+  const committed = repo.git('show', '--name-only', '--format=', 'HEAD').split('\n')
+  assert.ok(committed.includes('.project-flow/flows/guided.yaml') && committed.includes('.project-flow/flows/guided/stack.md') && committed.includes('.project-flow/scripts/guided/publish-plan.mjs'))
+  assert.deepEqual(committed.filter((f) => !f.startsWith('.project-flow/')), [])
+  assert.equal(repo.git('diff', '--cached', '--name-only'), 'README.md', 'what was staged stays staged')
+  assert.equal(JSON.parse(repo.runFile(String(answer.run), 'state.json')).nodes.read_start.status, 'done')
+})
+
+test('the first Start of the guided flow in a repo with the shipped gates\' command starts the run', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.write('package.json', '{"scripts":{"gate":"true"}}\n')
+  repo.write('package-lock.json', '{}\n')
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'an app')
+
+  assert.equal((await startGuided(repo)).type, 'opened')
+})
+
+test('the first Start of the guided flow in a repo with other checks gives it its copy, says that they have to be put there, and starts and commits nothing', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.write('main.go', 'package main\n')
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'an app')
+
+  assert.deepEqual(await startGuided(repo), {
+    type: 'flow-copied', repo: repo.dir, flow: 'guided', path: join(repo.dir, NAMES.flowsFolder, 'guided.yaml'),
+    text: 'This repo now has its own copy of the guided flow, in .project-flow/. Its gates run "npm ci" and "npm run gate", which this repo doesn\'t have. Put your repo\'s checks in .project-flow/flows/guided.yaml, commit the copy, then start again.',
+  })
+  assert.equal(repo.git('log', '-1', '--format=%s'), 'an app')
+})
+
+test('the first Start of the guided flow on another branch commits nothing there, and says where the copy has to go', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.git('checkout', '-q', '-b', 'side')
+
+  const answer = await startGuided(repo)
+
+  assert.equal(answer.type, 'flow-copied')
+  assert.equal(answer.text, 'This repo now has its own copy of the guided flow, in .project-flow/. Commit it on main, which runs start from, then start again.')
+  assert.equal(repo.git('log', '-1', '--format=%s'), 'initial')
 })
 
 test('Start starts the chosen flow with its inputs as a run of its own, and opens it', { timeout: 60_000 }, async () => {

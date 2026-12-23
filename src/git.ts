@@ -74,6 +74,12 @@ export function readDefaultBranch(repo: string): string {
   return 'HEAD'
 }
 
+/** The branch checked out in `repo`, also before its first commit, or null when none is. */
+export function readCurrentBranch(repo: string): string | null {
+  const r = spawnSync('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8' })
+  return r.status === 0 ? r.stdout.trim() : null
+}
+
 function isMergeInProgress(worktree: string): boolean {
   return spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree }).status === 0
 }

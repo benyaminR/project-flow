@@ -5,9 +5,15 @@ pull request in one run, and stops only where you have to decide something. proj
 first.
 
 The first time you start it in a repo, the app copies `flows/` into the repo's `.project-flow/flows/`
-and `scripts/` into `.project-flow/scripts/`, and starts nothing: **fill in the gates** at the top of
-`.project-flow/flows/guided.yaml` with your repo's checks, commit the copy, and start again. Until
-they are filled in, the run stops at its first gate and says so.
+and `scripts/` into `.project-flow/scripts/`. What happens next depends on the repo:
+
+- **It has no code yet**: the app commits the copy on your default branch, without pushing, and the run
+  starts. Nothing has to be filled in: the stack is settled in [`stack.md`](flows/guided/stack.md) (an
+  Expo app, a Fastify backend, TypeScript), so planning doesn't ask about it. The first issue builds the
+  skeleton that makes the gates work, `npm ci` and `npm run gate`, and every later issue adds its tests.
+- **It has a `gate` script in `package.json` and a `package-lock.json`**: the same, with the repo's own stack.
+- **Anything else**: nothing starts. **Put your repo's checks in the gates** at the top of
+  `.project-flow/flows/guided.yaml`, commit the copy, and start again.
 
 | Step | Nodes |
 | --- | --- |
@@ -20,7 +26,7 @@ they are filled in, the run stops at its first gate and says so.
 | Put the spec and its new issues on GitHub, each issue with `## Parent` and `## Blocked by`; after a change, edit what the run created and close what left the plan | `publish` → [`publish-plan.mjs`](scripts/guided/publish-plan.mjs) |
 | The plan screen, with your answers and the small things decided: approve and start, approve and start later, or ask for a change, also to an earlier answer | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
 | The test setup the plan wrote goes into the repo, and the approved test paths are kept in the run home | `test_setup` → [`write-test-setup.mjs`](scripts/guided/write-test-setup.mjs), `keep_test_paths` → [`keep-test-paths.mjs`](scripts/guided/keep-test-paths.mjs) |
-| Bring in the latest main, and run the gates before the first issue | `latest_main`, `baseline` |
+| Bring in the latest main, and run the gates before the first issue, unless the repo has no code yet | `latest_main`, `has_code` → [`has-code.mjs`](scripts/guided/has-code.mjs), `baseline` |
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
 | A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
 | Test paths the plan changed during the build are marked as changed | `changed_test_paths` |

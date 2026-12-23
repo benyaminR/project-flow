@@ -11,7 +11,8 @@
 # gaps. You decide on the gaps, one session makes the changes, and you approve them before Merge.
 #
 # project-flow ships this file; the first time a repo uses it, the repo gets its own copy in
-# .project-flow/, because the gates are its own. Fill in the gates below, commit the copy, and start.
+# .project-flow/, committed, because the gates are its own. A repo without code gets the stack in
+# guided/stack.md, which the gates below fit; a repo with other checks changes the gates first.
 # Prompt paths are relative to this file. Shell commands run in a worktree of the repo, so the
 # script paths are relative to the repo root.
 
@@ -22,19 +23,21 @@ defaults:
   timeout: 45m
 
 # ---------------------------------------------------------------------------------------------
-# Gates: fill these in with your repo's checks, as its CI runs them. `unit` runs after each issue is
-# built and reviewed, `full` once it is merged into the run branch, and again before the first issue
-# and before Merge. Until they are filled in, the run stops at its first gate and says so.
+# Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
+# builds the skeleton that makes them work (guided/stack.md), and every issue after it adds its tests to
+# them. A repo with other checks puts its own here, as its CI runs them, and commits it. `unit` runs after
+# each issue is built and reviewed, `full` once it is merged into the run branch, and again before the
+# first issue, when the repo has code, and before Merge.
 
 gates:
   unit:
-    checks:
-      - id: fill_in_the_gates
-        run: 'echo "Fill in the gates of .project-flow/flows/guided.yaml with your repo''s checks, and commit it." >&2; exit 1'
+    checks: &checks
+      # The orchestrator commits everything git does not ignore.
+      - { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
+      - { id: install, run: "npm ci", timeout: 15m }
+      - { id: gate, run: "npm run gate", timeout: 30m }
   full:
-    checks:
-      - id: fill_in_the_gates
-        run: 'echo "Fill in the gates of .project-flow/flows/guided.yaml with your repo''s checks, and commit it." >&2; exit 1'
+    checks: *checks
 
 handlers:
   - id: conflict
@@ -158,9 +161,13 @@ nodes:
   # ---- Build ------------------------------------------------------------------------------------
   - id: latest_main                          # the build starts from the latest main
     shell: "git fetch -q origin {{run.base}} && git merge -q --no-edit FETCH_HEAD"
+  - id: has_code                             # a repo without code has nothing to check yet
+    shell: "node .project-flow/scripts/guided/has-code.mjs"
+    dry_run: run
   - id: baseline                             # and its gates are green before the first issue
     label: Gates
     gate: full
+    when: "{{has_code.output}}"
 
   # The list is read again after each issue, so that an issue a corrected plan adds is built too.
   - id: build

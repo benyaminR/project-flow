@@ -10,7 +10,9 @@ and planning starts after that.
 ```
 
 `from` says what it is: an idea in the user's own words (`text`), a file they gave (`path` and
-`text`), or a link (`url`), which you read. Look at the repo as far as you need to judge its size:
+`text`), or a link (`url`), which you read. A repo without code yet
+gets the stack in `.project-flow/flows/guided/stack.md`, so choosing one is not part of the work.
+Look at the repo as far as you need to judge its size:
 `GLOSSARY.md`, `CONTEXT.md` and ADRs where it has them, and the code it would touch.
 
 ## The two ways to plan

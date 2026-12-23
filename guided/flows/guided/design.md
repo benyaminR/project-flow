@@ -25,6 +25,9 @@ Every design starts from how the app looks today. Before you draw, read the app'
 repo: its colours, fonts, spacing, components, icons, navigation and the words it uses. Open the
 screens nearest to the ones that change. A design that doesn't look like this app is no use.
 
+When the repo has no app yet, there is nothing to match: the design sets the look, as an iPhone app
+made with Expo can have it. Then the three versions below may differ in colour and style too.
+
 ## When the run started from a spec issue
 
 If `from` above is `spec`, don't ask how it should look. Draw **one suggested version** of the

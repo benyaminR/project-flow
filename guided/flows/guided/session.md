@@ -34,6 +34,10 @@ In any round: **ask only what changes the product**, never what is already decid
 the repo, give every question your recommendation and why, and **decide the small things yourself**,
 listing each as `decided` in the round.
 
+**The stack is never a question.** When the repo has no code yet, it is settled in
+`.project-flow/flows/guided/stack.md`: read it, and plan with it. When the repo has code, the code
+settles it.
+
 ## Record it on GitHub
 
 Once the ticket is resolved, as the `wayfinder` skill says:

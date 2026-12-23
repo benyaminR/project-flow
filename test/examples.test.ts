@@ -543,16 +543,19 @@ const GUIDED_PLAN = {
 }
 
 /**
- * The guided flow as a repo uses it: its own copy, with its gates filled in (each check passes) and
- * committed, and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
+ * The guided flow as a repo uses it: its own copy, committed, with gates of its own (each check passes),
+ * or, in a repo that has no code yet, the gates as shipped; and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt; the plan has two new issues, the second waiting for the first.
  */
-function guidedRepo({ isFilledIn = true, plan = GUIDED_PLAN as typeof GUIDED_PLAN & { no_test_paths?: string } } = {}): TestRepo {
+function guidedRepo({ hasCode = true, plan = GUIDED_PLAN as typeof GUIDED_PLAN & { no_test_paths?: string } } = {}): TestRepo {
   const repo = new TestRepo()
   const h = repo.home
   copyInto(repo, join(GUIDED, 'flows'), NAMES.flowsFolder)
   copyInto(repo, join(GUIDED, 'scripts'), '.project-flow/scripts')
-  if (isFilledIn) repo.write(join(NAMES.flowsFolder, 'guided.yaml'), repo.read(join(NAMES.flowsFolder, 'guided.yaml')).replace(/run: 'echo "Fill in the gates.*$/gm, 'run: "true"'))
+  if (hasCode) {
+    repo.write(join(NAMES.flowsFolder, 'guided.yaml'), repo.read(join(NAMES.flowsFolder, 'guided.yaml')).replace(/^( {6}- \{ id: \w+, run: )".*?"(, timeout: \w+)? \}$/gm, '$1"true" }'))
+    repo.write('app.txt', 'the app\n')
+  }
   repo.git('add', '-A')
   repo.git('commit', '-q', '-m', 'the guided flow, with its gates')
   repo.addRemote()
@@ -645,6 +648,12 @@ if (/^Settle how the screens/.test(kind)) {
     writeFileSync(h + '/correction-path', prompt.match(/\`([^\`]*plan-corrections[^\`]*\\.json)\`/)[1])
     console.log(readFileSync(h + '/wrong-plan-' + n, 'utf8'))
   } else {
+    // With $HOME/builds-skeleton, the first issue makes the shipped gates work, as an npm project of its own.
+    if (n === '41' && existsSync(h + '/builds-skeleton')) {
+      writeFileSync('package.json', JSON.stringify({ name: 'shop', version: '1.0.0', scripts: { gate: 'echo gate >> ' + h + '/gate-runs' } }))
+      writeFileSync('package-lock.json', JSON.stringify({ name: 'shop', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'shop', version: '1.0.0' } } }))
+      writeFileSync('.gitignore', 'node_modules/\\n')
+    }
     writeFileSync('issue-' + n + '.txt', existsSync('news.txt') ? 'built on the latest main\\n' : 'built\\n')
     // The plan turned out wrong while the button was built: its test path changes with it.
     if (n === '42' && existsSync(h + '/plan-changes')) {
@@ -824,8 +833,9 @@ test('a small spec goes from the issue to a merged PR in the guided flow: the la
   assert.ok(readFileSync(join(h, 'gh.jsonl'), 'utf8').includes('"merge"'))
 })
 
-test('the guided flow as shipped stops at its first gate and says that its gates have to be filled in', { timeout: 120_000 }, () => {
-  const repo = guidedRepo({ isFilledIn: false })
+test('in a repo without code, the guided flow as shipped skips the gates before the first issue, which makes them work for the ones after it', { timeout: 180_000 }, () => {
+  const repo = guidedRepo({ hasCode: false })
+  writeFileSync(join(repo.home, 'builds-skeleton'), '')
   assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
 
   answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
@@ -833,9 +843,24 @@ test('the guided flow as shipped stops at its first gate and says that its gates
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
-  assert.equal(state.reason, 'needs-you')
-  assert.equal(state.nodes.baseline.status, 'failed')
-  assert.match(state.nodes.baseline.failure, /Fill in the gates of \.project-flow\/flows\/guided\.yaml/)
+  assert.equal(state.nodes.baseline.status, 'skipped')
+  assert.equal(state.nodes.build.status, 'done')
+  assert.equal(repo.runFileExists(GUIDED_RUN, 'questions/run/decide-1.json'), true)
+  // Each of the two issues passes the gates once built, once reviewed and once merged.
+  assert.equal(readFileSync(join(repo.home, 'gate-runs'), 'utf8').split('\n').filter(Boolean).length, 6)
+})
+
+test('in a repo without code, a first issue that builds no skeleton fails the shipped gates', { timeout: 180_000 }, () => {
+  const repo = guidedRepo({ hasCode: false })
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  repo.cli('resume', GUIDED_RUN)
+
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.nodes.baseline.status, 'skipped')
+  assert.equal(state.nodes.build.status, 'failed')
+  assert.equal(github(repo).prs.length, 0)
 })
 
 test('the guided flow loads with its own prompts and scripts, and its dry run walks from the spec to the merge', { timeout: 120_000 }, () => {

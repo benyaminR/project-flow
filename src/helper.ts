@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { buildSessionEnv } from './agent.ts'
 import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeChecklist, buildPrTarget, type ChecklistGap } from './checklist.ts'
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
-import { readRepoRoot } from './git.ts'
+import { readCurrentBranch, readDefaultBranch, readRepoRoot, runGit } from './git.ts'
 import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { buildRunView, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
@@ -340,16 +340,12 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
     return found.ok ? send({ type: 'opened', repo, run: found.run }) : refuse([found.error])
   }
   const path = join(repo, NAMES.flowsFolder, `${flowName}.yaml`)
-  // The gates of a repo are its own: the first Start of the guided flow gives the repo its copy to fill in.
+  // The gates of a repo are its own: the first Start of the guided flow gives the repo its copy, and goes
+  // on when the shipped gates fit the repo.
   if (flowName === GUIDED_NAME && !existsSync(path)) {
-    try {
-      cpSync(join(GUIDED, 'flows'), join(repo, NAMES.flowsFolder), { recursive: true, force: false })
-      cpSync(join(GUIDED, 'scripts'), join(repo, NAMES.homeFolder, 'scripts'), { recursive: true, force: false })
-    } catch (err) {
-      return refuse([`The guided flow couldn't be copied into ${NAMES.homeFolder}/: ${(err as Error).message}`])
-    }
-    const text = `This repo now has its own copy of the guided flow, in ${NAMES.homeFolder}/. Fill in its gates in ${NAMES.flowsFolder}/${GUIDED_NAME}.yaml with your repo's checks, commit the copy, then start again.`
-    return send({ type: 'flow-copied', repo, flow: GUIDED_NAME, path, text })
+    const copied = copyGuidedFlow(repo)
+    if (!copied.ok) return refuse([copied.error])
+    if (copied.todo !== null) return send({ type: 'flow-copied', repo, flow: GUIDED_NAME, path, text: copied.todo })
   }
   // A flow is a file of the flows folder, never a path that could lead out of it.
   if (basename(flowName) !== flowName || !existsSync(path)) return refuse([`There is no flow "${flowName}" in ${repo}.`])
@@ -368,6 +364,47 @@ async function startFlow(repo: string, flowName: string, fields: Record<string, 
   const spawned = await spawnOrchestrator(repo, env, ['start', flowName, ...buildInputFlags(inputs)], () => existsSync(join(runHome, 'state.json')))
   if (spawned.ok) send({ type: 'opened', repo, run: runId.runId })
   else refuse(spawned.errors)
+}
+
+/**
+ * Gives the repo its own copy of the guided flow. When the shipped gates fit the repo, the copy is
+ * committed, and nothing else with it, so that a run, which starts from what is committed, has it.
+ * Otherwise `todo` says what the developer has to do before starting again.
+ */
+function copyGuidedFlow(repo: string): { ok: true, todo: string | null } | { ok: false, error: string } {
+  try {
+    cpSync(join(GUIDED, 'flows'), join(repo, NAMES.flowsFolder), { recursive: true, force: false })
+    cpSync(join(GUIDED, 'scripts'), join(repo, NAMES.homeFolder, 'scripts'), { recursive: true, force: false })
+  } catch (err) {
+    return { ok: false, error: `The guided flow couldn't be copied into ${NAMES.homeFolder}/: ${(err as Error).message}` }
+  }
+  const copied = `This repo now has its own copy of the guided flow, in ${NAMES.homeFolder}/.`
+  try {
+    if (!areShippedGatesFitting(repo)) {
+      return { ok: true, todo: `${copied} Its gates run "npm ci" and "npm run gate", which this repo doesn't have. Put your repo's checks in ${NAMES.flowsFolder}/${GUIDED_NAME}.yaml, commit the copy, then start again.` }
+    }
+    // A run starts from the default branch: a commit on another one would not reach it.
+    const branch = readCurrentBranch(repo)
+    const base = readDefaultBranch(repo)
+    if (base !== 'HEAD' && branch !== base) return { ok: true, todo: `${copied} Commit it on ${base}, which runs start from, then start again.` }
+    runGit(repo, 'add', '--', NAMES.homeFolder)
+    runGit(repo, 'commit', '-q', '-m', 'Add the guided flow of project-flow', '--', NAMES.homeFolder)
+    return { ok: true, todo: null }
+  } catch (err) {
+    return { ok: false, error: `${copied} It couldn't be committed: ${(err as Error).message} Commit it, then start again.` }
+  }
+}
+
+/** Whether the shipped gates fit the repo: it has their command, or no code yet, so that its first issue adds it. */
+function areShippedGatesFitting(repo: string): boolean {
+  const hasCode = execFileSync(process.execPath, [join(GUIDED, 'scripts', GUIDED_NAME, 'has-code.mjs')], { cwd: repo, encoding: 'utf8' }).trim() === 'true'
+  if (!hasCode) return true
+  try {
+    const manifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
+    return manifest.scripts?.gate !== undefined && existsSync(join(repo, 'package-lock.json'))
+  } catch {
+    return false
+  }
 }
 
 /** A link to an issue or a pull request on GitHub: its repo as `owner/name`, which of the two, and its number. */

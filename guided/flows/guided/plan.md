@@ -60,6 +60,12 @@ never with a tool.
 
 Read `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words.
 
+**The stack is never a question.** When the repo has no code yet, it is settled in
+`.project-flow/flows/guided/stack.md`: read it, and write the spec with it. Its `## Testing Decisions`
+name the places that file gives for the tests, the first issue is the skeleton it describes, and every
+other issue waits for that one, directly or through another issue. When the repo has code, the code
+settles the stack.
+
 ## The plan
 
 1. **The spec**, when there is none yet: what the user gets, as the repo's spec template has it if
@@ -82,7 +88,8 @@ test paths with the plan.
 5. Each test path says what it `needs` to start (who is signed in, which data is there), and has `steps`,
    each with what to `do` and what you should `see`, in plain words a user would use. **No step names
    a button id**, an accessibility identifier or a file: say "Tap Export", not `exportButton`.
-6. **No test paths** when the plan changes no screen, or when the repo is not an iOS app: leave
+6. **No test paths** when the plan changes no screen, or when the repo is not an iOS app and the plan
+   doesn't make it one: leave
    `test_paths` empty, and say which in `no_test_paths`, in one sentence.
 7. A test path that needs something the test setup doesn't have, such as a second test login, lists it in
    `missing`. The user can approve it anyway; the tester then reports that test path as not tested.
@@ -114,7 +121,7 @@ The test setup is `.project-flow/test-setup.md`: how the tester starts the app o
 
 - **The repo has it**: read it, and use it as it is. Leave `test_setup` out of the plan.
 - **The repo doesn't have it, and there are test paths**: write it, as `test_setup`, from what the
-  repo shows: how to start the backend and the app, the test logins, how to fill in test data, and
+  repo shows, or from `stack.md` when it has no code yet: how to start the backend and the app, the test logins, how to fill in test data, and
   which git-ignored files, such as `.env`, to copy from the developer's checkout. It is one plain text
   file. **It only names a backend on this Mac** (`localhost`), never one on the internet, and never
   production. What you can't find out, write down as missing, and list it in the test paths that need it.

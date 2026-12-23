@@ -27,6 +27,10 @@ product is open. Ask in rounds, as your instructions say, never with a tool.
 
 Read `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words.
 
+**The stack is never a question.** When the repo has no code yet, it is settled in
+`.project-flow/flows/guided/stack.md`: read it, and plan with it. When the repo has code, the code
+settles it.
+
 ## When it is bigger than one session
 
 If the idea turns out too big for one session, or wrapped in fog, suggest a map: ask a round with one

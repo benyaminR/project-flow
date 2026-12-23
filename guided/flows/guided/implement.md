@@ -77,7 +77,12 @@ a condition: wait on the condition, keep the assertion, and say what you did in 
 ## The gate you must pass
 
 The checks of this repo's gates are in `.project-flow/flows/guided.yaml`, under `gates:`. Run the
-ones for the areas you changed, and fix what they report until they are green.
+ones for the areas you changed, and fix what they report until they are green. Your tests have to be
+among what they run. **Never take a check out, or make one weaker, to get a gate green**: not in that
+file, and not in what its commands run, such as the scripts of `package.json`.
+
+If the repo has no code yet, your issue is the skeleton: build it as
+`.project-flow/flows/guided/stack.md` says, so that the gates work from here on.
 
 Give each command a Bash `timeout` of three times its time. A command that reaches its timeout is
 hung, not slow: read what it printed and find the cause. The orchestrator runs the gate after you

@@ -20,6 +20,11 @@ map, when there was one; empty otherwise:
 
 ## Chart it
 
+**The stack is never a question.** When the repo has no code yet, it is settled in
+`.project-flow/flows/guided/stack.md`: read it, and plan with it. When the repo has code, the code
+settles it.
+So no ticket decides it either.
+
 Follow the "Chart the map" steps of the `wayfinder` skill, on this repo's GitHub issues:
 
 1. **Name the destination** with the user: a spec for what they want to build. Use the `grilling`
