@@ -519,14 +519,6 @@ test('Merge in the Stone example brings in the latest master, merges the PR, clo
 
 const GUIDED = join(dirname(fileURLToPath(import.meta.url)), '..', 'guided')
 
-/** Copies a shipped folder into the repo, file by file. */
-function copyInto(repo: TestRepo, from: string, to: string): void {
-  for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (entry.isDirectory()) copyInto(repo, join(from, entry.name), join(to, entry.name))
-    else repo.write(join(to, entry.name), readFileSync(join(from, entry.name), 'utf8'))
-  }
-}
-
 const GUIDED_PLAN = {
   // The planning agent writes a spec number of its own; a run that starts without a spec ignores it.
   spec: { number: 40, title: 'Spec: export orders', body: '## Problem Statement\n\nCustomers can\'t take their orders with them.' },
@@ -543,21 +535,19 @@ const GUIDED_PLAN = {
 }
 
 /**
- * The guided flow as a repo uses it: its own copy, committed, with gates of its own (each check passes),
- * or, in a repo that has no code yet, the gates as shipped; and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
+ * A repo for the guided flow: with code and checks of its own (which pass), or without any code yet,
+ * where the gates are as shipped; and spec #40 without issues on a fake GitHub. Every agent session plays `agent.mjs`, chosen by
  * the first words of its prompt; the plan has two new issues, the second waiting for the first.
  */
 function guidedRepo({ hasCode = true, plan = GUIDED_PLAN as typeof GUIDED_PLAN & { no_test_paths?: string } } = {}): TestRepo {
   const repo = new TestRepo()
   const h = repo.home
-  copyInto(repo, join(GUIDED, 'flows'), NAMES.flowsFolder)
-  copyInto(repo, join(GUIDED, 'scripts'), '.project-flow/scripts')
   if (hasCode) {
-    repo.write(join(NAMES.flowsFolder, 'guided.yaml'), repo.read(join(NAMES.flowsFolder, 'guided.yaml')).replace(/^( {6}- \{ id: \w+, run: )".*?"(, timeout: \w+)? \}$/gm, '$1"true" }'))
+    repo.write('.project-flow/checks.json', JSON.stringify({ checks: [{ id: 'gate', run: 'true' }] }))
     repo.write('app.txt', 'the app\n')
+    repo.git('add', '-A')
+    repo.git('commit', '-q', '-m', 'an app')
   }
-  repo.git('add', '-A')
-  repo.git('commit', '-q', '-m', 'the guided flow, with its gates')
   repo.addRemote()
   repo.fakeSimulator()
   const bin = join(repo.claudeDir, 'bin')
@@ -574,7 +564,21 @@ const h = ${JSON.stringify(h)}
 const prompt = process.env.FAKE_CLAUDE_PROMPT
 const kind = prompt.split('\\n')[0]
 appendFileSync(h + '/sessions', kind + '\\n')
-if (/^Settle how the screens/.test(kind)) {
+if (/^Find the commands/.test(kind)) {
+  writeFileSync(h + '/finding-checks', prompt.match(/\`([^\`]*checks\\.json)\`/)[1])
+  console.log('Found one.\\n<questions>\\n' + JSON.stringify([{ title: 'Your checks', question: 'After each piece of work I would run these.', options: [{ label: 'Yes, use these', explanation: 'make test' }], recommended: 'Yes, use these', why: 'CI runs them.' }]) + '\\n</questions>')
+} else if (existsSync(h + '/finding-checks') && /answered your questions/.test(prompt)) {
+  writeFileSync(readFileSync(h + '/finding-checks', 'utf8'), JSON.stringify({ checks: [{ id: 'test', run: 'echo checked >> ' + h + '/checks-ran', timeout: '5m' }] }))
+  rmSync(h + '/finding-checks')
+  console.log('One check.\\n<finished/>')
+} else if (/^Settle how the screens/.test(kind) && !prompt.includes('\\n[]\\n')) {
+  // Something was attached at the start: nothing is asked, and the screen it doesn't show is drawn to match.
+  const designPath = prompt.match(/\`([^\`]*design\\.json)\`/)[1]
+  mkdirSync(dirname(designPath) + '/designs/drawn', { recursive: true })
+  writeFileSync(dirname(designPath) + '/designs/drawn/orders.html', '<html>drawn to match</html>')
+  writeFileSync(designPath, JSON.stringify({ screens: [{ id: 'orders', title: 'Orders', file: dirname(designPath) + '/designs/drawn/orders.html', from: 'drawn' }] }))
+  console.log('Drawn.\\n<finished/>')
+} else if (/^Settle how the screens/.test(kind)) {
   // Three versions in the run home, each a page to open in the browser, and the pick asked as a round.
   const designs = prompt.match(/\`([^\`]*\\/designs)\`/)[1]
   writeFileSync(h + '/design-path', prompt.match(/\`([^\`]*design\\.json)\`/)[1])
@@ -1290,7 +1294,7 @@ test('from an idea, the AI suggests a map or plain grilling, and you choose with
   assert.match(session.prompt, /^Suggest how to plan/)
   assert.match(session.prompt, /Customers can export their orders/)
   const asked = JSON.parse(repo.runFile(runId, 'questions/run/choose_planning-1.json'))
-  assert.equal(asked.label, 'Map or grilling')
+  assert.equal(asked.label, 'How to plan')
   assert.deepEqual(asked.questions[0].options.map((o: { label: string }) => o.label), ['On a map', 'Plain grilling'])
   assert.equal(asked.questions[0].recommended, 'Plain grilling')
   assert.deepEqual(sessionsOf(repo), ['Suggest how to plan this: on a map, or in plain grilling.'])
@@ -1396,4 +1400,59 @@ test('a link to an existing map continues at its next open ticket, with what was
   assert.deepEqual([items['51'].status, items['51'].nodes.session.runs, items['51'].fields.decided], ['done', 0, 'only the account owner'])
   assert.equal(JSON.parse(repo.runFile(runId, 'state.json')).nodes.chart.status, 'skipped', 'the map is not charted again')
   assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)
+})
+
+test('in a repo with checks of its own, the guided flow finds them, you confirm them once, and they are kept in the repo and run as its gates', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  repo.git('rm', '-q', '.project-flow/checks.json')
+  repo.git('commit', '-q', '-m', 'no checks file yet')
+  repo.git('push', '-q', 'origin', 'main')
+
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  assert.equal(JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/find_checks-1.1.json')).questions[0].title, 'Your checks')
+  answerGuided(repo, 'find_checks-1.1', { answers: ['Yes, use these'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+  assert.equal(repo.git('ls-tree', '-r', '--name-only', 'project-flow/guided-40', '.project-flow'), '', 'nothing is in the repo before the plan is approved')
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const built = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(built.code, 4, built.stdout + built.stderr)
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.nodes.build.status, 'done', built.stdout)
+  assert.deepEqual(JSON.parse(repo.git('show', 'project-flow/guided-40:.project-flow/checks.json')), { checks: [{ id: 'test', run: `echo checked >> ${repo.home}/checks-ran`, timeout: '5m' }] })
+  // Once before the first issue, and for each of the two issues after building, after the review and once merged.
+  assert.equal(readFileSync(join(repo.home, 'checks-ran'), 'utf8').split('\n').filter(Boolean).length, 7)
+  assert.deepEqual(repo.git('ls-tree', '-r', '--name-only', 'project-flow/guided-40', '.project-flow').split('\n'), ['.project-flow/checks.json', '.project-flow/test-setup.md'], 'nothing of the flow itself is in the repo')
+})
+
+test('with a design attached at the start, the guided flow never asks how screens look: every planning session has it, and the missing screen is drawn to match', { timeout: 180_000 }, () => {
+  const repo = guidedRepo({ plan: SCREEN_PLAN })
+  writeFileSync(join(repo.home, 'home.png'), 'the design')
+
+  assert.equal(repo.cli('start', 'guided', '--start', 'Customers can export their orders', '--design', join(repo.home, 'home.png')).code, 4)
+  const runId = onlyRunId(repo)
+  answerRun(repo, runId, 'choose_planning-1', { answers: ['Plain grilling'] })
+  assert.equal(repo.cli('resume', runId).code, 4)
+
+  const kept = join(repo.runHome(runId), 'designs', 'attached', 'home.png')
+  const sessions = repo.claudeSessions().filter((s) => /^(Suggest|Grill|Make the plan|Settle)/.test(s.prompt))
+  assert.ok(sessions.length >= 4 && sessions.every((s) => s.prompt.includes(kept)), sessions.map((s) => s.prompt.split('\n')[0]).join('; '))
+  assert.equal(repo.runFileExists(runId, 'questions/run/design-1.1.json'), false)
+  const plan = JSON.parse(repo.runFile(runId, 'questions/run/approve_plan-1.json')).questions[0].plan
+  assert.deepEqual(plan.design.screens.map((s: { from: string }) => s.from), ['drawn'])
+})
+
+test('checks that can\'t be read are refused with why, before anything reaches the repo', () => {
+  const home = new TestRepo().home
+  const found = join(home, 'found.json')
+  const keep = (text: string): { status: number | null, stderr: string } => {
+    writeFileSync(found, text)
+    return spawnSync('node', [join(GUIDED, 'scripts', 'guided', 'keep-checks.mjs'), found, join(home, 'checks.json')], { encoding: 'utf8' })
+  }
+  for (const [text, why] of [['{', /not valid JSON/], ['{}', /needs a list of "checks"/], ['{"checks":[{"id":"a b","run":"x"}]}', /check 1 needs an "id"/], ['{"checks":[{"id":"a"}]}', /needs its command/], ['{"checks":[{"id":"a","run":"x","timeout":"soon"}]}', /must be a duration/]] as const) {
+    const r = keep(text)
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, why)
+  }
+  assert.equal(existsSync(join(home, 'checks.json')), false)
 })

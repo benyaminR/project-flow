@@ -9,7 +9,7 @@ A YAML definition of a harness: the nodes to run and the deterministic rules for
 _Avoid_: Workflow, pipeline, profile
 
 **Guided flow**:
-The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and the first Start of it in a repo copies it into the repo's `.project-flow/`, because the gates are the repo's own. When the shipped gates (`npm ci` and `npm run gate`) fit, because the repo has them or has no code yet, that copy is committed and the run starts; otherwise nothing starts until the developer has put the repo's checks there and committed the copy. A repo without code gets the stack in `guided/stack.md`, which planning never asks about, and its first issue builds the skeleton. Its one field (`start`) takes an idea in the user's own words, a file (its path, or the file dropped on the field; the run reads its text), a link, which the planning session reads, a map, by its link or its number, which planning goes on with at its next open ticket, or a spec issue, by its link or its number; a link to an open pull request a run opened opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused. Its run branch is `project-flow/<run id>`.
+The flow that comes with the app and takes work from an idea to a merged pull request, in one run. project-flow ships it in `guided/` as an ordinary flow with its prompts and scripts; the start screen offers it first, and it runs from there in every repo: no repo has a copy, and an old copy is ignored. Its gates run `npm ci` and `npm run gate`, or what the repo's checks file says. A repo without code gets the stack in `guided/stack.md`, which planning never asks about, and its first issue builds the skeleton. Its first field (`start`) takes an idea in the user's own words, a file (its path, or the file dropped on the start screen; the run reads its text), a link, which the planning session reads, a map, by its link or its number, which planning goes on with at its next open ticket, or a spec issue, by its link or its number; a link to an open pull request a run opened opens that run; any other pull request, and a link to another repo than the repo's `origin`, is refused. Its second (`design`) takes the design the app should follow, and then nothing about its look is asked. Its run branch is `project-flow/<run id>`.
 _Avoid_: Default flow, main flow, wizard
 
 **Spec**:
@@ -33,7 +33,7 @@ The approval of a plan before anything is built: an ask node with `kind: plan`, 
 _Avoid_: Plan review, sign-off
 
 **Design**:
-How the screens a plan changes look, settled before the plan is shown, and kept in the run home, never in the repo: the pages in `designs/` and, per screen, the page that shows it in `design.json` (`{ screens: [{ id, title, file, from }] }`, `from` being `attached`, `picked`, `drawn`, `suggested` or `agents`, whose `file` is null). The guided flow asks for it only when the plan lists `screens` that no design covers yet: you attach one, pick one of three clickable versions the AI made to look like the app (saying what to change makes another round, and earlier rounds stay), or say it isn't needed, which leaves it to the agents and warns that the tester can't check it. A design attached at the start or a prototype picked while planning covers its screens; a spec issue without a design gets one suggested version. It goes on the plan as `design`, is approved with it, and the agents that build those screens read it from the run home. A round may attach a design by its full path in the run home.
+How the screens a plan changes look, settled before the plan is shown, and kept in the run home, never in the repo: the pages in `designs/` and, per screen, the page that shows it in `design.json` (`{ screens: [{ id, title, file, from }] }`, `from` being `attached`, `picked`, `drawn`, `suggested` or `agents`, whose `file` is null). The guided flow asks for it only when the plan lists `screens` that no design covers yet: you attach one, pick one of three clickable versions the AI made to look like the app (saying what to change makes another round, and earlier rounds stay), or say it isn't needed, which leaves it to the agents and warns that the tester can't check it. With a design attached at the start nothing is asked, and the screens it doesn't show are drawn to match it; a prototype picked while planning covers its screens; a spec issue without a design gets one suggested version. It goes on the plan as `design`, is approved with it, and the agents that build those screens read it from the run home. A round may attach a design by its full path in the run home.
 _Avoid_: Mockup, wireframe, prototype (a prototype is what was approved before a spec)
 
 **Plan correction**:
@@ -125,20 +125,32 @@ One building block of a flow; either agentic (a Claude session does the work), d
 _Avoid_: Step, stage, task
 
 **Top-level node**:
-A node or for-each listed directly under the flow's `nodes`; top-level nodes run in list order, in the run worktree. The run view's strip shows them, for every flow.
+A node or for-each listed directly under the flow's `nodes`; top-level nodes run in list order, in the run worktree; those next to each other with the same `together` run at the same time, and the run goes on once all of them have ended.
 _Avoid_: Root node, main step, stage
 
 **Label**:
-A node's readable name, given in the flow with `label:`; the app shows it instead of the node's id, and shows the id when there is none.
+A node's readable name, given in the flow with `label:`; the app shows it instead of the node's id. When there is none it shows the id, or, in a flow with phases, leaves the node out until it fails.
 _Avoid_: Title, display name, stage name
 
+**Description**:
+What a node does, in a sentence or two for the user, given in the flow with `description:`; the run view shows it when the node is clicked, before the node's result.
+_Avoid_: Help text, tooltip, summary
+
+**Phase**:
+A part of a flow with a name for the user, such as Plan or Build: it begins at the top-level node with `phase:` and goes on until the next one. A flow that names none is a single phase without a name.
+_Avoid_: Stage, section, milestone
+
+**Path**:
+One of several ways through a phase, given with `path:` on neighbouring top-level nodes; the run view draws the ways side by side. It only says how the nodes are drawn: `when` decides which of them run.
+_Avoid_: Branch, lane, route
+
 **Run view**:
-What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, the strip of its top-level nodes, and its items as a dependency graph, with a bar of how many are done, and a panel for the item clicked, each box saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says; while the run asks something, the graph stays in view and the questions are answered in a panel beside it; a flow without a for-each is drawn as a chain of its top-level nodes. The helper sends it ready to draw.
+What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, and the flow as a graph, one row per phase, the phase the run is in large and the others small until they are clicked. The items of a for-each are boxes in their for-each's place, each saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says. Any box opens a panel at the side, with its description, its result and, folded, its output and logs. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
-**Strip**:
-The row of a run's top-level nodes under the run view's sentence, each with its status; a for-each is one node of it that counts its items, and a node whose result is a test report opens the test report in its place.
-_Avoid_: Stepper, progress bar, timeline
+**Question sheet**:
+Where the user answers a run's open questions: one at a time, centred over the graph, those of several items together, each saying which item it is about. It opens by itself when the user comes to a run that asks; for a question that comes up while they are there, a button says how many are open. The plan approval, the gaps and the merge approval have screens of their own.
+_Avoid_: Dialog, form, question panel
 
 **Held back**:
 An item that never started because something it depends on gave up; the orchestrator quarantines it too, but the run view draws it with a dashed outline and never in orange, since what needs you is the item that gave up.
@@ -176,6 +188,10 @@ _Avoid_: Validation, test step
 One command of a gate, with its own id and log file; checks run in order or together in groups, and the first failing check fails the gate.
 _Avoid_: Gate step, job
 
+**Checks file**:
+The file in a repo, `.project-flow/checks.json` in the guided flow, with the checks a gate runs instead of its own, which the gate names with `checks_file:`; it is read from the worktree when the gate runs. The guided flow writes it once, from what an agent found and the user confirmed, in a repo its gates don't fit.
+_Avoid_: Gate config, CI file
+
 **Path filter**:
 A gate with `changed_only: true` skipping each check or group whose `paths` globs match none of the files its item changed since the item started; an item that changed nothing runs every check.
 _Avoid_: Change detection, affected checks
@@ -205,11 +221,11 @@ The process beside the app that starts and stops runs for it and tells it what t
 _Avoid_: Server, daemon, backend
 
 **Added repo**:
-A repo the user chose by one of its folders in the app; the helper keeps the list in `~/.project-flow/repos.json`, and the sidebar shows an added repo even before it has runs.
+A repo the user chose by one of its folders in the app, or a folder without a repo, whose GitHub repo can then be made from the start screen; the helper keeps the list in `~/.project-flow/repos.json`, and the sidebar shows an added repo even before it has runs.
 _Avoid_: Project, saved repo
 
 **Start screen**:
-What the app shows with no run selected: "What do you want to build?", a repo, one of its flows with the flow's inputs as fields, and Start. A Start of something that already has a run opens that run.
+What the app shows with no run selected: "What do you want to build?", with one box for the idea, the project, the design to attach, and Start. A project that isn't on GitHub gets its repo from here with one button, private unless the user says otherwise, and none of its files is committed; a new project gets its folder too. A repo with flows of its own also shows a menu of them, and what else the chosen flow takes as fields. A Start of something that already has a run opens that run.
 _Avoid_: New run form, launcher, home screen
 
 **Tool problem**:
@@ -273,7 +289,7 @@ The one branch per run that every item's work is merged into, and from which the
 _Avoid_: Spec branch, integration branch, target branch
 
 **Input**:
-A typed value (string, number or boolean) a flow declares and the developer gives as a CLI flag when starting a run; an input without a default is required and is part of the run id.
+A typed value (string, number, boolean, or files: files and links, one per line) a flow declares and the developer gives as a CLI flag when starting a run; an input without a default is required and is part of the run id.
 _Avoid_: Parameter, argument, option
 
 **Template**:
@@ -393,7 +409,7 @@ Continuing an unfinished run from where it left off, reusing everything that alr
 _Avoid_: Restart, retry, rerun
 
 **Continue**:
-The app's button for a resume: it does what `resume` does, after reading the shell environment again and running the tool check. It says first if the flow file changed since the run started.
+The app's button for a resume: it does what `resume` does, after reading the shell environment again and running the tool check. It says first if the flow file changed since the run started; a run of the guided flow goes on with the installed version of it without asking.
 _Avoid_: Restart, retry, rerun
 
 **Continue hint**:

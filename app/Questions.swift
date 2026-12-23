@@ -1,5 +1,6 @@
-// The questions a run asks you: each with its options and attachments, answered in your own words or
-// by picking, and sent together. Nothing is sent until you press Send, so an answer can change until then.
+// The questions a run asks you, one at a time in a sheet over its graph: each with its options and
+// attachments, answered by picking or in your own words, and sent together. Nothing is sent until you
+// press Send, so an answer can change until then.
 import AppKit
 import SwiftUI
 
@@ -112,56 +113,169 @@ struct OpenQuestion: Decodable, Equatable, Identifiable {
 }
 
 /** What you have picked or written for one question, until you send it. */
-private struct Draft: Equatable { var picked: [String] = []; var words = "" }
+struct Draft: Equatable {
+  var picked: [String] = []; var words = ""
+  var isEmpty: Bool { picked.isEmpty && words.isBlank }
+}
 
-struct QuestionsView: View {
-  let helper: Helper; let repo: String; let run: String; let open: OpenQuestion
-  @State private var drafts: [Draft] = []
-  @State private var comment = ""
-  /** The small things the agent decided, as you keep or change them, and the one you are changing. */
-  @State private var decided: [String] = []
-  @State private var changing: Int?
-  @State private var files: [URL] = []
+/** What you have answered of one round so far; it stays while you look at the graph. */
+struct RoundDraft: Equatable {
+  var drafts: [Draft]; var comment = ""
+  /** The small things the agent decided, as you keep or change them. */
+  var decided: [String]
+  var files: [URL] = []
   /** Earlier answers you changed, by their question's title or the decided sentence. */
-  @State private var changes: [String: String] = [:]
+  var changes: [String: String] = [:]
+
+  init(_ open: OpenQuestion) { drafts = Array(repeating: Draft(), count: open.questions.count); decided = open.decided ?? [] }
+}
+
+extension String { var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+
+/** Every open question of the run, one at a time, centred over the graph. Rounds of several parts of the work share the sheet. */
+struct QuestionSheet: View {
+  let helper: Helper; let repo, run: String; let open: [OpenQuestion]
+  /** The part of the work each round is about, by its id; none for a question of the whole run. */
+  let parts: [String: String]
+  @Binding var rounds: [String: RoundDraft]
+  let close: () -> Void
+  @State private var at = 0; @State private var changing: Int?; @State private var tallest = CGSize.zero
+  @FocusState private var isWriting: Bool
+
+  /** One question of the sheet: which round it is in, and which question of that round. */
+  private struct Page { let open: OpenQuestion; let index: Int; var question: AskedQuestion { open.questions[index] } }
+  private var pages: [Page] { open.flatMap { o in o.questions.indices.map { Page(open: o, index: $0) } } }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      ForEach(Array(open.questions.enumerated()), id: \.offset) { k, q in question(k, q) }
-      if open.isApproval && drafts.first?.picked == ["No"] {
-        VStack(alignment: .leading, spacing: 4) {
-          Text("What should change? All of the work goes back, and you are asked again.").foregroundStyle(.secondary)
-          TextField("Your comment", text: $comment, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+    GeometryReader { room in
+      ZStack {
+        Rectangle().fill(.black.opacity(0.35)).contentShape(.rect).onTapGesture(perform: close).accessibilityHidden(true)
+        if let page = pages.indices.contains(at) ? pages[at] : pages.last {
+          VStack(alignment: .leading, spacing: 0) {
+            header(page).padding(.horizontal, 30).padding(.top, 24)
+            ScrollView {
+              content(page).padding(.horizontal, 30).padding(.vertical, 16)
+                // The sheet never shrinks between questions, so that its buttons stay where they are.
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { tallest = .init(width: $0.width, height: $0.width == tallest.width ? max(tallest.height, $0.height) : $0.height) }
+            }.frame(height: min(tallest.height, max(120, room.size.height - 210))).scrollBounceBehavior(.basedOnSize)
+            footer(page).padding(.horizontal, 30).padding(.bottom, 24).padding(.top, 6)
+          }
+          .frame(width: max(0, min(680, room.size.width - 48)))
+          .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 20))
+          .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Color(nsColor: .separatorColor)) }
+          .compositingGroup().shadow(color: .black.opacity(0.3), radius: 30, y: 12)
         }
       }
-      if !decided.isEmpty { decidedList }
-      if let earlier = open.earlier, !earlier.isEmpty { EarlierAnswersView(planning: earlier, changes: $changes) }
-      if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
-      if !files.isEmpty {
-        HStack { ForEach(files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { files.removeAll { $0 == f } }.help("Remove") } }
-      }
-      HStack {
-        if open.isRound == true { Button("Attach a file", systemImage: "paperclip") { attach() } }
-        Spacer()
-        if open.questions.count > 1 && hasRecommendationLeft { Button("Take your recommendation for the rest") { takeRecommendations() } }
-        Button(open.questions.count > 1 ? "Send all \(open.questions.count) answers" : "Send") { send() }
-          .keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete)
-      }
     }
-    .padding(16).background(.orange.opacity(0.08), in: .rect(cornerRadius: 12))
-    .onAppear {
-      if drafts.count != open.questions.count { drafts = Array(repeating: Draft(), count: open.questions.count) }
-      if decided.count != (open.decided?.count ?? 0) { decided = open.decided ?? [] }
+    .onExitCommand(perform: close)
+    .onChange(of: pages.count) { at = min(at, max(0, pages.count - 1)) }
+  }
+
+  private func header(_ page: Page) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text([pages.count > 1 ? "Question \(min(at, pages.count - 1) + 1) of \(pages.count)" : page.open.label, parts[page.open.id]].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+        Spacer()
+        Button("Look at the graph", action: close).buttonStyle(.link)
+      }
+      if pages.count > 1 {
+        HStack(spacing: 6) {
+          ForEach(pages.indices, id: \.self) { k in
+            Button { go(to: k) } label: {
+              Capsule().fill(k == at ? Color.accentColor : isAnswered(pages[k]) ? Color.accentColor.opacity(0.45) : Color(nsColor: .separatorColor))
+                .frame(maxWidth: 30).frame(height: 5).padding(.vertical, 5).contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityLabel("Question \(k + 1)\(isAnswered(pages[k]) ? ", answered" : "")")
+          }
+        }
+      }
     }
   }
 
+  @ViewBuilder private func content(_ page: Page) -> some View {
+    let q = page.question, round = roundBinding(page.open), draft = draftBinding(page)
+    VStack(alignment: .leading, spacing: 14) {
+      Text(q.title).font(.system(size: 21, weight: .semibold))
+      Text(markdown(q.question)).font(.system(size: 15)).fixedSize(horizontal: false, vertical: true)
+      if let files = q.attachments, !files.isEmpty {
+        FlowRow { ForEach(files, id: \.self) { f in Button(name(of: f), systemImage: "paperclip") { openAttachment(f) } } }
+      }
+      VStack(spacing: 10) { ForEach(q.options ?? [], id: \.label) { o in option(o, of: q, draft: draft) } }
+      if let why = q.why, q.recommended != nil { Text(markdown(why)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+      // Your own words are always an answer, also where there are options.
+      let hint = q.options?.isEmpty == false ? "Or answer in your own words" : "Your answer"
+      TextField(hint, text: Binding(get: { draft.wrappedValue.words }, set: { draft.wrappedValue = Draft(picked: $0.isEmpty ? draft.wrappedValue.picked : [], words: $0) }),
+                prompt: Text(hint).foregroundStyle(.tertiary), axis: .vertical)
+        .lineLimit(1...6).textFieldStyle(.plain).padding(10).focused($isWriting)
+        .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(isWriting ? Color.accentColor : Color(nsColor: .separatorColor)) }
+      if page.open.isApproval && draft.wrappedValue.picked == ["No"] {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("What should change? All of the work goes back, and you are asked again.").foregroundStyle(.secondary)
+          TextField("Your comment", text: round.comment, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+        }
+      }
+      // What belongs to the round as a whole comes with its last question.
+      if page.index == page.open.questions.count - 1 {
+        if !round.wrappedValue.decided.isEmpty { decidedList(page.open, round) }
+        if let earlier = page.open.earlier, !earlier.isEmpty { EarlierAnswersView(planning: earlier, changes: round.changes) }
+      }
+      if !round.wrappedValue.files.isEmpty {
+        FlowRow { ForEach(round.wrappedValue.files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { round.wrappedValue.files.removeAll { $0 == f } }.help("Remove") } }
+      }
+      if let refused = helper.answerErrors, open.contains(where: { $0.id == refused.question }) { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func option(_ o: AskedOption, of q: AskedQuestion, draft: Binding<Draft>) -> some View {
+    let isPicked = draft.wrappedValue.picked.contains(o.label), several = q.pick_several == true
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    return Button {
+      let picked = draft.wrappedValue.picked
+      draft.wrappedValue = Draft(picked: several ? (isPicked ? picked.filter { $0 != o.label } : picked + [o.label]) : isPicked ? [] : [o.label])
+    } label: {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: isPicked ? (several ? "checkmark.square.fill" : "largecircle.fill.circle") : (several ? "square" : "circle"))
+          .font(.system(size: 16)).foregroundStyle(isPicked ? Color.accentColor : .secondary)
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(alignment: .firstTextBaseline) {
+            Text(o.label).fontWeight(.semibold)
+            Spacer()
+            if q.recommended?.labels.contains(o.label) == true { Text("Recommended").font(.caption.weight(.semibold)).foregroundStyle(.green) }
+          }
+          if let e = o.explanation { Text(markdown(e)).foregroundStyle(.secondary) }
+        }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+      .background(isPicked ? Color.accentColor.opacity(0.1) : Color(nsColor: .controlBackgroundColor), in: shape)
+      .overlay { shape.strokeBorder(isPicked ? Color.accentColor : Color(nsColor: .separatorColor)) }.contentShape(shape)
+    }.buttonStyle(.plain).accessibilityAddTraits(isPicked ? .isSelected : [])
+  }
+
+  private func footer(_ page: Page) -> some View {
+    HStack {
+      if page.open.isRound == true { Button("Attach a file", systemImage: "paperclip") { attach(to: page.open) }.labelStyle(.iconOnly).help("Attach a file to your answers") }
+      if at > 0 { Button("Back") { go(to: at - 1) } }
+      Spacer()
+      if pages.count > 1 && pages.contains(where: { !isAnswered($0) && !($0.question.recommended?.labels.isEmpty ?? true) }) {
+        Button("Take the recommendation for the rest", action: takeRecommendations)
+      }
+      // The last question sends; so does any other once every one is answered.
+      if at < pages.count - 1 && !isComplete {
+        Button("Next") { go(to: at + 1) }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isAnswered(page))
+      } else {
+        Button(pages.count > 1 ? "Send all \(pages.count) answers" : "Send", action: send).keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete)
+      }
+    }.controlSize(.large)
+  }
+
   /** The small things the agent decided by itself: listed, each with Change. */
-  private var decidedList: some View {
-    DisclosureGroup("\(decided.count) small \(decided.count == 1 ? "thing" : "things") decided for you") {
+  private func decidedList(_ open: OpenQuestion, _ round: Binding<RoundDraft>) -> some View {
+    let decided = round.wrappedValue.decided
+    return DisclosureGroup("\(decided.count) small \(decided.count == 1 ? "thing" : "things") decided for you") {
       VStack(alignment: .leading, spacing: 6) {
         ForEach(Array(decided.enumerated()), id: \.offset) { k, d in
           if changing == k {
-            TextField("What should it be instead?", text: Binding(get: { decided[k] }, set: { decided[k] = $0 }), axis: .vertical)
+            TextField("What should it be instead?", text: Binding(get: { d }, set: { round.wrappedValue.decided[k] = $0 }), axis: .vertical)
               .lineLimit(1...4).textFieldStyle(.roundedBorder).onSubmit { changing = nil }
           } else {
             HStack(alignment: .top) {
@@ -175,73 +289,71 @@ struct QuestionsView: View {
     }
   }
 
-  /** Questions you haven't answered yet that have a recommendation. */
-  private var hasRecommendationLeft: Bool {
-    zip(drafts, open.questions).contains { d, q in isEmpty(d) && !(q.recommended?.labels.isEmpty ?? true) }
+  private func round(of open: OpenQuestion) -> RoundDraft { rounds[open.id] ?? RoundDraft(open) }
+  private func roundBinding(_ open: OpenQuestion) -> Binding<RoundDraft> { Binding(get: { round(of: open) }, set: { rounds[open.id] = $0 }) }
+  private func draftBinding(_ page: Page) -> Binding<Draft> {
+    let round = roundBinding(page.open)
+    return Binding(get: { round.wrappedValue.drafts[page.index] }, set: { round.wrappedValue.drafts[page.index] = $0 })
   }
 
-  /** Takes the recommendation for every question you haven't answered; you send them yourself. */
+  private func isAnswered(_ page: Page) -> Bool {
+    let round = round(of: page.open), draft = round.drafts[page.index]
+    return !draft.isEmpty && !(page.open.isApproval && draft.picked == ["No"] && round.comment.isBlank)
+  }
+  private var isComplete: Bool { pages.allSatisfy(isAnswered) }
+
+  private func go(to page: Int) { isWriting = false; changing = nil; at = page }
+
+  /** Takes the recommendation for every question you haven't answered, and shows the last one; you send them yourself. */
   private func takeRecommendations() {
-    for (k, q) in open.questions.enumerated() where k < drafts.count && isEmpty(drafts[k]) {
-      if let labels = q.recommended?.labels, !labels.isEmpty { drafts[k].picked = q.pick_several == true ? labels : [labels[0]] }
+    for page in pages where draftBinding(page).wrappedValue.isEmpty {
+      if let labels = page.question.recommended?.labels, !labels.isEmpty { draftBinding(page).wrappedValue.picked = page.question.pick_several == true ? labels : [labels[0]] }
     }
+    go(to: pages.firstIndex { !isAnswered($0) } ?? pages.count - 1)
   }
 
-  private func isEmpty(_ d: Draft) -> Bool { d.picked.isEmpty && d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-  private func attach() {
+  private func attach(to open: OpenQuestion) {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
-    if panel.runModal() == .OK { files += panel.urls.filter { !files.contains($0) } }
+    if panel.runModal() == .OK { var round = round(of: open); round.files += panel.urls.filter { !round.files.contains($0) }; rounds[open.id] = round }
   }
 
-  @ViewBuilder private func question(_ k: Int, _ q: AskedQuestion) -> some View {
-    let draft = Binding(get: { k < drafts.count ? drafts[k] : Draft() }, set: { if k < drafts.count { drafts[k] = $0 } })
-    VStack(alignment: .leading, spacing: 8) {
-      Text(q.title).font(.headline)
-      Text(markdown(q.question))
-      if let files = q.attachments, !files.isEmpty {
-        HStack { ForEach(files, id: \.self) { f in Button(URL(string: f)?.scheme?.hasPrefix("http") == true ? f : URL(filePath: f).lastPathComponent, systemImage: "paperclip") { openAttachment(f) } } }
-      }
-      ForEach(q.options ?? [], id: \.label) { o in
-        let isPicked = draft.wrappedValue.picked.contains(o.label)
-        Button {
-          var d = draft.wrappedValue
-          if q.pick_several == true { d.picked = isPicked ? d.picked.filter { $0 != o.label } : d.picked + [o.label] } else { d.picked = isPicked ? [] : [o.label] }
-          d.words = ""; draft.wrappedValue = d
-        } label: {
-          HStack(alignment: .top, spacing: 8) {
-            Image(systemName: isPicked ? (q.pick_several == true ? "checkmark.square.fill" : "largecircle.fill.circle") : (q.pick_several == true ? "square" : "circle"))
-            VStack(alignment: .leading, spacing: 2) {
-              HStack { Text(o.label).fontWeight(.medium); if q.recommended?.labels.contains(o.label) == true { Text("Recommended").font(.caption).foregroundStyle(.secondary) } }
-              if let e = o.explanation { Text(e).foregroundStyle(.secondary) }
-            }
-          }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-        }.buttonStyle(.plain)
-      }
-      if let why = q.why, q.recommended != nil { Text(why).font(.callout).foregroundStyle(.secondary) }
-      // Your own words are always an answer, also where there are options.
-      TextField(q.options?.isEmpty == false ? "Or answer in your own words" : "Your answer", text: Binding(get: { draft.wrappedValue.words }, set: { var d = draft.wrappedValue; d.words = $0; if !$0.isEmpty { d.picked = [] }; draft.wrappedValue = d }), axis: .vertical)
-        .lineLimit(1...6).textFieldStyle(.roundedBorder)
-    }
-  }
-
-  private var isComplete: Bool {
-    drafts.count == open.questions.count && drafts.allSatisfy { !$0.picked.isEmpty || !$0.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-      && !(open.isApproval && drafts.first?.picked == ["No"] && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-  }
-
+  /** Sends every round's answers; the run takes each up by itself, and the sheet goes once none is open. */
   private func send() {
-    let answers: [Any] = zip(drafts, open.questions).map { d, q in
-      if !d.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return d.words }
-      return q.pick_several == true ? d.picked : d.picked.first ?? ""
+    for o in open {
+      let round = round(of: o)
+      let answers: [Any] = zip(round.drafts, o.questions).map { d, q in
+        if !d.words.isBlank { return d.words }
+        return q.pick_several == true ? d.picked : d.picked.first ?? ""
+      }
+      let kept = round.decided.enumerated().map { k, d in d.isBlank ? o.decided?[k] ?? d : d }
+      helper.answer(repo: repo, run: run, question: o.id, answers: answers, comment: o.isApproval && round.drafts.first?.picked == ["No"] ? round.comment : nil,
+                    decided: o.decided == nil ? nil : kept, attachments: round.files.map(\.path), changed: changedAnswers(round.changes, of: o.earlier))
     }
-    let kept = decided.enumerated().map { k, d in d.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? open.decided?[k] ?? d : d }
-    helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: open.isApproval && drafts.first?.picked == ["No"] ? comment : nil,
-                  decided: open.decided == nil ? nil : kept, attachments: files.map(\.path), changed: changedAnswers(changes, of: open.earlier))
   }
 
+  private func name(of attachment: String) -> String { URL(string: attachment)?.scheme?.hasPrefix("http") == true ? attachment : URL(filePath: attachment).lastPathComponent }
   private func openAttachment(_ f: String) {
     if let url = URL(string: f), url.scheme?.hasPrefix("http") == true { NSWorkspace.shared.open(url) } else { NSWorkspace.shared.open(URL(filePath: f)) }
+  }
+}
+
+/** Views in a row that goes on in the next line where it is full. */
+struct FlowRow: Layout {
+  var spacing = 8.0
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { place(subviews, in: proposal.width ?? .infinity).size }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    for (view, at) in zip(subviews, place(subviews, in: bounds.width).points) {
+      view.place(at: .init(x: bounds.minX + at.x, y: bounds.minY + at.y), proposal: .init(width: min(bounds.width, view.sizeThatFits(.unspecified).width), height: nil))
+    }
+  }
+  private func place(_ views: Subviews, in width: Double) -> (points: [CGPoint], size: CGSize) {
+    var points: [CGPoint] = [], x = 0.0, y = 0.0, line = 0.0, widest = 0.0
+    for view in views {
+      let size = view.sizeThatFits(.unspecified), w = min(size.width, width)
+      if x > 0 && x + w > width { x = 0; y += line + spacing; line = 0 }
+      points.append(.init(x: x, y: y)); widest = max(widest, x + w); x += w + spacing; line = max(line, size.height)
+    }
+    return (points, .init(width: widest, height: y + line))
   }
 }

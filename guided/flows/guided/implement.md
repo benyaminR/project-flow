@@ -62,7 +62,7 @@ changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
 Then apply it at once, so that the issues that start while you build already get the new text:
 
 ```sh
-node .project-flow/scripts/guided/correct-plan.mjs {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
+node "{{flow.dir}}/../scripts/guided/correct-plan.mjs" {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
 ```
 
 It updates the spec and its issues on GitHub, and the plan. Don't edit them yourself any other way.
@@ -77,13 +77,14 @@ a condition: wait on the condition, keep the assertion, and say what you did in 
 
 ## The gate you must pass
 
-The checks of this repo's gates are in `.project-flow/flows/guided.yaml`, under `gates:`. Run the
+The checks of this repo's gate are in `.project-flow/checks.json`; a repo without that file has these two:
+`npm ci` and `npm run gate`. Run the
 ones for the areas you changed, and fix what they report until they are green. Your tests have to be
 among what they run. **Never take a check out, or make one weaker, to get a gate green**: not in that
 file, and not in what its commands run, such as the scripts of `package.json`.
 
 If the repo has no code yet, your issue is the skeleton: build it as
-`.project-flow/flows/guided/stack.md` says, so that the gates work from here on.
+`{{flow.dir}}/guided/stack.md` says, so that the gates work from here on.
 
 Give each command a Bash `timeout` of three times its time. A command that reaches its timeout is
 hung, not slow: read what it printed and find the cause. The orchestrator runs the gate after you

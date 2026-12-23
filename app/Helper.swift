@@ -40,6 +40,12 @@ struct FlowField: Decodable, Hashable {
 /** A flow the start screen offers: its inputs, or the flow errors that keep it from starting. */
 struct FlowChoice: Decodable, Hashable, Identifiable { let name: String; let inputs: [FlowField]; let errors: [String]; var id: String { name } }
 
+/** Where a new repo goes: a folder that is there already, or a new one in this folder. */
+enum NewRepoPlace { case folder(String), new(parent: String) }
+
+/** Whether a project is ready for runs: a folder without a git repo, a repo that isn't on GitHub, or ready. */
+enum ProjectState: String, Decodable { case noRepo = "no-repo", noRemote = "no-remote", ready }
+
 /** A run to show, by its repo's path (null for an older run) and its id: one a Start opened, new or
  * already there, or one a notification was clicked for. Each opening is new, also of the same run again. */
 struct Opened: Equatable { let repo: String?; let run: String; let token = UUID() }
@@ -54,6 +60,7 @@ private struct Message: Decodable {
   let type: String; let repos: [RepoGroup]?; let text: String?
   let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
   let id: String?; let line: String?; let usageLimit: UsageLimit?; let question: String?
+  let project: ProjectState?; let owners: [String]?; let projectsFolder: String?
 }
 
 /** The environment of the developer's login, interactive shell, or why it couldn't be read. */
@@ -164,8 +171,16 @@ private final class Lines: @unchecked Sendable {
   var flows: [String: [FlowChoice]] = [:]
   /** Why the last Start was refused: flow errors or wrong inputs. */
   var startErrors: [String] = []
-  /** What the last Start did instead of starting, such as giving the repo its own copy of the guided flow. */
-  var startNote: String?
+  /** Whether each of those projects is ready for runs, by its path. */
+  var projects: [String: ProjectState] = [:]
+  /** The project added or created last, until the start screen has picked it. */
+  var added: String?
+  /** Who a new repo can belong to, you first; and the folder new projects go into, once you picked it. */
+  var owners: [String] = []
+  var projectsFolder: String?
+  var isCreating = false
+  /** Why the last repo couldn't be created. */
+  var createErrors: [String] = []
   /** A tool that is missing or logged out; it keeps new runs from starting, never the runs already there. */
   var toolProblem: ToolProblem?
   var isCheckingTools = false
@@ -227,10 +242,12 @@ private final class Lines: @unchecked Sendable {
     }
     if m.type == "needs-you", let id = m.id { notify(repo: m.repo, run: id, line: m.line ?? "") }
     if m.type == "error" { error = m.text }
-    if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows }
+    if m.type == "flows", let repo = m.repo, let flows = m.flows { self.flows[repo] = flows; projects[repo] = m.project }
+    if m.type == "repo-added" { added = m.repo }
+    if m.type == "owners" { owners = m.owners ?? []; projectsFolder = m.projectsFolder }
+    if m.type == "repo-created" { isCreating = false; added = m.repo }
+    if m.type == "create-refused" { isCreating = false; createErrors = m.errors ?? [] }
     if m.type == "start-refused" { startErrors = m.errors ?? []; isStartingRun = false }
-    // The first Start of the guided flow gave the repo its own copy, whose gates have to be filled in first.
-    if m.type == "flow-copied" { startNote = m.text; isStartingRun = false; if let repo = m.repo { listFlows(repo) } }
     // A start that passed the tool check goes on starting; one that failed it stops here.
     if m.type == "tools" { toolProblem = m.problem; isCheckingTools = false; if m.problem != nil { isStartingRun = false } }
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
@@ -269,6 +286,17 @@ private final class Lines: @unchecked Sendable {
 
   func addRepo(_ folder: URL) { error = nil; send(["type": "add-repo", "path": folder.path(percentEncoded: false)]) }
   func listFlows(_ repo: String) { send(["type": "list-flows", "repo": repo]) }
+  func listOwners() { send(["type": "list-owners"]) }
+  /** Makes the GitHub repo of a folder, or of a new project in the folder projects go into; the helper adds it. */
+  func createRepo(_ place: NewRepoPlace, name: String, owner: String, isPrivate: Bool) {
+    createErrors = []; isCreating = true
+    var message: [String: Any] = ["type": "create-repo", "name": name, "owner": owner, "isPrivate": isPrivate]
+    switch place {
+    case .folder(let path): message["path"] = path
+    case .new(let parent): message["parent"] = parent
+    }
+    send(message)
+  }
   func checkTools() { isCheckingTools = true; send(["type": "check-tools"]) }
   func stopRun(repo: String, run: String) { send(["type": "stop", "repo": repo, "run": run]) }
   /** Continues a run as `resume` does; the helper reads the shell again and checks the tools first. */
@@ -299,7 +327,7 @@ private final class Lines: @unchecked Sendable {
   func setContinueAfterReset(_ isOn: Bool) { send(["type": "set-continue-after-reset", "isOn": isOn]) }
   /** Starts a flow with the fields as they are; the helper checks them, the tools and the shell first. */
   func startRun(repo: String, flow: String, inputs: [String: Any]) {
-    startErrors = []; startNote = nil; isStartingRun = true
+    startErrors = []; isStartingRun = true
     send(["type": "start", "repo": repo, "flow": flow, "inputs": inputs])
   }
 }

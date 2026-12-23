@@ -9,6 +9,14 @@ export interface NodeCommon {
   id: string
   /** A readable name the app shows instead of the id. */
   label?: string
+  /** What the node does, in a sentence or two, for the app's sidebar. */
+  description?: string
+  /** Where in the flow this node begins a phase, such as "Build": it and the nodes after it, up to the next phase. */
+  phase?: string
+  /** Which of several ways through the flow this top-level node is on: the app draws nodes in a row with a path side by side, one lane per path. */
+  path?: string
+  /** Top-level nodes in a row with the same name here run at the same time. */
+  together?: string
   when?: string
   continue_on_error?: boolean
   timeout?: string
@@ -90,7 +98,7 @@ export interface TestNode extends NodeCommon {
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode | TestNode
 
 /** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
-export interface LockBlock { id: string, label?: string, lock: string, nodes: FlowNode[] }
+export interface LockBlock { id: string, label?: string, description?: string, lock: string, nodes: FlowNode[] }
 
 /** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
 export interface ForEachBlock extends NodeCommon {
@@ -117,9 +125,14 @@ export type CheckGroup = { id: string, paths?: string[], parallel: CheckOrGroup[
 
 export type CheckOrGroup = Check | CheckGroup
 
-export interface Gate { changed_only?: boolean, retry_on?: string, timeout?: string, checks: CheckOrGroup[] }
+export interface Gate {
+  changed_only?: boolean, retry_on?: string, timeout?: string, checks: CheckOrGroup[]
+  /** A JSON file in the repo, `{ "checks": [...] }`: where the repo has it, its checks run instead of these. */
+  checks_file?: string
+}
 
-export type InputType = 'string' | 'number' | 'boolean'
+/** `files`: files and links, one per line; a value of it is text. */
+export type InputType = 'string' | 'number' | 'boolean' | 'files'
 export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
@@ -143,22 +156,24 @@ export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
-const COMMON_KEYS = ['id', 'label', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
+/** What the app shows of a node, and where it draws it. */
+const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
+const COMMON_KEYS = [...SHOWN_KEYS, 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
-  shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run', 'result'],
-  gate: [...COMMON_KEYS, 'lock', 'gate'],
+  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
+  shell: [...COMMON_KEYS, 'together', 'lock', 'shell', 'env', 'dry_run', 'result'],
+  gate: [...COMMON_KEYS, 'together', 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
-  ask: ['id', 'label', 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
-  test: ['id', 'label', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
+  ask: [...SHOWN_KEYS, 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
+  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
  * `continue_on_error` and `timeout` go on its nodes. No block takes `retry_from`, which names a node.
  */
-const LOCK_BLOCK_KEYS = ['id', 'label', 'lock', 'nodes']
-const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
+const LOCK_BLOCK_KEYS = ['id', 'label', 'description', 'lock', 'nodes']
+const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks', 'checks_file']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
@@ -166,7 +181,7 @@ const CHECK_ID_PATTERN = /^(?!\.\.?$)[\w.-]+$/
 const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'choose_next', 'lock']
 
 /** Template roots that aren't nodes. */
-const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
+const RESERVED_IDS = ['inputs', 'flow', 'run', 'item', 'last_failure']
 
 type Raw = Record<string, unknown>
 
@@ -287,7 +302,15 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (seen.has(node.id)) errors.push(`duplicate id "${node.id}"`)
       seen.add(node.id)
     }
-    if (node.label !== undefined && (typeof node.label !== 'string' || node.label.trim() === '')) errors.push(`${label}: label must be a non-empty string`)
+    for (const key of ['label', 'description', 'phase', 'path', 'together']) {
+      if (node[key] !== undefined && (typeof node[key] !== 'string' || node[key].trim() === '')) errors.push(`${label}: ${key} must be a non-empty string`)
+    }
+    if (isInForEach) for (const key of ['phase', 'path', 'together']) if (key in node) errors.push(`${label}: only a top-level node has ${key}`)
+    if ('together' in node) {
+      // What runs at the same time can't send work back past the others, or stop halfway to ask.
+      for (const key of ['retry_from', 'on_failure']) if (key in node) errors.push(`${label}: a node that runs together with others can't have ${key}`)
+      if (node.can_ask === true) errors.push(`${label}: a node that runs together with others can't ask`)
+    }
     if ('nodes' in node) {
       for (const key of Object.keys(node)) if (!BLOCK_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
       const kinds = ['for_each', 'lock'].filter((k) => k in node)
@@ -494,6 +517,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       errors.push(`gate "${name}": changed_only must be true or false`)
     }
     checkRetryAndTimeout(gate, `gate "${name}"`)
+    if (gate.checks_file !== undefined && typeof gate.checks_file !== 'string') errors.push(`gate "${name}": checks_file must be a file of the repo`)
     checkChecks(gate.checks, `gate "${name}": checks`)
   }
 
@@ -525,7 +549,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   }
 }
 
-const INPUT_TYPES = ['string', 'number', 'boolean']
+const INPUT_TYPES = ['string', 'number', 'boolean', 'files']
 const INPUT_KEYS = ['type', 'default', 'description']
 /** The CLI's own flags on `start`; an input can't take their names, or a flag would be ambiguous. */
 const CLI_FLAGS = ['dry-run', 'plain', 'help']
@@ -543,7 +567,8 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
       errors.push(`${label}: type must be one of ${INPUT_TYPES.join(', ')}`)
       continue
     }
-    if (declaration.default !== undefined && typeof declaration.default !== declaration.type) errors.push(`${label}: default must be a ${declaration.type}`)
+    const valueType = declaration.type === 'files' ? 'string' : declaration.type
+    if (declaration.default !== undefined && typeof declaration.default !== valueType) errors.push(`${label}: default must be a ${valueType}`)
     if (declaration.description !== undefined && typeof declaration.description !== 'string') errors.push(`${label}: description must be a string`)
     inputs.push({ name, type: declaration.type as InputType, default: declaration.default as InputValue | undefined, description: declaration.description as string | undefined })
   }
@@ -607,6 +632,8 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         if (field === undefined) errors.push(`${ref}: name an input, as in {{inputs.<name>}}`)
         else if (!inputNames.has(field)) errors.push(`${ref}: no input "${field}"`)
         else if (rest.length) errors.push(`${ref}: an input has no fields`)
+      } else if (root === 'flow') {
+        if (field !== 'dir' || rest.length) errors.push(`${ref}: flow has only "dir", the folder of the flow file`)
       } else if (root === 'run') {
         if (field === undefined) errors.push(`${ref}: name a field of run, one of ${RUN_FIELDS.join(', ')}`)
         else if (!RUN_FIELDS.includes(field)) errors.push(`${ref}: run has no "${field}"`)
@@ -657,7 +684,13 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
   check(doc.base, '"base"', ['id'], new Set())
   check(doc.run_branch, '"run_branch"', ['id', 'base'], new Set())
   const earlier = new Set<string>()
+  /** The nodes that run together with the one being checked: none of them can refer to another. */
+  let group: { name: unknown, ids: string[] } | undefined
   for (const node of doc.nodes as Raw[]) {
+    if (group !== undefined && group.name !== node.together) {
+      for (const id of group.ids) earlier.add(id)
+      group = undefined
+    }
     if ('nodes' in node) {
       const label = `node "${node.id}"`
       addCaller(node, earlier)
@@ -686,9 +719,11 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         errors.push(`node "${node.id}": gaps "${node.gaps}" must name an earlier top-level ask with kind gaps`)
       }
       addCaller(node, earlier)
-      earlier.add(node.id as string)
+      if (node.together === undefined) earlier.add(node.id as string)
+      else (group ??= { name: node.together, ids: [] }).ids.push(node.id as string)
     }
   }
+  for (const id of group?.ids ?? []) earlier.add(id)
   // A handler runs in its caller's context, so its templates must resolve there, for every caller.
   // A handler no node calls yet is checked as if the last top-level node called it.
   for (const handler of (doc.handlers ?? []) as Raw[]) {
@@ -715,4 +750,25 @@ function checkDuration(value: unknown, label: string, errors: string[]): void {
   if (typeof value !== 'string' || parseDuration(value) === null) {
     errors.push(`${label}: timeout must be a duration like 30s, 45m or 2h, got "${value}"`)
   }
+}
+
+/**
+ * A gate as it runs in this worktree: with the repo's own checks where it has the gate's `checks_file`,
+ * read there each time, and otherwise with those of the flow.
+ */
+export function readGate(name: string, gate: Gate, worktree: string): { ok: true, gate: Gate } | { ok: false, error: string } {
+  const path = gate.checks_file === undefined ? undefined : resolve(worktree, gate.checks_file)
+  if (path === undefined || !existsSync(path)) return { ok: true, gate }
+  const refuse = (error: string): { ok: false, error: string } => ({ ok: false, error: `${gate.checks_file}: ${error}` })
+  let file: { checks?: unknown }
+  try {
+    file = JSON.parse(readFileSync(path, 'utf8')) as typeof file
+  } catch (err) {
+    return refuse(`not valid JSON: ${(err as Error).message}`)
+  }
+  if (!Array.isArray(file?.checks) || !file.checks.length) return refuse('needs a list of "checks"')
+  const own = { ...gate, checks: file.checks as CheckOrGroup[] }
+  // The rules of a gate in a flow file hold for one in a repo's file too.
+  const checked = parseFlow(JSON.stringify({ gates: { [name]: own }, nodes: [] }), path)
+  return checked.ok ? { ok: true, gate: own } : refuse(checked.errors.join('; '))
 }

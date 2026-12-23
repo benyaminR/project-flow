@@ -6,6 +6,7 @@ import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevel
 import type { StoredRun } from './orchestrator.ts'
 import { buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { buildTestReportView, findGapMismatch, type FindGap, type GapLink, type MismatchRef, type ViewTestReport } from './test-report-view.ts'
+import { BOX, buildPhases, GAP, type ViewPhase } from './phase-view.ts'
 import type { TestReport, TestReportSoFar } from './tester.ts'
 import { formatDuration } from './views.ts'
 
@@ -13,12 +14,17 @@ import { formatDuration } from './views.ts'
 export type ViewStatus = 'done' | 'running' | 'asking' | 'pending' | 'skipped' | 'interrupted' | 'gaveUp' | 'held'
 
 /**
- * One top-level node: a node of the strip, and a box of the chain when the flow has no for-each.
+ * One top-level node: a box of its phase; a for-each's items are drawn in its place once it has them.
  * A for-each counts its items; any other node keeps what came out of it.
  */
 export interface ViewNode {
-  id: string, label: string, status: ViewStatus, items: { done: number, total: number } | null
+  id: string, label: string, status: ViewStatus
+  /** What the node does, as the flow says it. */
+  description: string | null
+  items: { done: number, total: number } | null
   output: string | null, runs: number, time: string, logs: string[]
+  /** Why it failed, while it is failed. */
+  failure: string | null
   /** For a node whose result is a test report (`result: test-report`): the report, ready to draw; null otherwise. */
   testReport: ViewTestReport | null
 }
@@ -39,8 +45,6 @@ export interface ViewItem {
   nodes: ViewItemNode[]
   /** The titles of the items it waits for, and of the items that come after it. */
   waitsFor: string[], then: string[]
-  /** The item and its neighbours, which stay clear while the rest of the graph fades. */
-  near: string[]
 }
 
 /** A line from an item to one that depends on it, from the right edge of one box to the left edge of the other. */
@@ -49,13 +53,13 @@ export interface ViewEdge { from: string, to: string, x1: number, y1: number, x2
 /** The items of a for-each as a dependency graph, left to right. */
 export interface ViewGraph {
   width: number, height: number, items: ViewItem[], edges: ViewEdge[]
-  /** What the graph opens centred on: the boxes of what is running or has given up; null when nothing is. */
-  focus: { x: number, y: number, width: number, height: number } | null
 }
 
 /** What the run asks you, as the row and the run view say it: `Needs you: a question, <label>`. */
 export function describeOpenQuestions(questions: OpenQuestion[]): string {
-  return `Needs you: ${questions.length === 1 ? 'a question' : `${questions.length} questions`}, ${questions.map((q) => q.label).join(', ')}`
+  // A node that is itself called "Questions" adds nothing.
+  const labels = questions.map((q) => q.label).filter((label) => label !== 'Questions')
+  return ['Needs you: ' + (questions.length === 1 ? 'a question' : `${questions.length} questions`), ...labels].join(', ')
 }
 
 export interface RunView {
@@ -68,17 +72,14 @@ export interface RunView {
   detail: string
   needsYou: boolean
   nodes: ViewNode[]
-  /** Null for a flow without a for-each, which is drawn as a chain of its nodes. */
-  graph: ViewGraph | null
+  /** The flow as graphs, one per phase, and the one the run is in, by its index. */
+  phases: ViewPhase[]
+  currentPhase: number
   /** The questions the run asks you and that you haven't answered yet. */
   questions: OpenQuestion[]
   /** While the AI makes the changes for your gaps: every decision, and whether it needs work; null otherwise. */
   changes: { decisions: { title: string, decision: string | null, needsWork: boolean }[] } | null
 }
-
-/** The size of a box, and the room between columns and between rows. */
-const BOX = { width: 182, height: 48 }
-const GAP = { x: 52, y: 12 }
 
 /** The flow the run started with, from its flow snapshot. */
 function readFlowNodes(runHome: string): TopLevelNode[] {
@@ -95,6 +96,21 @@ function toViewStatus(node: NodeState): ViewStatus {
 const titleOf = (id: string, items: Record<string, ItemState>): string => {
   const title = items[id]?.fields.title
   return typeof title === 'string' && title ? title : id
+}
+
+/** What the nodes are called: their labels, or their ids. A node without a label is plumbing in a flow with phases, and has no name to say. */
+function listNames(flow: TopLevelNode[], nodes: TopLevelNode[]): string[] {
+  const hasPhases = flow.some((n) => n.phase !== undefined)
+  return nodes.filter((n) => !hasPhases || n.label !== undefined).map((n) => n.label ?? n.id)
+}
+
+const joinNames = (names: string[]): string => [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ')
+
+/** What a run is working on, as its row says it: the names of its running nodes. */
+export function describeWork({ runHome, state }: StoredRun): string {
+  const flow = readFlowNodes(runHome)
+  const names = listNames(flow, flow.filter((n) => state.nodes[n.id]?.status === 'running'))
+  return names.length ? `Working on ${joinNames(names)}` : 'Working'
 }
 
 function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[]): { sentence: string, detail: string } {
@@ -127,9 +143,11 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
     if (state.reason === 'pr-closed') return { sentence: 'Stopped: the pull request was closed on GitHub.', detail: 'Nothing was deleted. Continue it to ask about the merge again.' }
     return { sentence: 'Stopped by you.', detail: 'Nothing needs you.' }
   }
-  const running = flow.find((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')
-  if (running !== undefined || items === undefined) {
-    return { sentence: running ? `Working on ${label(running.id)}.` : 'Working.', detail: all.length && done === all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
+  const atWork = flow.filter((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')
+  const running = listNames(flow, atWork)
+  if (atWork.length && !running.length) return { sentence: 'Getting the next step ready.', detail: 'Nothing needs you.' }
+  if (running.length || items === undefined) {
+    return { sentence: running.length ? `Working on ${joinNames(running)}.` : 'Working.', detail: all.length && done === all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
   }
   if (gaveUp.length) {
     return { sentence: `${gaveUp.map((id) => titleOf(id, items)).join(', ')} gave up. The rest keeps going.`, detail: `${doneOfAll} It will need you once the run waits.` }
@@ -142,6 +160,7 @@ function toItemStatus(id: string, items: Record<string, ItemState>): ViewStatus 
   const item = items[id]
   if (isHeldBack(id, items)) return 'held'
   if (item.status === 'quarantined') return 'gaveUp'
+  if (Object.values(item.nodes).some((n) => n.status === 'asking')) return 'asking'
   return item.status
 }
 
@@ -160,7 +179,7 @@ function isHeldBack(id: string, items: Record<string, ItemState>): boolean {
  * Each item in the column after its deepest dependency. Within a column, items are ordered by
  * where their dependencies are, and every column is centred on the tallest.
  */
-function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, events: ParsedRunEvent[]): ViewGraph {
+function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, events: ParsedRunEvent[], isPlumbingHidden = false): ViewGraph {
   const ids = Object.keys(items)
   const depth = new Map<string, number>()
   const findDepth = (id: string): number => {
@@ -188,7 +207,8 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
   const viewItems = ids.map((id): ViewItem => {
     const item = items[id]
     const status = toItemStatus(id, items)
-    const nodes = listSections(block.nodes).map(({ node }): ViewItemNode => {
+    const isShown = (node: { id: string, label?: string }): boolean => !isPlumbingHidden || node.label !== undefined || item.nodes[node.id]?.status === 'failed'
+    const nodes = listSections(block.nodes).filter(({ node }) => isShown(node)).map(({ node }): ViewItemNode => {
       const nodeState = item.nodes[node.id] ?? { status: 'pending', runs: 0 }
       return {
         id: node.id, label: node.label ?? node.id, status: toViewStatus(nodeState), runs: nodeState.runs,
@@ -201,6 +221,7 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
     const current = nodes.find((n) => item.nodes[n.id]?.status === 'running' || item.nodes[n.id]?.status === 'interrupted')
     const failed = nodes.find((n) => n.status === 'gaveUp')
     const now = status === 'running' ? current?.label ?? ''
+      : status === 'asking' ? 'needs your answer'
       : status === 'gaveUp' ? (failed ? `gave up at ${failed.label}` : 'gave up')
       : status === 'held' ? `held back by ${waitsFor.map((d) => titleOf(d, items)).join(', ')}`
       : ''
@@ -209,7 +230,6 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
       id, title: titleOf(id, items), status, now, ...at.get(id)!, nodes,
       kind: textField('kind'), decided: item.status === 'done' ? textField('decided') : null,
       waitsFor: waitsFor.map((d) => titleOf(d, items)), then: next.map((n) => titleOf(n, items)),
-      near: [id, ...item.dependsOn.filter((d) => items[d] !== undefined), ...next],
     }
   })
   const edges = ids.flatMap((id) => items[id].dependsOn.filter((d) => at.has(d)).map((d): ViewEdge => ({
@@ -218,12 +238,7 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
     x2: at.get(id)!.x, y2: at.get(id)!.y + BOX.height / 2,
     gaveUp: toItemStatus(d, items) === 'gaveUp',
   })))
-  const loud = viewItems.filter((i) => i.status === 'running' || i.status === 'gaveUp')
-  const focus = loud.length === 0 ? null : (() => {
-    const [x, y] = [Math.min(...loud.map((i) => i.x)), Math.min(...loud.map((i) => i.y))]
-    return { x, y, width: Math.max(...loud.map((i) => i.x)) + BOX.width - x, height: Math.max(...loud.map((i) => i.y)) + BOX.height - y }
-  })()
-  return { width: Math.max(0, columns.length * (BOX.width + GAP.x) - GAP.x), height, items: viewItems, edges, focus }
+  return { width: Math.max(0, columns.length * (BOX.width + GAP.x) - GAP.x), height, items: viewItems, edges }
 }
 
 /** One issue of a plan, as the plan file has it. */
@@ -345,7 +360,7 @@ export function isWaitingInGrowingList({ runHome, state }: StoredRun): boolean {
     && !Object.values(state.nodes[n.id].items ?? {}).some((item) => item.status === 'quarantined'))
 }
 
-/** The for-each the graph shows: the one at work, else the last one that has items, else the first. */
+/** The for-each the sentence is about: the one at work, else the last one that has items, else the first. */
 function pickForEach(flow: TopLevelNode[], state: RunState): ForEachBlock | undefined {
   const blocks = flow.filter((n): n is ForEachBlock => 'for_each' in n)
   return blocks.find((b) => state.nodes[b.id]?.status === 'running')
@@ -391,8 +406,10 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
       id: node.id,
       label: node.label ?? node.id,
       status: toViewStatus(nodeState),
+      description: node.description ?? null,
       items: isForEach ? { done: items.filter((i) => i.status === 'done').length, total: items.length } : null,
       output: isForEach ? null : nodeState.output ?? null,
+      failure: nodeState.status === 'failed' ? nodeState.failure ?? null : null,
       runs: nodeState.runs,
       time: nodeState.runs ? formatDuration(sumRunTime(events, RUN_ITEM, node.id, nodeState)) : '',
       logs: isForEach ? [] : listLogFolders(runHome, RUN_ITEM, node.id, nodeState.runs),
@@ -401,12 +418,15 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   })
   const block = pickForEach(flow, state)
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
-  const graph = items === undefined ? null : layOutGraph(block!, items, runHome, events)
+  const graphs = new Map(flow.flatMap((node): [string, ViewGraph][] => {
+    const own = state.nodes[node.id]?.items
+    return 'for_each' in node && own !== undefined ? [[node.id, layOutGraph(node, own, runHome, events, flow.some((n) => n.phase !== undefined))]] : []
+  }))
   const reports = readFinishedTestReports(flow, state)
   const questions = readOpenQuestions(runHome, state).map(addPlanGraph).map((q) => addGapMismatches(q, reports))
   const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
   // While the changes are made, nothing needs you until they are ready to merge.
   const described = changes === null ? describeRun(state, flow, items, questions)
     : { sentence: 'Making your changes.', detail: 'Nothing needs you. You get a notification when they are ready to merge.' }
-  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, graph, questions, changes }
+  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions, changes }
 }

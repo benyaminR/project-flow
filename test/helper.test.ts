@@ -1,7 +1,8 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
 import { isAlive, TestRepo, waitFor, type LiveHelper } from './test-repo.ts'
@@ -202,21 +203,23 @@ test('without a usage limit, the run list says none', { timeout: 60_000 }, async
   await endHelper(helper)
 })
 
-test('a chosen folder that is no git repo is refused in one sentence, and the helper goes on', { timeout: 60_000 }, async () => {
+test('a chosen folder without a repo is added all the same, says so, and starts nothing until it has one', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  const folder = join(repo.home, 'not-a-repo')
-  repo.write('../home/not-a-repo/notes.txt', 'x\n')
+  const folder = join(repo.home, 'recipes')
+  mkdirSync(folder)
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
   helper.send({ type: 'add-repo', path: folder })
-  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'error')
-  helper.send({ type: 'add-repo', path: repo.dir })
-  const added = await helper.waitForMessage('the added repo', (m) => m.type === 'runs' && findGroup(m, repo.dir) !== undefined)
+  const { repo: added } = await helper.waitForMessage('the added folder', (m) => m.type === 'repo-added')
+  await helper.waitForMessage('the folder in the list', (m) => m.type === 'runs' && findGroup(m, String(added))?.name === 'recipes')
+  helper.send({ type: 'list-flows', repo: added })
+  const flows = await helper.waitForMessage('its flows', (m) => m.type === 'flows')
+  helper.send({ type: 'start', repo: added, flow: 'guided', inputs: { start: 'Track what I eat' } })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
 
-  assert.equal(refused.text, `${folder} is not in a git repo.`)
-  assert.ok(findGroup(added, repo.dir))
-  assert.equal(readGroups(added).find((g) => g.path === folder), undefined)
+  assert.equal(flows.project, 'no-repo')
+  assert.deepEqual(refused.errors, ['recipes has no repo yet. Create it first.'])
   await endHelper(helper)
 })
 
@@ -281,8 +284,9 @@ nodes:
   await endHelper(helper)
 })
 
-test('the guided flow is offered first, as the default, also in a repo that has no copy of it yet', { timeout: 60_000 }, async () => {
+test('the guided flow is offered first, as the default, and is project-flow\'s own, also in a repo that has an old copy of it', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
+  repo.writeFlow('guided', FLOW)
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
 
@@ -291,70 +295,65 @@ test('the guided flow is offered first, as the default, also in a repo that has 
 
   assert.deepEqual(listed.flows, [{ name: 'guided', errors: [], inputs: [
     { name: 'start', type: 'string', description: 'What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number', default: null },
+    { name: 'design', type: 'files', description: 'How it should look: pictures, PDFs, web pages or links, one per line', default: '' },
   ] }])
-  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder)), false, 'listing copies nothing')
   await endHelper(helper)
 })
 
 /** Starts the guided flow in the app and returns what the helper answers. */
-async function startGuided(repo: TestRepo): Promise<Record<string, unknown>> {
+async function startGuided(repo: TestRepo, inputs: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const helper = startHelper(repo)
   await helper.waitForMessage('the run list', (m) => m.type === 'runs')
-  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'Track what I eat' } })
-  const answer = await helper.waitForMessage('the answer', (m) => m.type === 'opened' || m.type === 'flow-copied' || m.type === 'start-refused')
+  helper.send({ type: 'start', repo: repo.dir, flow: 'guided', inputs: { start: 'Track what I eat', ...inputs } })
+  const answer = await helper.waitForMessage('the answer', (m) => m.type === 'opened' || m.type === 'start-refused')
   if (answer.type === 'opened') await waitFor('the run to stop', () => JSON.parse(repo.runFile(String(answer.run), 'state.json')).status !== 'running')
   await endHelper(helper)
   return answer
 }
 
-test('the first Start of the guided flow in a repo without code commits the repo\'s own copy, and nothing else, and starts the run', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  repo.write('README.md', '# changed, not committed\n')
-  repo.git('add', 'README.md')
+test('Start of the guided flow puts nothing into the repo, and asks nothing about checks when it has no code or the gate command', { timeout: 60_000 }, async () => {
+  for (const hasGate of [false, true]) {
+    const repo = new TestRepo()
+    if (hasGate) {
+      repo.write('package.json', '{"scripts":{"gate":"true"}}\n')
+      repo.write('package-lock.json', '{}\n')
+      repo.git('add', '-A')
+      repo.git('commit', '-q', '-m', 'an app')
+    }
+    const before = repo.git('rev-parse', 'HEAD')
 
-  const answer = await startGuided(repo)
+    const answer = await startGuided(repo)
+
+    assert.equal(answer.type, 'opened', JSON.stringify(answer))
+    assert.equal(repo.git('rev-parse', 'HEAD'), before)
+    assert.equal(repo.git('status', '--porcelain'), '')
+    const { nodes } = JSON.parse(repo.runFile(String(answer.run), 'state.json'))
+    assert.deepEqual([nodes.read_start.status, nodes.needs_checks.output, nodes.find_checks.status], ['done', 'false', 'skipped'])
+  }
+})
+
+test('a design attached at the start is copied into the run home, and a link is kept as it is', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  for (const folder of ['a', 'b']) {
+    mkdirSync(join(repo.home, folder))
+    writeFileSync(join(repo.home, folder, 'home.png'), `picture ${folder}`)
+  }
+
+  const answer = await startGuided(repo, { design: [join(repo.home, 'a', 'home.png'), join(repo.home, 'b', 'home.png'), 'https://example.com/design'] })
 
   assert.equal(answer.type, 'opened', JSON.stringify(answer))
-  assert.equal(repo.git('log', '-1', '--format=%s'), 'Add the guided flow of project-flow')
-  const committed = repo.git('show', '--name-only', '--format=', 'HEAD').split('\n')
-  assert.ok(committed.includes('.project-flow/flows/guided.yaml') && committed.includes('.project-flow/flows/guided/stack.md') && committed.includes('.project-flow/scripts/guided/publish-plan.mjs'))
-  assert.deepEqual(committed.filter((f) => !f.startsWith('.project-flow/')), [])
-  assert.equal(repo.git('diff', '--cached', '--name-only'), 'README.md', 'what was staged stays staged')
-  assert.equal(JSON.parse(repo.runFile(String(answer.run), 'state.json')).nodes.read_start.status, 'done')
+  const run = String(answer.run)
+  const kept = join(repo.runHome(run), 'designs', 'attached')
+  assert.deepEqual(JSON.parse(JSON.parse(repo.runFile(run, 'state.json')).nodes.keep_design.output), [{ file: join(kept, 'home.png') }, { file: join(kept, '2-home.png') }, { link: 'https://example.com/design' }])
+  assert.equal(readFileSync(join(kept, '2-home.png'), 'utf8'), 'picture b')
 })
 
-test('the first Start of the guided flow in a repo with the shipped gates\' command starts the run', { timeout: 60_000 }, async () => {
+test('a design that is not there is refused at the start', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  repo.write('package.json', '{"scripts":{"gate":"true"}}\n')
-  repo.write('package-lock.json', '{}\n')
-  repo.git('add', '-A')
-  repo.git('commit', '-q', '-m', 'an app')
 
-  assert.equal((await startGuided(repo)).type, 'opened')
-})
+  const answer = await startGuided(repo, { design: [join(repo.home, 'gone.png')] })
 
-test('the first Start of the guided flow in a repo with other checks gives it its copy, says that they have to be put there, and starts and commits nothing', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  repo.write('main.go', 'package main\n')
-  repo.git('add', '-A')
-  repo.git('commit', '-q', '-m', 'an app')
-
-  assert.deepEqual(await startGuided(repo), {
-    type: 'flow-copied', repo: repo.dir, flow: 'guided', path: join(repo.dir, NAMES.flowsFolder, 'guided.yaml'),
-    text: 'This repo now has its own copy of the guided flow, in .project-flow/. Its gates run "npm ci" and "npm run gate", which this repo doesn\'t have. Put your repo\'s checks in .project-flow/flows/guided.yaml, commit the copy, then start again.',
-  })
-  assert.equal(repo.git('log', '-1', '--format=%s'), 'an app')
-})
-
-test('the first Start of the guided flow on another branch commits nothing there, and says where the copy has to go', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  repo.git('checkout', '-q', '-b', 'side')
-
-  const answer = await startGuided(repo)
-
-  assert.equal(answer.type, 'flow-copied')
-  assert.equal(answer.text, 'This repo now has its own copy of the guided flow, in .project-flow/. Commit it on main, which runs start from, then start again.')
-  assert.equal(repo.git('log', '-1', '--format=%s'), 'initial')
+  assert.deepEqual(answer, { type: 'start-refused', errors: ['"design" must be files that are there, or links.'] })
 })
 
 test('Start starts the chosen flow with its inputs as a run of its own, and opens it', { timeout: 60_000 }, async () => {
@@ -473,7 +472,6 @@ test('a link to an issue or a PR of another repo is refused in one sentence, and
   const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'start-refused')
 
   assert.deepEqual(refused.errors, ['This link is to someone/else, but this repo is example/project. Paste a link of example/project, or choose its repo.'])
-  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided.yaml')), false)
   assert.equal(helper.messages().some((m) => m.type === 'opened' || m.type === 'flow-copied'), false)
   await endHelper(helper)
 })
@@ -492,7 +490,6 @@ test('a link to an open PR that a run opened opens that run, and starts nothing'
 
   assert.deepEqual(opened, { type: 'opened', repo: repo.dir, run: 'hello' })
   assert.equal(repo.runFile('hello', 'events.log'), events)
-  assert.equal(existsSync(join(repo.dir, NAMES.flowsFolder, 'guided.yaml')), false)
   await endHelper(helper)
 })
 
@@ -796,13 +793,20 @@ nodes:
   assert.equal(view.sentence, 'Finished.')
   assert.equal(view.detail, 'Nothing needs you.')
   assert.equal(view.needsYou, false)
-  assert.equal(view.graph, null)
+  const [chain, ...others] = view.phases as ViewPhase[]
+  assert.deepEqual([others, chain.name, chain.status, chain.items], [[], '', 'done', []])
+  assert.deepEqual(chain.nodes, [{ id: 'read_repo', x: 0, y: 0 }, { id: 'write_spec', x: 234, y: 0 }])
+  assert.deepEqual(chain.edges, [{ from: 'read_repo', to: 'write_spec', x1: 182, y1: 24, x2: 234, y2: 24, gaveUp: false }])
   assert.deepEqual((view.nodes as ViewNode[]).map((n) => [n.id, n.label, n.status]), [['read_repo', 'Read the repo', 'done'], ['write_spec', 'write_spec', 'done']])
   await endHelper(helper)
 })
 
-interface ViewItem { id: string, title: string, status: string, now: string, kind: string | null, decided: string | null, x: number, y: number, near: string[], waitsFor: string[], then: string[], nodes: ViewNode[] }
-interface ViewGraph { width: number, height: number, items: ViewItem[], edges: { from: string, to: string, x1: number, y1: number, x2: number, y2: number, gaveUp: boolean }[], focus: { x: number, y: number, width: number, height: number } | null }
+interface ViewItem { id: string, title: string, status: string, now: string, kind: string | null, decided: string | null, x: number, y: number, waitsFor: string[], then: string[], nodes: ViewNode[] }
+interface ViewGraph { width: number, height: number, items: ViewItem[], edges: { from: string, to: string, x1: number, y1: number, x2: number, y2: number, gaveUp: boolean }[] }
+interface ViewPhase extends ViewGraph { name: string, status: string, done: number, total: number, nodes: { id: string, x: number, y: number }[], items: (ViewItem & { block: string })[], focus: { x: number, y: number, width: number, height: number } | null }
+
+/** The one graph of a flow that names no phases. */
+const graphOf = (view: Record<string, unknown>): ViewPhase => (view.phases as ViewPhase[])[0]
 
 const DIAMOND = `
 run_branch: pf/hello
@@ -830,14 +834,18 @@ test('a for-each is one node of the strip that counts its items, and its items a
     [['Find the work', 'done', null], ['Build', 'done', { done: 4, total: 4 }], ['open_pr', 'done', null]])
   assert.equal(view.sentence, 'Finished.')
   assert.equal(view.detail, 'All 4 items are done. Nothing needs you.')
-  const graph = view.graph as ViewGraph
-  // Boxes 182 × 48, columns 52 apart, rows 12 apart; each column centred on the tallest.
-  assert.deepEqual(graph.items.map((i) => [i.id, i.title, i.status, i.x, i.y]),
-    [['a', 'Sign up', 'done', 0, 30], ['b', 'Recipes', 'done', 234, 0], ['c', 'Friends', 'done', 234, 60], ['d', 'Potluck', 'done', 468, 30]])
-  assert.equal(graph.width, 650)
+  const graph = graphOf(view)
+  // Boxes 182 × 48, columns 52 apart, rows 12 apart; each column centred on the tallest. The items stand
+  // where their for-each is, between the node before it and the one after it.
+  assert.deepEqual(graph.nodes, [{ id: 'discover', x: 0, y: 30 }, { id: 'open_pr', x: 936, y: 30 }])
+  assert.deepEqual(graph.items.map((i) => [i.block, i.id, i.title, i.status, i.x, i.y]),
+    [['build', 'a', 'Sign up', 'done', 234, 30], ['build', 'b', 'Recipes', 'done', 468, 0], ['build', 'c', 'Friends', 'done', 468, 60], ['build', 'd', 'Potluck', 'done', 702, 30]])
+  assert.equal(graph.width, 1118)
   assert.equal(graph.height, 108)
-  assert.deepEqual(graph.edges.find((e) => e.from === 'a' && e.to === 'c'), { from: 'a', to: 'c', x1: 182, y1: 54, x2: 234, y2: 84, gaveUp: false })
-  assert.equal(graph.edges.length, 4)
+  assert.deepEqual(graph.edges.find((e) => e.from === 'build/a' && e.to === 'build/c'), { from: 'build/a', to: 'build/c', x1: 416, y1: 54, x2: 468, y2: 84, gaveUp: false })
+  assert.deepEqual(graph.edges.map((e) => [e.from, e.to]).filter(([from, to]) => from === 'discover' || to === 'open_pr'), [['discover', 'build/a'], ['build/d', 'open_pr']])
+  assert.equal(graph.edges.length, 6)
+  assert.deepEqual([graph.done, graph.total, graph.focus], [6, 6, null])
   await endHelper(helper)
 })
 
@@ -862,19 +870,19 @@ nodes:
   assert.equal(view.sentence, 'Needs you: Sign up gave up.')
   assert.equal(view.detail, '1 of 3 done. 1 more is held back by it. Nothing else can run.')
   assert.equal(view.needsYou, true)
-  const graph = view.graph as ViewGraph
+  const graph = graphOf(view)
   assert.deepEqual(graph.items.map((i) => [i.id, i.status, i.now]), [['a', 'gaveUp', 'gave up at Do the work'], ['b', 'held', 'held back by Sign up'], ['c', 'done', '']])
-  assert.equal(graph.edges.find((e) => e.from === 'a')?.gaveUp, true)
-  assert.deepEqual(graph.focus, { x: 0, y: 0, width: 182, height: 48 })
+  assert.equal(graph.edges.find((e) => e.from === 'build/a')?.gaveUp, true)
+  assert.deepEqual(graph.focus, { x: 234, y: 0, width: 182, height: 48 })
   const a = graph.items.find((i) => i.id === 'a')!
   assert.deepEqual(a.nodes.map((n) => [n.id, n.label, n.status, n.runs, n.logs]), [
     ['prepare', 'Prepare', 'done', 1, [join(repo.runHome('hello'), 'logs', 'a', 'prepare-1')]],
     ['work', 'Do the work', 'gaveUp', 1, [join(repo.runHome('hello'), 'logs', 'a', 'work-1')]],
   ])
   assert.match(a.nodes[0].time, /^\d+s$/)
-  assert.deepEqual([a.waitsFor, a.then, a.near], [[], ['Recipes'], ['a', 'b']])
+  assert.deepEqual([a.waitsFor, a.then], [[], ['Recipes']])
   const b = graph.items.find((i) => i.id === 'b')!
-  assert.deepEqual([b.waitsFor, b.then, b.near], [['Sign up'], [], ['b', 'a']])
+  assert.deepEqual([b.waitsFor, b.then], [['Sign up'], []])
   assert.deepEqual(b.nodes.map((n) => [n.id, n.status, n.runs, n.time, n.logs]), [['prepare', 'pending', 0, '', []], ['work', 'pending', 0, '', []]])
   await endHelper(helper)
 })
@@ -897,14 +905,14 @@ nodes:
   const helper = startHelper(repo)
 
   try {
-    const view = await showRun(helper, repo, 'hello', 'the running view', (m) => (m.graph as ViewGraph | null)?.items[0]?.status === 'running')
+    const view = await showRun(helper, repo, 'hello', 'the running view', (m) => graphOf(m).items[0]?.status === 'running')
     assert.equal(view.sentence, '1 item in progress.')
     assert.equal(view.detail, '0 of 2 done. Nothing needs you.')
     assert.equal(view.needsYou, false)
-    const graph = view.graph as ViewGraph
+    const graph = graphOf(view)
     assert.deepEqual(graph.items.map((i) => [i.id, i.status, i.now]), [['a', 'running', 'Do the work'], ['b', 'pending', '']])
     assert.deepEqual(graph.items[0].nodes.map((n) => [n.id, n.status]), [['prepare', 'done'], ['work', 'running']])
-    assert.deepEqual(graph.focus, { x: 0, y: 0, width: 182, height: 48 })
+    assert.deepEqual(graph.focus, { x: 234, y: 0, width: 182, height: 48 })
   } finally {
     live.child.kill('SIGINT')
     await live.done
@@ -971,7 +979,7 @@ nodes:
   const helper = startHelper(repo)
   const view = await showRun(helper, repo, 'hello', 'the run view')
 
-  assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.status]), [['a', 'gaveUp'], ['b', 'gaveUp']])
+  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.status]), [['a', 'gaveUp'], ['b', 'gaveUp']])
   await endHelper(helper)
 })
 
@@ -1426,9 +1434,9 @@ nodes:
     await showRun(helper, repo, 'grow', 'one item at work', (m) => JSON.stringify(count(m)) === JSON.stringify({ done: 0, total: 1 }))
     writeFileSync(join(repo.home, 'go-a'), '')
     const grown = await helper.waitForMessage('the grown list', (m) => m.type === 'run' && JSON.stringify(count(m)) === JSON.stringify({ done: 1, total: 2 }))
-    const graph = grown.graph as ViewGraph
+    const graph = graphOf(grown)
     assert.deepEqual(graph.items.map((i) => [i.id, i.title]), [['a', 'Sign up'], ['b', 'Recipes']])
-    assert.deepEqual(graph.edges.map((e) => [e.from, e.to]), [['a', 'b']])
+    assert.deepEqual(graph.edges.map((e) => [e.from, e.to]), [['discover', 'build/a'], ['build/a', 'build/b']])
   } finally {
     writeFileSync(join(repo.home, 'go-a'), '')
     writeFileSync(join(repo.home, 'go-b'), '')
@@ -1454,7 +1462,7 @@ nodes:
   const helper = startHelper(repo)
   const view = await showRun(helper, repo, 'map', 'the run view')
 
-  const graph = view.graph as ViewGraph
+  const graph = graphOf(view)
   assert.deepEqual(graph.items.map((i) => [i.id, i.status, i.kind, i.decided]), [['a', 'done', 'grilling', 'Anyone with the link'], ['b', 'done', 'research', null], ['c', 'done', null, null]])
   await endHelper(helper)
 })
@@ -1480,9 +1488,9 @@ nodes:
   writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name the file"}]')
 
   const helper = startHelper(repo)
-  const view = await showRun(helper, repo, 'map', 'the map with the added ticket', (m) => (m.graph as ViewGraph | null)?.items.length === 3)
+  const view = await showRun(helper, repo, 'map', 'the map with the added ticket', (m) => graphOf(m).items.length === 3)
 
-  assert.deepEqual((view.graph as ViewGraph).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
+  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
   const asked = await helper.waitForMessage('the question with every ready ticket', (m) => m.type === 'run' && m.id === 'map' && (m.questions as { questions: { options: unknown[] }[] }[])[0]?.questions[0].options.length === 3)
   assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/tickets-2'])
   await endHelper(helper)
@@ -2177,5 +2185,144 @@ nodes:
   })
   const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[0].testReport
   assert.deepEqual(report.paths[1].steps[1].mismatches[0].gap, { question: 'run/decide-1', index: 1, number: 1, title: 'You can\'t take your dish back' })
+  await endHelper(helper)
+})
+
+test('the phases of a flow are graphs of their own: what has no label is left out, and what runs together or lies on different paths is side by side', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('phases', `
+run_branch: pf/phases
+nodes:
+  - { id: read, phase: Plan, label: Start, description: Reads the idea., shell: echo read }
+  - { id: plumbing, shell: echo hidden }
+  - { id: talk, path: talk, label: Questions, shell: echo talk }
+  - { id: chart, path: map, label: Draw the map, shell: echo, when: "false" }
+  - { id: tickets, path: map, label: Tickets, shell: echo, when: "false" }
+  - { id: plan, label: Write the plan, shell: echo plan }
+  - { id: spec, phase: Review, together: reviews, label: Compare to plan, shell: echo spec }
+  - { id: code, together: reviews, label: Code review, shell: "false" }
+  - { id: findings, label: Check findings, shell: echo findings }
+`)
+  assert.equal(repo.cli('start', 'phases').code, 4)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'phases', 'the run view')
+
+  const [plan, review] = view.phases as ViewPhase[]
+  assert.deepEqual([plan.name, plan.status, plan.done, plan.total], ['Plan', 'done', 3, 3])
+  // Rows of 48 with 24 between two ways through the flow.
+  assert.deepEqual(plan.nodes, [
+    { id: 'read', x: 0, y: 36 }, { id: 'talk', x: 234, y: 0 }, { id: 'chart', x: 234, y: 72 }, { id: 'tickets', x: 468, y: 72 }, { id: 'plan', x: 702, y: 36 },
+  ])
+  assert.deepEqual(plan.edges.map((e) => `${e.from}>${e.to}`).sort(), ['chart>tickets', 'read>chart', 'read>talk', 'talk>plan', 'tickets>plan'])
+  assert.deepEqual([review.name, review.status, review.done, review.total], ['Review', 'gaveUp', 1, 3])
+  assert.deepEqual(review.edges.map((e) => `${e.from}>${e.to}`), ['spec>findings', 'code>findings'])
+  assert.deepEqual(review.focus, { x: 0, y: 72, width: 182, height: 48 })
+  assert.equal(view.currentPhase, 1)
+  assert.equal((view.nodes as { description: string | null }[])[0].description, 'Reads the idea.')
+  await endHelper(helper)
+})
+
+test('a node without a label shows in its phase once it fails, with why, so that it can be opened', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('broken', `
+run_branch: pf/broken
+nodes:
+  - { id: read, phase: Plan, label: Start, shell: echo read }
+  - { id: plumbing, shell: "echo no network >&2; false" }
+`)
+  assert.equal(repo.cli('start', 'broken').code, 4)
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'broken', 'the run view')
+
+  assert.deepEqual((view.phases as ViewPhase[])[0].nodes.map((n) => n.id), ['read', 'plumbing'])
+  assert.match((view.nodes as { failure: string | null }[])[1].failure ?? '', /no network/)
+  await endHelper(helper)
+})
+
+/** A `gh` that makes a repo by adding the remote and pushing, as the real one does, to a bare repo in the home folder. */
+function fakeRepoCreation(repo: TestRepo): void {
+  const gh = join(repo.claudeDir, 'bin', 'gh')
+  writeFileSync(gh, `#!/bin/sh
+echo "$*" >> '${join(repo.home, 'gh.log')}'
+case "$1 $2" in
+  "api user") echo me ;;
+  "api user/orgs") echo our-team ;;
+  "repo create")
+    if [ -f '${join(repo.home, 'name-taken')}' ]; then echo 'GraphQL: Name already exists on this account (createRepository)' >&2; exit 1; fi
+    git init -q --bare -b main '${join(repo.home, 'remote.git')}' && git -C "$6" remote add origin '${join(repo.home, 'remote.git')}' && git -C "$6" push -q origin HEAD ;;
+esac
+`)
+  chmodSync(gh, 0o755)
+  repo.writeShellRc(`export HOME='${repo.home}' GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t`)
+}
+
+const gitIn = (folder: string, ...args: string[]): string => spawnSync('git', args, { cwd: folder, encoding: 'utf8' }).stdout.trim()
+
+test('one message makes the repo of a folder that has none, private, and leaves the files in it alone', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  fakeRepoCreation(repo)
+  const folder = join(realpathSync(repo.home), 'recipes')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'notes.txt'), 'mine')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'create-repo', path: folder, name: 'recipes', owner: 'our-team' })
+  const made = await helper.waitForMessage('the new repo', (m) => m.type === 'repo-created' || m.type === 'create-refused')
+
+  assert.deepEqual(made, { type: 'repo-created', repo: folder })
+  assert.match(readFileSync(join(repo.home, 'gh.log'), 'utf8'), /^repo create our-team\/recipes --private --source /m)
+  assert.equal(gitIn(folder, 'status', '--porcelain'), '?? notes.txt')
+  assert.equal(gitIn(folder, 'ls-tree', '--name-only', 'origin/main'), '', 'the first commit is empty')
+  assert.equal(helper.messages().findLast((m) => m.type === 'flows')?.project, 'ready')
+  await endHelper(helper)
+})
+
+test('a new project gets its folder and its repo, and the folder projects go into is remembered', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  fakeRepoCreation(repo)
+  const parent = join(realpathSync(repo.home), 'projects')
+  mkdirSync(join(parent, 'taken'), { recursive: true })
+  writeFileSync(join(parent, 'taken', 'file'), '')
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'create-repo', parent, name: 'taken' })
+  const taken = await helper.waitForMessage('the first refusal', (m) => m.type === 'create-refused')
+  helper.send({ type: 'create-repo', parent, name: 'calorie tracker' })
+  const badName = await helper.waitForMessage('the second refusal', (m) => m.type === 'create-refused' && m !== taken)
+  helper.send({ type: 'create-repo', parent, name: 'calories', isPrivate: false })
+  const made = await helper.waitForMessage('the new project', (m) => m.type === 'repo-created')
+  helper.send({ type: 'list-owners' })
+  const owners = await helper.waitForMessage('the owners', (m) => m.type === 'owners')
+
+  assert.deepEqual(taken.errors, [`There is already something at ${join(parent, 'taken')}.`])
+  assert.deepEqual(badName.errors, ['A name may only have letters, digits, ".", "_" and "-", and no spaces.'])
+  assert.deepEqual(readdirSync(parent).sort(), ['calories', 'taken'])
+  assert.equal(made.repo, join(parent, 'calories'))
+  assert.match(readFileSync(join(repo.home, 'gh.log'), 'utf8'), /^repo create calories --public /m)
+  assert.deepEqual(owners, { type: 'owners', owners: ['me', 'our-team'], projectsFolder: parent })
+  await endHelper(helper)
+})
+
+test('a repo GitHub refuses says why, and trying again goes on from there', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  fakeRepoCreation(repo)
+  writeFileSync(join(repo.home, 'name-taken'), '')
+  const folder = join(realpathSync(repo.home), 'recipes')
+  mkdirSync(folder)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+
+  helper.send({ type: 'create-repo', path: folder, name: 'recipes' })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'create-refused')
+  rmSync(join(repo.home, 'name-taken'))
+  helper.send({ type: 'create-repo', path: folder, name: 'recipes' })
+  await helper.waitForMessage('the new repo', (m) => m.type === 'repo-created')
+
+  assert.deepEqual(refused.errors, ['GraphQL: Name already exists on this account (createRepository)'])
+  assert.equal(gitIn(folder, 'log', '--format=%s'), 'Start')
   await endHelper(helper)
 })
