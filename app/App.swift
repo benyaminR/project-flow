@@ -6,7 +6,9 @@ import UserNotifications
 @main struct ProjectFlowApp: App {
   @NSApplicationDelegateAdaptor private var delegate: Delegate
   var body: some Scene {
-    Window("project-flow", id: "main") { MainView(helper: delegate.helper).frame(minWidth: 720, minHeight: 440) }
+    // Wide enough for the sidebar and the panel at their widest with the run between them: with less
+    // room than its columns need, the window lays itself out over and over, until macOS ends the app.
+    Window("project-flow", id: "main") { MainView(helper: delegate.helper).frame(minWidth: 960, minHeight: 440) }
   }
 }
 
@@ -63,7 +65,7 @@ struct MainView: View {
           Button("Add a repo…", systemImage: "folder.badge.plus") { choosing = true }.buttonStyle(.borderless)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
       }
-      .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+      .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 280)
     } detail: {
       if let failure = helper.failure { HelperFailureView(helper: helper, failure: failure) }
       else if helper.isGone { ContentUnavailableView("The helper stopped", systemImage: "bolt.slash", description: Text("Quit and open project-flow again. Your runs go on without it.")) }

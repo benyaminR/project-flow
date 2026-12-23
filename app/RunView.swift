@@ -160,9 +160,11 @@ struct RunViewScreen: View {
         }
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    // Without a least width of its own: one that is wider than the room the sidebar and the panel leave
+    // has the window lay itself out over and over, until macOS ends the app.
+    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .inspector(isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } })) {
-      Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 460)
+      Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 360)
     }
     .toolbar {
       ToolbarItem {
