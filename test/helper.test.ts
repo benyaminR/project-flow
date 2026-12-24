@@ -1,7 +1,7 @@
 // The helper as a real process: what it tells the app over stdout, and what it does with the app's messages on stdin.
 import { afterEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { NAMES } from '../src/names.ts'
@@ -1752,27 +1752,39 @@ test('at the merge approval, deciding a skipped gap is sent from the app without
   await endHelper(helper)
 })
 
-test('while the AI makes the changes, the run view lists your decisions and says that nothing needs you', { timeout: 60_000 }, async () => {
+test('while the AI makes the changes, the run view says how many are made, which one it works on, and that nothing needs you', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }])}\n</questions>` }, { isHanging: true }] })
+  repo.scriptClaude({ sessions: [{ text: `<questions>\n${JSON.stringify([GAP, { ...GAP, title: 'Names are hard to change' }, { ...GAP, title: 'The app is slow' }, { ...GAP, title: 'The docs are old' }])}\n</questions>` }, { isHanging: true }] })
   repo.writeFlow('changes', CHANGES)
   assert.equal(repo.cli('start', 'changes').code, 4)
-  writeAnswer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is'] })
+  writeAnswer(repo, 'changes', 'run/decide-1', { answers: ['Stop Claude after a crash', 'Leave it as it is', 'Make it fast', 'Rewrite them'] })
+  // What an earlier session wrote doesn't count for this one.
+  const progress = join(repo.runHome('changes'), 'changes-progress.txt')
+  writeFileSync(progress, 'done 4\n')
+  utimesSync(progress, new Date(0), new Date(0))
   const live = repo.spawnCli('resume', 'changes')
   await waitFor('the session making the changes', () => existsSync(join(repo.claudeDir, 'hang-1.pid')))
   const helper = startHelper(repo)
 
   try {
     helper.send({ type: 'show-run', repo: repo.dir, run: 'changes' })
-    const view = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+    const first = await helper.waitForMessage('the run view', (m) => m.type === 'run')
+    assert.equal(first.sentence, 'Making your changes: 0 of 3 done.')
+
+    writeFileSync(progress, 'start 1\ndone 1\nstart 3\n')
+    const view = await helper.waitForMessage('the progress', (m) => m.type === 'run' && m.sentence === 'Making your changes: 1 of 3 done.')
 
     assert.equal(view.needsYou, false)
-    assert.equal(view.sentence, 'Making your changes.')
-    assert.equal(view.detail, 'Nothing needs you. You get a notification when they are ready to merge.')
-    assert.deepEqual(view.changes, { decisions: [
-      { title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash', needsWork: true },
-      { title: 'Names are hard to change', decision: 'Leave it as it is', needsWork: false },
-    ] })
+    assert.match(view.detail as string, /^Now: The app is slow\. .*Nothing needs you\. You get a notification when they are ready to merge\.$/)
+    const changes = view.changes as { decisions: unknown[], done: number, total: number, steps: { label: string, status: string }[] }
+    assert.deepEqual(changes.decisions, [
+      { title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash', needsWork: true, progress: 'done' },
+      { title: 'Names are hard to change', decision: 'Leave it as it is', needsWork: false, progress: 'waiting' },
+      { title: 'The app is slow', decision: 'Make it fast', needsWork: true, progress: 'working' },
+      { title: 'The docs are old', decision: 'Rewrite them', needsWork: true, progress: 'waiting' },
+    ])
+    assert.deepEqual([changes.done, changes.total], [1, 3])
+    assert.deepEqual(changes.steps.map(({ label, status }) => [label, status]), [['Changes', 'running']])
   } finally {
     const stopped = await repo.spawnCli('stop', 'changes').done
     assert.equal(stopped.code, 0, stopped.stderr + stopped.stdout)

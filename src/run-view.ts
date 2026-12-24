@@ -1,6 +1,6 @@
 // The run view: one run, ready to draw. A sentence on how it is doing, its top-level nodes, and
 // the items of its for-each as a laid-out dependency graph. The app draws it and holds no rules.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
@@ -77,9 +77,20 @@ export interface RunView {
   currentPhase: number
   /** The questions the run asks you and that you haven't answered yet. */
   questions: OpenQuestion[]
-  /** While the AI makes the changes for your gaps: every decision, and whether it needs work; null otherwise. */
-  changes: { decisions: { title: string, decision: string | null, needsWork: boolean }[] } | null
+  /** While the AI makes the changes for your gaps, and while they are checked; null otherwise. */
+  changes: ViewChanges | null
 }
+
+/** The changes at work: every decision and how far it is, and the steps from the changes to the merge approval. */
+export interface ViewChanges {
+  decisions: { title: string, decision: string | null, needsWork: boolean, progress: ChangeProgress }[]
+  /** How many decisions need work, and how many of them are made. */
+  done: number, total: number
+  steps: { label: string, status: ViewStatus, time: string }[]
+}
+
+/** How far the change for one decision is, as the session that makes it says. */
+export type ChangeProgress = 'waiting' | 'working' | 'done'
 
 /** The flow the run started with, from its flow snapshot. */
 function readFlowNodes(runHome: string): TopLevelNode[] {
@@ -369,25 +380,54 @@ function pickForEach(flow: TopLevelNode[], state: RunState): ForEachBlock | unde
 
 /**
  * The changes being made, while a node between an ask of gaps and its merge approval is at work:
- * each gap's decision as it stands now, and whether it needs work.
+ * each gap's decision as it stands now, whether it needs work, and how far that work is.
  */
-function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: string): RunView['changes'] {
+function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: string, nodes: ViewNode[]): ViewChanges | null {
   if (state.status !== 'running') return null
   const at = flow.findIndex((n) => 'ask' in n && n.kind === 'changes')
   const approval = flow[at] as AskNode | undefined
   if (approval?.gaps === undefined) return null
   const from = flow.findIndex((n) => n.id === approval.gaps)
   const gapsState = state.nodes[approval.gaps]
-  const isAtWork = flow.slice(from + 1, at).some((n) => state.nodes[n.id]?.status === 'running')
+  const between = flow.slice(from + 1, at)
+  const isAtWork = between.some((n) => state.nodes[n.id]?.status === 'running')
   if (!isAtWork || gapsState?.decisions === undefined) return null
   const path = buildQuestionPath(runHome, `${RUN_ITEM}/${approval.gaps}-${gapsState.runs}`)
   if (!existsSync(path)) return null
   const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number | string }[] }
   const work = new Set((JSON.parse(gapsState.work ?? '[]') as { number: number | string }[]).map((w) => String(w.number)))
-  return { decisions: questions.map((q, i) => {
+  const maker = approval.retry_from === undefined ? undefined : state.nodes[approval.retry_from]
+  const said = readChangeProgress(runHome, maker)
+  const decisions = questions.map((q, i) => {
     const decision = gapsState.decisions![i] ?? null
-    return { title: q.title, decision: Array.isArray(decision) ? decision.join(', ') : decision, needsWork: work.has(String(q.number ?? i + 1)) }
-  }) }
+    const number = String(q.number ?? i + 1)
+    const progress = maker?.status === 'done' ? 'done' : said.get(number) ?? 'waiting'
+    return { title: q.title, decision: Array.isArray(decision) ? decision.join(', ') : decision, needsWork: work.has(number), progress }
+  })
+  const atWork = decisions.filter((d) => d.needsWork)
+  const steps = between.filter((n) => n.label !== undefined).map((n) => nodes.find((v) => v.id === n.id)!).map(({ label, status, time }) => ({ label, status, time }))
+  return { decisions, done: atWork.filter((d) => d.progress === 'done').length, total: atWork.length, steps }
+}
+
+/** Where the session that makes the changes says how far it is, one line each: `start <gap>` or `done <gap>`. */
+const CHANGE_PROGRESS_FILE = 'changes-progress.txt'
+
+/** How far each gap's change is, by the gap's number; what a session before this one wrote doesn't count. */
+function readChangeProgress(runHome: string, maker: NodeState | undefined): Map<string, ChangeProgress> {
+  const path = join(runHome, CHANGE_PROGRESS_FILE)
+  if (maker?.startedAt === undefined || !existsSync(path) || statSync(path).mtimeMs < Date.parse(maker.startedAt)) return new Map()
+  const said = [...readFileSync(path, 'utf8').matchAll(/^(start|done) (\S+)$/gm)]
+  return new Map(said.map(([, word, number]) => [number, word === 'done' ? 'done' : 'working']))
+}
+
+/** The changes at work in words: how many are made, or which check of them runs. */
+function describeChanges({ decisions, done, total, steps }: ViewChanges): { sentence: string, detail: string } {
+  const step = steps.find((s) => s.status === 'running')
+  const now = decisions.find((d) => d.needsWork && d.progress === 'working')
+  const time = step?.time ? ` ${step.time} so far.` : ''
+  const later = 'Nothing needs you. You get a notification when they are ready to merge.'
+  if (total > 0 && done === total) return { sentence: `Checking your changes${step === undefined ? '' : `: ${step.label}`}.`, detail: `All ${total} are made.${time} ${later}` }
+  return { sentence: total === 0 ? 'Making your changes.' : `Making your changes: ${done} of ${total} done.`, detail: `${now === undefined ? '' : `Now: ${now.title}.`}${time} ${later}`.trim() }
 }
 
 export function buildRunView(repo: string, { runHome, state }: StoredRun, needsYou: boolean): RunView {
@@ -424,9 +464,9 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   }))
   const reports = readFinishedTestReports(flow, state)
   const questions = readOpenQuestions(runHome, state).map(addPlanGraph).map((q) => addGapMismatches(q, reports))
-  const changes = questions.length ? null : readChangesAtWork(flow, state, runHome)
+  const changes = questions.length ? null : readChangesAtWork(flow, state, runHome, nodes)
   // While the changes are made, nothing needs you until they are ready to merge.
   const described = changes === null ? describeRun(state, flow, items, questions)
-    : { sentence: 'Making your changes.', detail: 'Nothing needs you. You get a notification when they are ready to merge.' }
+    : describeChanges(changes)
   return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions, changes }
 }

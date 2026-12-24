@@ -223,14 +223,16 @@ test('test data that can\'t be put back leaves only that path not tested, with t
   assert.match(report.paths[1].not_tested_because!, /the test data could not be put back: filling in the test data failed: database-is-locked/)
 })
 
-test('what the user already decided about a path\'s screens reaches its session, and is never a mismatch', () => {
+test('what the user already decided about a path\'s screens reaches its session, and a mismatch names the decided gap it goes against', () => {
   const repo = newTesterRepo()
-  writeTesterFlow(repo, { test_paths: [{ ...EXPORT_PATH, decided: ['The tab bar disappears on inner screens: Leave it as it is'] }] })
-  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+  writeTesterFlow(repo, { test_paths: [{ ...EXPORT_PATH, decided: [{ number: 13, text: 'The tab bar disappears on inner screens: Leave it as it is' }] }] })
+  const still = { step: 1, kind: 'differs-from-design', expected: 'Rings', seen: 'Bars' }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), writesInTestFolder('report.json', JSON.stringify({ steps: [{ step: 1, result: 'passed' }, { step: 2, result: 'passed' }], mismatches: [{ ...still, gap: 13 }, { ...still, gap: 99 }] }))] })
 
   assert.equal(repo.cli('start', 'tests').code, 0)
 
-  assert.match(repo.claudeSessions()[1].prompt, /The user already decided this\.[^]*- The tab bar disappears on inner screens: Leave it as it is/)
+  assert.match(repo.claudeSessions()[1].prompt, /The user already decided this,[^]*- 13: The tab bar disappears on inner screens: Leave it as it is/)
+  assert.deepEqual(readTestReport(repo).paths[0].mismatches.map((m) => m.gap), ['13', undefined], 'only a gap the user decided is named')
 })
 
 test('only one run tests at a time on a Mac: the next one waits until the tester is free', async () => {

@@ -26,8 +26,8 @@ export interface TesterOutcomes {
 /** One approved test path, as the plan has it. */
 export interface TestPath {
   id: string, title: string, needs: string, steps: { do: string, see: string }[], missing?: string[], changed?: boolean
-  /** What the user already decided about its screens, such as a difference from the design to keep: never a mismatch. */
-  decided?: string[]
+  /** What the user already decided, by the number of its gap, such as a difference from the design to keep. */
+  decided?: { number: number | string, text: string }[]
 }
 
 export type StepResult = 'passed' | 'mismatch' | 'not-tested'
@@ -46,6 +46,8 @@ export interface Mismatch {
   design_screenshot?: string
   /** Where the difference is, as a box in each picture. */
   where?: { app?: Box, design?: Box }
+  /** The number of the decided gap it goes against: the app is still not as the user decided. */
+  gap?: string
 }
 
 export interface Box { x: number, y: number, width: number, height: number }
@@ -136,8 +138,9 @@ path did is left. Bring the app to what the path needs first, such as by logging
 
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${path.decided?.length ? `The user already decided this. Where the app is as they decided, it is right, whatever the design or a
-step says, and it is not a mismatch; where it is not as they decided, it is one:\n${path.decided.map((d) => `- ${d}`).join('\n')}\n\n` : ''}${designs.length ? `The designs to compare the screens with, by layout and words:\n${designs.map((d) => `- ${d}`).join('\n')}` : 'There is no design: check only whether things work.'}
+${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
+whatever the design or a step says, and it is not a mismatch. Where it is not as they decided, it is one,
+and names the gap's number as its \`gap\`:\n${path.decided.map((d) => `- ${d.number}: ${d.text}`).join('\n')}\n\n` : ''}${designs.length ? `The designs to compare the screens with, by layout and words:\n${designs.map((d) => `- ${d}`).join('\n')}` : 'There is no design: check only whether things work.'}
 
 Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (also in $${TEST_DIR_ENV}):
 
@@ -145,7 +148,8 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
   "steps": [{ "step": 1, "result": "passed" | "mismatch" | "not-tested", "retried": false,
               "not_tested_because": "only for not-tested", "started_at": <unix seconds, from \`date +%s\`, when you began the step> }],
   "mismatches": [{ "step": 1, "kind": "does-not-work" | "differs-from-design" | "broken-on-the-way",
-                   "expected": "", "seen": "", "screenshot": "the file in ${dir}", "design": "the design file, if any",
+                   "expected": "", "seen": "", "gap": "the number of the decided gap it goes against, if any",
+                   "screenshot": "the file in ${dir}", "design": "the design file, if any",
                    "design_screenshot": "your picture of that design, in ${dir}, if any",
                    "where": { "app": { "x": 0, "y": 0, "width": 0, "height": 0 }, "design": { "x": 0, "y": 0, "width": 0, "height": 0 } } }],
   "tool_failures": ["anything that failed because of agent-device or the simulator, not the app"],
@@ -578,6 +582,7 @@ function readPathReport(path: TestPath, pathDir: string, session: AgentResult | 
     return {
       step: Number(m.step), kind: MISMATCH_KINDS.includes(m.kind as Mismatch['kind']) ? m.kind as Mismatch['kind'] : 'does-not-work',
       expected: String(m.expected ?? ''), seen: String(m.seen ?? ''),
+      ...path.decided?.some((d) => String(d.number) === String(m.gap)) && { gap: String(m.gap) },
       ...screenshot !== undefined && existsSync(screenshot) && { screenshot },
       ...typeof m.design === 'string' && m.design && { design: m.design },
       ...designScreenshot !== undefined && existsSync(designScreenshot) && { design_screenshot: designScreenshot },

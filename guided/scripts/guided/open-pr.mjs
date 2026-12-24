@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
+import { describeResult, describeSteps } from './pr-text.mjs'
 
 const [spec, runBranch, base] = process.argv.slice(2)
 if (!spec || !runBranch || !base) {
@@ -99,12 +100,13 @@ function buildTested() {
   return [`- **Seen working in the app:** ${passed} of ${plural(paths.length, 'test path', 'test paths')} passed on an iPhone simulator, on video.`, ...notTested]
 }
 
-const RESULTS = { passed: 'passed', mismatch: 'a mismatch', 'not-tested': 'not tested' }
+/** The number of the gap a mismatch became; undefined when several on its step became different gaps, or none did. */
+function findGapNumber(path, step) {
+  const named = gaps.filter((gap) => (gap.mismatches ?? []).some((m) => m.path === path && Number(m.step) === step))
+  return named.length === 1 ? named[0].number : undefined
+}
 
-/** Seconds into a video as m:ss. */
-const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
-
-/** Each test path the tester walked, folded: its result, and unfolded its video and the time and result of each step. */
+/** Each test path the tester walked, folded: its result, and unfolded its video and each step, with what was expected and seen where they differ. */
 function buildPathFolds() {
   if (process.env.TEST_STATUS !== 'done') return []
   const paths = JSON.parse(process.env.TEST_REPORT || '{"paths":[]}').paths
@@ -112,12 +114,7 @@ function buildPathFolds() {
     const video = path.pr_video && existsSync(path.pr_video)
       ? attach(path.pr_video, `path-${i + 1}.mp4`, `Test path ${i + 1}`, '_The video is only in the app._')
       : path.video ? '_The video is only in the app._' : '_There is no video: the test path was not walked._'
-    const steps = (path.steps ?? []).map((step) => {
-      const at = typeof step.video_at === 'number' ? `\`${clock(step.video_at)}\` ` : ''
-      const how = step.result === 'not-tested' ? `, because ${(step.not_tested_because ?? 'no reason given').trim().replace(/\.$/, '')}` : step.retried ? ', on the second try' : ''
-      return `${step.step}. ${at}${step.do}: ${RESULTS[step.result] ?? step.result}${how}`
-    })
-    return `<details><summary>${path.title}: ${RESULTS[path.result] ?? path.result}</summary>\n\n${video}\n\n${steps.join('\n')}\n\n</details>`
+    return `<details><summary>${path.title}: ${describeResult(path)}</summary>\n\n${video}\n\n${describeSteps(path, findGapNumber).join('\n')}\n\n</details>`
   })
 }
 
@@ -151,6 +148,21 @@ function buildGapPictures(gap) {
   return ['', '  | The app | The design |', '  | - | - |', `  | ${app} | ${design} |`, '']
 }
 
+/**
+ * Under a gap from the architecture review, how the code is built today and how it would be, as the
+ * review drew them. GitHub draws a `mermaid` block; a drawing with a fence of its own would break out of it.
+ */
+function buildGapDrawings(gap) {
+  const { before, after } = gap.architecture ?? {}
+  const drawings = [['Today', before], ['After the change', after]].filter(([, drawing]) => typeof drawing === 'string' && drawing.trim() && !drawing.includes('```'))
+  if (!drawings.length) return []
+  const blocks = drawings.flatMap(([name, drawing]) => [`**${name}**`, '', '```mermaid', ...drawing.trim().split('\n'), '```', ''])
+  return ['', '<details><summary>How the code is built, before and after</summary>', '', ...blocks, '</details>', ''].map((line) => line ? `  ${line}` : '')
+}
+
+/** What marks a gap from the architecture review that was rated Strong. */
+const strongMark = (gap) => gap.architecture ? ' 🏛️ `Strong architecture finding`' : ''
+
 const gapTitle = (gap) => `${gap.number}. ${(gap.title ?? '').trim().replace(/\.$/, '')}.`
 
 function buildChecklist() {
@@ -161,7 +173,7 @@ function buildChecklist() {
   for (const [label, heading] of [...groups, [undefined, 'Decide']]) {
     const inGroup = gaps.filter((gap) => label === undefined ? !groups.some(([l]) => l === gap.label) : gap.label === label)
     if (!inGroup.length) continue
-    lines.push(`**${heading}**`, '', ...inGroup.flatMap((gap) => [`- [ ] **${gapTitle(gap)}** ${gapSentence(gap)}`, ...buildGapPictures(gap)]), '')
+    lines.push(`**${heading}**`, '', ...inGroup.flatMap((gap) => [`- [ ] **${gapTitle(gap)}** ${gapSentence(gap)}${strongMark(gap)}`, ...buildGapDrawings(gap), ...buildGapPictures(gap)]), '')
   }
   return lines.join('\n').trim()
 }

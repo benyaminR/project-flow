@@ -6,22 +6,33 @@
 import AppKit
 import SwiftUI
 
-/** While the AI makes the changes: every decision, and whether it needs work. */
+/** While the AI makes the changes: every decision and how far it is, and the steps up to the merge approval. */
 struct ChangesAtWork: Decodable, Equatable {
-  struct Decision: Decodable, Equatable { let title: String; let decision: String?; let needsWork: Bool }
-  let decisions: [Decision]
+  /** `progress` is waiting, working or done. */
+  struct Decision: Decodable, Equatable { let title: String; let decision: String?; let needsWork: Bool; let progress: String }
+  struct Step: Decodable, Equatable { let label, status, time: String }
+  let decisions: [Decision]; let done, total: Int; let steps: [Step]
 }
 
 /** What the merge approval shows of the changes, as the run wrote it with the question. */
 struct CheckedChanges: Decodable, Equatable {
   struct Made: Decodable, Equatable {
     let title, decision: String; let before: [String]; let after: [String]?; let checked: String?; let code: String?
+    let inApp: SeenInApp?
+  }
+  /** How the change looked when the tester walked the app again: works, mismatch or not-tested. */
+  struct SeenInApp: Decodable, Equatable { let result, text: String }
+  /** The walk after the changes, and what it saw that belongs to no decided gap. */
+  struct Retest: Decodable, Equatable {
+    struct Other: Decodable, Equatable { let path: String; let step: Int; let expected, seen: String }
+    let passed, total: Int; let others: [Other]; let notWalked: String?
   }
   struct Left: Decodable, Equatable { let title, decision: String }
   struct Undecided: Decodable, Equatable { let title: String }
   let made: [Made]; let left: [Left]; let undecided: [Undecided]
   /** Every gap as it was asked, with its decision now: null for one without a decision. */
   let gaps: [AskedQuestion]; let decisions: [Recommended?]
+  let retest: Retest?
 }
 
 /** How Merge stands: the pull request's address, the error of the last Merge, and why Merge is off while the gates are red. */
@@ -33,14 +44,39 @@ struct ChangesAtWorkView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
+        if changes.total > 0 {
+          ProgressView(value: Double(changes.done), total: Double(changes.total)) { Text("\(changes.done) of \(changes.total) done").fontWeight(.semibold) }
+        }
         ForEach(Array(changes.decisions.filter(\.needsWork).enumerated()), id: \.offset) { _, d in
           card {
-            HStack { Text(d.title).fontWeight(.semibold); Spacer(); Text("Working on it…").font(.callout).foregroundStyle(.secondary) }
+            HStack { Text(d.title).fontWeight(.semibold); Spacer(); progress(d.progress) }
             if let decision = d.decision { Text(decision).foregroundStyle(.secondary) }
           }
         }
-        card { HStack { Text("All checks").fontWeight(.semibold); Spacer(); Text("After the changes").font(.callout).foregroundStyle(.secondary) } }
+        if !changes.steps.isEmpty { Text("Until you can merge").font(.title3.weight(.semibold)).padding(.top, 8) }
+        ForEach(Array(changes.steps.enumerated()), id: \.offset) { _, s in
+          card {
+            HStack {
+              Text(s.label).fontWeight(.medium); Spacer()
+              switch s.status {
+              case "done": Text(s.time.isEmpty ? "Done" : "Done · \(s.time)").font(.callout).foregroundStyle(.green)
+              case "running": ProgressView().controlSize(.small); Text(s.time).font(.callout).foregroundStyle(.secondary)
+              case "skipped": Text("Not needed").font(.callout).foregroundStyle(.secondary)
+              case "gaveUp", "interrupted": Text("Stopped").font(.callout).foregroundStyle(.orange)
+              default: Text("Next").font(.callout).foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
       }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 16).frame(maxWidth: .infinity)
+    }
+  }
+
+  @ViewBuilder private func progress(_ progress: String) -> some View {
+    switch progress {
+    case "done": Label("Done", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
+    case "working": ProgressView().controlSize(.small); Text("Working on it…").font(.callout).foregroundStyle(.secondary)
+    default: Text("Waiting").font(.callout).foregroundStyle(.secondary)
     }
   }
 }
@@ -78,6 +114,7 @@ struct MergeApprovalView: View {
           if isListingUndecided { undecidedNotice(changes.undecided) }
           if wrong == "" { sendBack(placeholder: "What is wrong?") }
           if let refused = helper.answerErrors, refused.question == open.id { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
+          if let retest = changes.retest { retested(retest) }
           Text("What changed").font(.title3.weight(.semibold))
           if changes.made.isEmpty { Text("Nothing.").foregroundStyle(.secondary) }
           ForEach(Array(changes.made.enumerated()), id: \.offset) { _, m in made(m) }
@@ -124,7 +161,12 @@ struct MergeApprovalView: View {
     card {
       HStack {
         Text(m.title).fontWeight(.semibold)
-        Text("Fixed").font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2).background(Color.green.opacity(0.15), in: .capsule)
+        let (tag, color): (String, Color) = switch m.inApp?.result {
+        case "mismatch": ("Still not right", .red)
+        case "not-tested": ("Changed, not seen in the app", .orange)
+        default: ("Fixed", .green)
+        }
+        Text(tag).font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2).background(color.opacity(0.15), in: .capsule)
         Spacer()
       }
       Text(markdown(m.decision)).foregroundStyle(.secondary)
@@ -133,6 +175,7 @@ struct MergeApprovalView: View {
         if let after = m.after, !after.isEmpty { GridRow { Text("After").fontWeight(.semibold); steps(after) } }
       }
       Text("**How it was checked:** \(m.checked ?? "The AI didn't say.")").font(.callout)
+      if let seen = m.inApp { Text(seen.result == "works" ? "**Seen working in the app:** \(seen.text)" : seen.result == "mismatch" ? "**Seen in the app:** \(seen.text)" : "**Not seen in the app:** \(seen.text)").font(.callout) }
       HStack(spacing: 14) {
         if let code = m.code, let url = URL(string: code) { Link("See the code", destination: url) }
         Button("This isn't right") { wrong = m.title; words = "" }.buttonStyle(.link)
@@ -140,6 +183,17 @@ struct MergeApprovalView: View {
       }.font(.callout)
       if wrong == m.title { sendBack(placeholder: "What is wrong with it?") }
       if let k = gapIndex(m.title), deciding == k { decision(k) }
+    }
+  }
+
+  /** What the tester saw when it walked the app again after the changes. */
+  @ViewBuilder private func retested(_ r: CheckedChanges.Retest) -> some View {
+    card {
+      Text(r.notWalked ?? "\(r.passed) of \(r.total) test \(r.total == 1 ? "path" : "paths") passed when the app was tested again.").fontWeight(.semibold)
+      if !r.others.isEmpty { Text("Also seen, and not one of your gaps:").foregroundStyle(.secondary) }
+      ForEach(Array(r.others.enumerated()), id: \.offset) { _, o in
+        Text("**\(o.path), step \(o.step).** Expected: \(o.expected) Seen: \(o.seen)").font(.callout)
+      }
     }
   }
 

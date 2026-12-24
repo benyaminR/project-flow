@@ -76,8 +76,10 @@ request names each review that failed to run, so do not list them yourself.
 
    Everything else that is real is a **minor point**. Also a minor point, whatever its weight:
    - a finding this change did not cause — it was there before the branch;
-   - an architecture suggestion not rated `Strong`. Of the `Strong` ones, at most **three** become
-     gaps, the strongest first; the rest are minor points.
+   - an architecture suggestion not rated `Strong`.
+
+   **Every architecture finding rated `Strong` that is real is a gap**, however many there are, and also when
+   the change only made worse what was there. Two are one gap only when one change settles both.
 4. **Names that are hard to change after release** — every one the naming session left, and any
    other — become **one gap together**, never one per name.
 
@@ -103,6 +105,9 @@ Write each gap for someone who will not read the code. Plain words, no file name
 - `"number"`: the gap's number, 1, 2, 3 … in the order of the list.
 - `"evidence"`: a list of `{ "file", "line", "quote" }`: the lines that show the gap, with the code
   or the spec text quoted exactly.
+- `"architecture"`: only for a gap from a `Strong` architecture finding: `{ "before": "…", "after": "…" }`,
+  the review's two `mermaid` drawings, without their fences. The pull request shows them. Correct one that
+  your check found wrong. In such a gap, say in plain words what the user gets from the change.
 - `"mismatches"`: only for a gap the tester saw, the mismatches it is, as above.
 
 List the gaps that should be fixed before merging first. If no finding is a gap, the list is `[]`.

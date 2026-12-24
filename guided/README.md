@@ -37,10 +37,14 @@ only if it fails.
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
 | A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
 | Test paths the plan changed during the build are marked as changed | `changed_test_paths` |
+| Mutation testing, in a repo with a `mutation` script, such as a new app's: small mistakes are put into the code, and when the tests notice too few, a session writes the missing tests until the repo's bar is met | `weak_tests` → [`find-weak-tests.mjs`](scripts/guided/find-weak-tests.mjs), `strengthen_tests` ([prompt](flows/guided/strengthen-tests.md)), `mutation_gate` |
 | Fix the names, then the spec review, the architecture review and the tester, all three at the same time (`together: reviews`) | `naming_fix` … `test` |
-| The tester walks every approved test path in the real app on an iPhone simulator, on video, and fixes nothing: a Release build of the run branch, started as the test setup says, one session per test path. Skipped when there is nothing to test; one run at a time on a Mac | `test` ([prompt](flows/guided/test.md), [reading the test setup](flows/guided/start-app.md)) |
-| Check every finding: each tester mismatch is a gap; what was not tested goes under Evidence | `check_findings`, `describe` |
-| The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
+| The tester walks every approved test path in the real app on an iPhone simulator, on video, and fixes nothing: a Release build of the run branch, started as the test setup says, one session per test path, each from the same test data and a freshly installed app. Skipped when there is nothing to test; one run at a time on a Mac | `test` ([prompt](flows/guided/test.md), [reading the test setup](flows/guided/start-app.md)) |
+| Check every finding: each tester mismatch is a gap, and so is every `Strong` architecture finding that is real; what was not tested goes under Evidence | `check_findings`, `describe` |
+| The draft PR, with every mismatch spelled out (expected, seen), and the gaps one at a time | `pr` → [`open-pr.mjs`](scripts/guided/open-pr.mjs), `decide` |
+| The changes, one gap per commit, while the app shows how many are made; then the gates, a review that fixes what it finds, and mutation testing where the repo has it | `changes` ([prompt](flows/guided/changes.md)), `changes_gate`, `review_changes` ([prompt](flows/guided/review-changes.md)), `review_changes_gate`, `changes_mutation_gate` |
+| The tester walks the test paths the changes touch again, knowing what you decided; the PR says how it stands now, and leaves draft | `pick_retest` → [`pick-retest.mjs`](scripts/guided/pick-retest.mjs), `retest`, `push_changes` → [`push-changes.mjs`](scripts/guided/push-changes.mjs) |
+| The merge approval, with how each change looked in the app, and Merge | `merge_approval` |
 | Close the spec and its issues | `close_spec` |
 
 A map is an issue labelled `wayfinder:map`, as the `wayfinder` skill charts it: its tickets are its
