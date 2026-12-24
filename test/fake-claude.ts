@@ -2,6 +2,7 @@
 // It reads its script from `$FAKE_CLAUDE_DIR/script.json` and appends every session it is asked
 // to run (argv, cwd, prompt, the env it cares about) to `$FAKE_CLAUDE_DIR/calls.jsonl`.
 // The nth session plays `sessions[n]`; past the end of the list it plays the last one.
+// A session started with `--resume <id>` plays the next entry too, under the session id it resumes.
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -27,6 +28,8 @@ export interface FakeSession {
   isHanging?: boolean
   /** With `hang`: ignore TERM, so only KILL ends the session. */
   isTermIgnored?: boolean
+  /** Started with `--resume`: the session it continues no longer exists, as `claude` says of a lost one. */
+  isSessionLost?: boolean
 }
 
 export interface FakeScript {
@@ -63,7 +66,12 @@ const sessions = script.sessions?.length ? script.sessions : [{}]
 const session = sessions[Math.min(n, sessions.length - 1)]
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(JSON.stringify(event) + '\n') }
 
-emit({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: `fake-${n}`, tools: ['Bash', 'Read', 'Edit', 'Write'] })
+const resumed = argv.includes('--resume') ? argv[argv.indexOf('--resume') + 1] : undefined
+if (resumed !== undefined && session.isSessionLost) {
+  process.stderr.write(`No conversation found with session ID: ${resumed}\n`)
+  process.exit(1)
+}
+emit({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: resumed ?? `fake-${n}`, tools: ['Bash', 'Read', 'Edit', 'Write'] })
 for (const [i, tool] of (session.tools ?? []).entries()) {
   emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `tool-${i}`, name: tool.name, input: JSON.parse(JSON.stringify(tool.input).replaceAll('__WORKTREE__', process.cwd())) }] } })
   emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tool-${i}`, content: 'ok' }] } })
@@ -102,5 +110,5 @@ if (session.isHanging) {
     duration_ms: 10,
     total_cost_usd: 0.42,
   })
-  process.exit(ok ? 0 : 1)
+  process.exitCode = ok ? 0 : 1 // not process.exit: a long result would be cut before stdout drains
 }

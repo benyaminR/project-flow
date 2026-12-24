@@ -82,3 +82,21 @@ nodes:
   assert.match(state.nodes.use.failure, /\{\{discover\.output\.title\}\}/)
   assert.throws(() => repo.git('show', 'pf/hello:used.txt'))
 })
+
+test('run.home renders as the run home, so a node can keep a note outside the repo', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: note
+    shell: "printf kept > {{run.home}}/note.md && printf '%s' {{run.home}}"
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const state = JSON.parse(repo.runFile('hello', 'state.json'))
+  assert.equal(state.nodes.note.output, repo.runHome('hello'))
+  assert.equal(repo.runFile('hello', 'note.md'), 'kept')
+  assert.equal(repo.git('ls-tree', '--name-only', 'pf/hello').includes('note.md'), false)
+})

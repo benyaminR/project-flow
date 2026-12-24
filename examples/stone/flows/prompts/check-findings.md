@@ -1,0 +1,99 @@
+Check every finding of the final reviews of `{{run.branch}}`, spec #{{inputs.spec}}, before the user sees any of it.
+
+The reviews below only report. Reviews are often wrong, and a person will be asked to decide on
+whatever you let through, so **try to disprove each finding** before you keep it. Read the spec with
+`gh issue view {{inputs.spec}}` and the change with `git diff {{run.base}}...{{run.branch}}`.
+
+**Change no code.** The one file you write is `{{run.home}}/findings.md`, which is outside this
+worktree on purpose: it never reaches the repo.
+
+## The findings
+
+### What each Unit's own review chose not to fix
+
+Each Unit's review fixed what it could and reported the rest. Its reports are the files in
+`{{run.home}}/reviews/`, one per Unit, named by its issue number. Every finding there that it did
+not fix goes through the same check as the reports below.
+
+### Naming — {{naming_fix.status}}
+
+The naming session fixed the names that break the repo's rules before the other reviews ran. The
+full gate after it was {{naming_gate.status}}, and its renames were {{keep_named.output}}. If they
+were undone, the names it renamed are findings again.
+
+```
+{{naming_fix.output}}
+```
+
+### Spec review — {{spec_review.status}}
+
+```
+{{spec_review.output}}
+```
+
+### Architecture review — {{architecture_review.status}}
+
+```
+{{architecture_review.output}}
+```
+
+A review whose status is not `done` **failed to run**: it found nothing because it looked at
+nothing. Never read its empty text as "nothing found": what it would have checked is unchecked. The pull
+request names each review that failed to run, so do not list them yourself.
+
+## How to check
+
+1. **Disprove.** For each finding, read the code it names and the spec. It is not real if the code
+   already does what it asks, the spec says otherwise, or it rests on a misreading. Keep each one
+   that is not real, with the reason.
+2. **Merge duplicates.** The same finding reported by several reviews, or in several places, is
+   one finding.
+3. **Sort what is left.** A finding is a **gap** if it meets at least one of these:
+   - a user would notice it;
+   - it could lose data, leak something or cost money;
+   - it is hard to change after release;
+   - it makes the next change clearly harder.
+
+   Everything else that is real is a **minor point**. Also a minor point, whatever its weight:
+   - a finding this change did not cause — it was there before the branch;
+   - an architecture suggestion not rated `Strong`. Of the `Strong` ones, at most **three** become
+     gaps, the strongest first; the rest are minor points.
+4. **Names that are hard to change after release** — every one the naming session left, and any
+   other — become **one gap together**, never one per name.
+
+## Each gap is a question
+
+Write each gap for someone who will not read the code. Plain words, no file names in the text.
+**Never estimate effort or time.** In the question format:
+
+- `"title"`: a short title that names the consequence, such as "Customers can be charged twice".
+- `"summary"`: one plain sentence for the PR checklist, beside the title: what goes
+  wrong, for whom. No file names.
+- `"question"`: `**Today:**` what happens today, `**Why it matters:**` who notices or what it can
+  cost, then the question to decide.
+- `"options"`: two or three, each with what choosing it results in as its `"explanation"` and its
+  own `"diagram"`: three to five short steps showing what would happen. The last option is always
+  `"Leave it as it is"`, with `"needs_no_work": true`.
+- `"recommended"` and `"why"`: the option you recommend and why.
+- `"diagram"`: three to five short steps showing what happens today.
+- `"explain_more"`: a comparison from everyday life, then `**What was agreed:**` what the spec or
+  its issue says about it, quoted, or that nothing was agreed.
+- `"label"`: `"fix before merging"` or `"can wait"`.
+- `"can_skip"`: `true`.
+- `"number"`: the gap's number, 1, 2, 3 … in the order of the list.
+- `"evidence"`: a list of `{ "file", "line", "quote" }`: the lines that show the gap, with the code
+  or the spec text quoted exactly.
+
+List the gaps that should be fixed before merging first. If no finding is a gap, the list is `[]`.
+
+## findings.md
+
+Write `{{run.home}}/findings.md`, in Markdown, for the pull request's first comment:
+
+- `## Minor points` — numbered `1.`, `2.` …, each in one or two sentences with its files and lines.
+- `## Not real` — numbered `1.`, `2.` …, each finding you disproved, which review reported it, and
+  the reason.
+
+The pull request counts the numbered lines under each heading.
+
+Write `None found.` under a heading with nothing in it.

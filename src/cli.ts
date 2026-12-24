@@ -1,14 +1,14 @@
-// CLI: `project-flow start <flow|path>`, `resume [run]`, `stop [run]`, `status [run]`, `logs [run]` and `runs`.
-import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+// The debug command: `project-flow start <flow|path>` (plain event lines), `resume [run]` and `stop [run]`.
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { ClaudeCli } from './agent.ts'
-import { loadFlow, parseFlow, type Flow, type Input, type InputValue } from './flow.ts'
+import { loadFlow, type Flow, type Input, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
-import { listRuns, readLiveOrchestratorPid, readState, resolveRun, resumeRun, startRun } from './orchestrator.ts'
+import { findFlowPath } from './shipped.ts'
+import { readLiveOrchestratorPid, resolveRun, resumeRun, startRun } from './orchestrator.ts'
 import { isAlive, KILL_AFTER_MS } from './supervisor.ts'
-import { parseEvent, type RunState } from './store.ts'
-import { computeDryRunExitCode, buildDryRunSummary, EXIT_CODES, computeExitCode, buildExitSummary, fitLine, formatEventForTty, buildGrid, buildRunsTable } from './views.ts'
+import { computeDryRunExitCode, buildDryRunSummary, EXIT_CODES, computeExitCode, buildExitSummary } from './views.ts'
 
 function refuse(lines: string[]): void {
   for (const line of lines) console.error(line)
@@ -23,21 +23,15 @@ async function start(target: string, args: string[]): Promise<void> {
   if (!loaded.ok) return refuse([`${NAMES.cli}: ${path} has flow errors:`, ...loaded.errors.map((e) => `  - ${e}`)])
   if (args.includes('--help')) return printHelp(loaded.flow)
   const isDryRun = args.includes('--dry-run')
-  // `--plain` (or a stdout that is no terminal) gets the plain stream instead of the live grid.
-  // A dry run writes no run home for the grid to read: it always prints its trace.
-  const isRedrawn = process.stdout.isTTY === true && !args.includes('--plain') && !isDryRun
-  const inputs = parseInputs(loaded.flow.inputs, args.filter((a) => a !== '--dry-run' && a !== '--plain'))
+  const inputs = parseInputs(loaded.flow.inputs, args.filter((a) => a !== '--dry-run'))
   if (!inputs.ok) return refuse(inputs.errors.map((e) => `${NAMES.cli}: ${e}`))
   const sessionLauncher = new ClaudeCli()
   // A dry run never calls Claude, so it doesn't need a login either.
   const loginError = isDryRun ? null : sessionLauncher.readLoginProblem()
   if (loginError) return refuse([`${NAMES.cli}: ${loginError}`])
-  const view = isRedrawn ? new RedrawnGrid() : undefined
-  const startResult = await startRun(loaded.flow, repo, inputs.values, sessionLauncher,
-    (line) => view ? view.scheduleRedraw() : console.log(line), { isDryRun, onStarted: (runHome) => view?.watch(runHome) })
+  const startResult = await startRun(loaded.flow, repo, inputs.values, sessionLauncher, (line) => console.log(line), { isDryRun })
   if (!startResult.ok) return refuse(startResult.errors)
   const { state, runHome, elapsedMs } = startResult.run
-  view?.end(readGrid(runHome, state, true))
   if (isDryRun) {
     for (const line of buildDryRunSummary(state)) console.log(line)
     process.exitCode = computeDryRunExitCode(state)
@@ -81,134 +75,10 @@ async function stop(runArg?: string): Promise<void> {
   console.log(`stopped ${state.id}`)
 }
 
-/** `logs [run] [--item X] [--follow]`: the run's events.log, or only one item's lines; `--follow` keeps printing until the run ends. */
-async function printLogs(args: string[]): Promise<void> {
-  let runArg: string | undefined
-  let item: string | undefined
-  let isFollowing = false
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--item' && args[i + 1] !== undefined) item = args[++i]
-    else if (args[i] === '--follow') isFollowing = true
-    else if (!args[i].startsWith('--') && runArg === undefined) runArg = args[i]
-    else return refuse([`usage: ${NAMES.cli} logs [run] [--item X] [--follow]`])
-  }
-  const repo = readRepoRoot(process.cwd())
-  const resolved = resolveRun(repo, runArg)
-  if (!resolved.ok) return refuse(resolved.errors)
-  const { runHome } = resolved
-  const path = join(runHome, 'events.log')
-  let printed = 0
-  /** Prints the complete lines written since the last call. */
-  const printNew = (): void => {
-    if (!existsSync(path)) return
-    const text = readFileSync(path, 'utf8')
-    const end = text.lastIndexOf('\n') + 1
-    for (const line of text.slice(printed, end).split('\n')) {
-      if (!line) continue
-      const event = parseEvent(line)
-      if (item !== undefined && event?.item !== item) continue
-      console.log(process.stdout.isTTY && event ? formatEventForTty(event) : line)
-    }
-    printed = end
-  }
-  printNew()
-  if (!isFollowing) return
-  const isRunLive = (): boolean => {
-    const state = readState(runHome)
-    return state !== null && readLiveOrchestratorPid(runHome, state) !== null
-  }
-  while (isRunLive()) {
-    await new Promise((r) => setTimeout(r, 200))
-    printNew()
-  }
-  printNew()
-}
-
-/** `status [run]`: the run as an item × node grid, printed once. */
-function printStatus(runArg?: string): void {
-  const repo = readRepoRoot(process.cwd())
-  const resolved = resolveRun(repo, runArg)
-  if (!resolved.ok) return refuse(resolved.errors)
-  const { runHome, state } = resolved
-  for (const line of readGrid(runHome, state, process.stdout.isTTY === true)) console.log(line)
-  if (state.status === 'running') return
-  console.log('')
-  for (const line of buildExitSummary(state, runHome, Date.parse(state.endedAt ?? state.startedAt) - Date.parse(state.startedAt))) console.log(line)
-}
-
-/** The grid of a run read from its run home: its state, flow-file snapshot and events.log. */
-function readGrid(runHome: string, state: RunState, hasColor: boolean): string[] {
-  const path = join(runHome, 'events.log')
-  const events = existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(parseEvent).filter((e) => e !== null) : []
-  // The snapshot passed the loader when the run started; its prompt files are not needed to draw it.
-  const flow = parseFlow(readFileSync(join(runHome, 'flow.yaml'), 'utf8'), state.flowPath ?? join(runHome, 'flow.yaml'), { isPromptFileRead: false })
-  if (!flow.ok) return [`${NAMES.cli}: the run's flow snapshot has flow errors:`, ...flow.errors.map((e) => `  ${e}`)]
-  return buildGrid(state, flow.flow, events, hasColor)
-}
-
-/** The live `start` view: the grid, redrawn in place whenever the run changes and once a second for the clocks. */
-class RedrawnGrid {
-  private runHome?: string
-  private drawnLineCount = 0
-  private pending?: NodeJS.Timeout
-  // Unref'd, so a run that never starts or crashes doesn't keep the process alive.
-  private readonly ticker = setInterval(() => this.draw(), 1000).unref()
-
-  watch(runHome: string): void {
-    this.runHome = runHome
-    this.draw()
-  }
-
-  /** Redraws soon: many events in a burst make one redraw. */
-  scheduleRedraw(): void {
-    this.pending ??= setTimeout(() => {
-      this.pending = undefined
-      this.draw()
-    }, 100).unref()
-  }
-
-  /** The last frame stays on screen, drawn from the run's final state. */
-  end(frame: string[]): void {
-    clearInterval(this.ticker)
-    clearTimeout(this.pending)
-    this.paint(frame)
-    process.stdout.write('\n')
-  }
-
-  private draw(): void {
-    if (this.runHome === undefined) return
-    const state = readState(this.runHome)
-    if (state) this.paint(readGrid(this.runHome, state, true))
-  }
-
-  /** Replaces the last frame; lines are cut to the terminal so none wraps, and the frame to its height. */
-  private paint(frame: string[]): void {
-    const { columns, rows } = process.stdout
-    const fitted = (rows ? frame.slice(0, rows - 1) : frame).map((line) => columns ? fitLine(line, columns) : line)
-    const up = this.drawnLineCount ? `\x1b[${this.drawnLineCount}F` : ''
-    process.stdout.write(`${up}\x1b[J${fitted.join('\n')}\n`)
-    this.drawnLineCount = fitted.length
-  }
-}
-
-/** `runs`: this repo's runs, newest first. */
-function printRuns(): void {
-  const repo = readRepoRoot(process.cwd())
-  const all = listRuns(repo).map(({ state }) => {
-    const ended = state.endedAt === undefined ? Date.now() : Date.parse(state.endedAt)
-    return { state, elapsedMs: ended - Date.parse(state.startedAt) }
-  })
-  if (!all.length) {
-    console.log(`no runs in this repo yet`)
-    return
-  }
-  for (const line of buildRunsTable(all)) console.log(line)
-}
-
-/** `start <name>` finds the flow in the flows folder; anything that looks like a path is a path. */
+/** `start <name>` finds the flow in the flows folder, and `guided` is project-flow's own; anything that looks like a path is a path. */
 function resolveFlowPath(repo: string, target: string): string {
   if (target.includes('/') || /\.ya?ml$/.test(target)) return resolve(process.cwd(), target)
-  return join(repo, NAMES.flowsFolder, `${target}.yaml`)
+  return findFlowPath(repo, target)
 }
 
 /** `start <flow> --help`: the flow's inputs as flags, with their descriptions. */
@@ -234,7 +104,7 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
   const byName = new Map(inputs.map((i) => [i.name, i]))
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    const flag = /^--([^=]+)(?:=(.*))?$/.exec(arg)
+    const flag = /^--([^=]+)(?:=(.*))?$/s.exec(arg)
     if (!flag) { errors.push(`unexpected argument "${arg}"`); continue }
     const [, name, inline] = flag
     const negatedInput = name.startsWith('no-') ? byName.get(name.slice(3)) : undefined
@@ -259,6 +129,8 @@ function parseInputs(inputs: Input[], args: string[]): ParsedInputs {
 
 function parseInputValue(input: Input, raw: string): InputValue | undefined {
   if (input.type === 'string') return raw
+  // A run works in a worktree of its own, where a relative path would lead nowhere.
+  if (input.type === 'files') return raw.split('\n').map((f) => f.trim()).filter(Boolean).map((f) => /^https?:\/\//.test(f) ? f : resolve(f)).join('\n')
   if (input.type === 'number') return /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : undefined
   return raw === 'true' ? true : raw === 'false' ? false : undefined
 }
@@ -269,10 +141,7 @@ async function main(): Promise<void> {
   if (command === 'start' && target) return start(target, rest)
   if (command === 'resume') return resume(process.argv.slice(3))
   if (command === 'stop') return stop(target)
-  if (command === 'status') return printStatus(target)
-  if (command === 'runs' && !target) return printRuns()
-  if (command === 'logs') return printLogs(process.argv.slice(3))
-  refuse([`usage: ${NAMES.cli} start <flow|path> [--<input> …] | resume [run] [--accept-flow-changes] | stop [run] | status [run] | logs [run] [--item X] [--follow] | runs`])
+  refuse([`usage: ${NAMES.cli} start <flow|path> [--dry-run] [--<input> …] | resume [run] [--accept-flow-changes] | stop [run]`])
 }
 
 try {

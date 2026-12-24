@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isAlive, TestRepo, waitFor } from './test-repo.ts'
 
@@ -321,4 +321,23 @@ nodes:
 
   assert.equal(r.code, 130, r.stderr + r.stdout)
   assert.ok(Date.now() - secondAt < 4_500, 'killed without waiting out the 5 s grace')
+})
+
+test('an orchestrator keeps the Mac awake for as long as it lives, and a dry run does not', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  // A stand-in for macOS's caffeinate, first on PATH: it says what it was asked and ends.
+  writeFileSync(join(repo.claudeDir, 'bin', 'caffeinate'), '#!/bin/sh\necho "$@" >> "$HOME/caffeinate"\n')
+  chmodSync(join(repo.claudeDir, 'bin', 'caffeinate'), 0o755)
+  repo.writeFlow('hello', HANGING_FLOW)
+  assert.equal(repo.cli('start', 'hello', '--dry-run').code, 0)
+  assert.equal(existsSync(join(repo.home, 'caffeinate')), false)
+
+  const live = repo.spawnCli('start', 'hello')
+  await waitFor('the node to be ready', () => existsSync(join(repo.home, 'ready')))
+  const pid = (JSON.parse(repo.runFile('hello', 'run.json')) as { pid: number }).pid
+  live.child.kill('SIGINT')
+  await live.done
+  await waitFor('caffeinate to have been started', () => existsSync(join(repo.home, 'caffeinate')))
+
+  assert.equal(readFileSync(join(repo.home, 'caffeinate'), 'utf8'), `-i -w ${pid}\n`)
 })

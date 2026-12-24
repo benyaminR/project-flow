@@ -2,8 +2,11 @@
 # (.spec-run/profile.mjs), without the design review.
 #
 # Per Unit: implement → gate → review → gate → simplify → merge under a lock → full gate.
-# After every Unit merged green: spec review, naming audit and architecture review, one after
-# the other, then the PR.
+# After every Unit merged green: the names are fixed (and undone if the full gate is red), then the
+# spec review and the architecture review, then one session checks every finding and writes the
+# gaps as a list of questions, then the PR, as a draft. You decide on the gaps, one session makes
+# the changes, and once the full gate passed they are pushed, the PR leaves draft, and you approve
+# them before the merge. Merge merges the PR and closes the spec and its issues.
 #
 # In project-stone: copy flows/ to .project-flow/flows/ and scripts/ to .project-flow/scripts/,
 # then run
@@ -161,6 +164,11 @@ nodes:
       - id: review_gate
         gate: unit
         retry_from: review
+      # What the review chose not to fix goes through the same check as the final reviews.
+      - id: keep_review
+        shell: 'mkdir -p "{{run.home}}/reviews" && printf "%s\n" "$REVIEW" > "{{run.home}}/reviews/{{item.id}}.md"'
+        env:
+          REVIEW: "{{review.output}}"
 
       # Simplify never fails a Unit: if its gate is red, the Unit merges the reviewed code.
       - id: complexity                       # prints true when the changed files have complexity findings
@@ -197,27 +205,103 @@ nodes:
         shell: 'gh issue close {{item.id}} --comment "Merged into {{run.branch}} as {{merge.merged_sha}} by project-flow."'
         continue_on_error: true
 
-  # Reports change no code. They run one after the other once every Unit has merged green.
+  # Names that break the repo's rules are fixed before the other final reviews, without asking.
+  # A red full gate, or a failed session, undoes every rename.
+  - id: pre_naming
+    shell: "git rev-parse HEAD"
+  - id: naming_fix
+    agent: prompts/naming-fix.md
+    continue_on_error: true
+  - id: renamed                              # prints true when the naming session changed anything
+    shell: '[ "$(git rev-parse HEAD)" != "{{pre_naming.output}}" ] && echo true || echo false'
+  - id: naming_gate
+    gate: full
+    when: "{{renamed.output}}"
+    continue_on_error: true
+  - id: keep_named
+    shell: |
+      if [ "{{renamed.output}}" != true ]; then echo "not needed: nothing was renamed"
+      elif [ "{{naming_fix.status}}" = done ] && [ "{{naming_gate.status}}" = done ]; then echo kept
+      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
+      fi
+
+  # Reports change no code. They run one after the other, on the fixed names.
   - id: spec_review
     agent: prompts/spec-review.md
-    continue_on_error: true
-
-  - id: naming_audit
-    agent: prompts/naming-audit.md
     continue_on_error: true
 
   - id: architecture_review
     agent: prompts/architecture-review.md
     continue_on_error: true
 
-  - id: pr                                   # push, open or update the PR; never auto-merge
+  # One session tries to disprove every finding, merges duplicates and sorts the rest: its output is
+  # the gaps as a list of questions; the minor points and the disproved findings go to findings.md
+  # in the run home, for the PR's first comment.
+  - id: check_findings
+    agent: prompts/check-findings.md
+    writes_questions: true
+    continue_on_error: true
+
+  # The summary with its sketch, what shows that it works, and the merge danger, in plain words.
+  - id: describe
+    agent: prompts/describe.md
+    continue_on_error: true
+
+  - id: pr                                   # push, open or update the PR and its first comment; never auto-merge
     when: "{{inputs.pr}}"
     shell: "node .project-flow/scripts/open-pr.mjs {{inputs.spec}} {{run.branch}} {{run.base}}"
     env:
       UNITS: "{{discover.output}}"
       SPEC_REVIEW: "{{spec_review.output}}"                   # empty unless the review is done
       SPEC_REVIEW_STATUS: "{{spec_review.status}}"            # done | failed | skipped
-      NAMING_AUDIT: "{{naming_audit.output}}"
-      NAMING_AUDIT_STATUS: "{{naming_audit.status}}"
+      NAMING_FIX: "{{naming_fix.output}}"
+      NAMING_FIX_STATUS: "{{naming_fix.status}}"
       ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
       ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
+      GAPS: "{{check_findings.output}}"                       # the list of questions, or empty
+      GAPS_STATUS: "{{check_findings.status}}"
+      FINDINGS: "{{run.home}}/findings.md"                    # minor points and disproved findings
+      DESCRIPTION: "{{describe.output}}"                      # Summary, Evidence and Merge Danger
+      DESCRIPTION_STATUS: "{{describe.status}}"
+
+  # The gaps, one at a time in the app; each decision is written to the PR's checklist right away.
+  - id: decide
+    label: Gaps
+    kind: gaps
+    pr_checklist: true
+    ask: "{{check_findings.output}}"
+
+  # One session makes every decision that needs work, then one gate with three tries. None needs
+  # work: no session starts, and the merge approval comes next.
+  - id: changes
+    label: Changes
+    agent: prompts/changes.md
+    when: "{{decide.needs_work}}"
+    max_runs: 3
+    timeout: 90m
+  - id: changes_gate
+    gate: full
+    when: "{{decide.needs_work}}"
+    retry_from: changes
+  - id: push_changes                         # push, and the PR leaves draft
+    when: "{{inputs.pr}}"
+    shell: "node .project-flow/scripts/push-changes.mjs {{run.branch}}"
+
+  # The merge approval: "This isn't right", a gap decided now or a decision changed goes back to
+  # the same session, and the gate runs again. Merge takes in what was pushed to the PR's branch,
+  # brings in the latest master, runs the full gate again, pushes and merges the PR; if anything
+  # fails, the merge is undone and you are asked again, with the error. A PR merged on GitHub
+  # meanwhile goes on from here; one closed there stops the run.
+  - id: merge_approval
+    label: Merge approval
+    kind: changes
+    gaps: decide
+    pr_merge: full
+    ask:
+      question: Merge these changes?
+    retry_from: changes
+
+  - id: close_spec                           # the spec and its issues are done
+    shell: "node .project-flow/scripts/close-spec.mjs {{inputs.spec}}"
+    env:
+      UNITS: "{{discover.output}}"

@@ -553,6 +553,42 @@ nodes:
 `, /node "units": catch_up must be true or false[\s\S]*node "units": catch_up_on_failure names no handler "nope"/)
 })
 
+test('reread and choose_next must be true or false, and only a for-each has them', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: always
+    choose_next: maybe
+    nodes:
+      - id: merging
+        lock: run-branch
+        reread: true
+        choose_next: true
+        nodes:
+          - { id: implement, shell: "true" }
+`, /node "units": reread must be true or false[\s\S]*node "units": choose_next must be true or false[\s\S]*node "merging": a lock block can't have reread[\s\S]*node "merging": a lock block can't have choose_next/)
+})
+
+test('reread is refused when the list is another for-each\'s output, which can\'t run once more', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: implement, shell: "true" }
+  - id: again
+    for_each: "{{units.output}}"
+    reread: true
+    nodes:
+      - { id: review, shell: "true" }
+`, /node "again": reread needs for_each to name a node's output, not a for-each's/)
+})
+
 test('a handler\'s templates are checked', () => {
   assertRefused(`
 run_branch: pf/bad
@@ -675,4 +711,199 @@ nodes:
       - { id: implement, shell: "true" }
       - { id: report, shell: "echo {{implement.pre_sha}}" }
 `, /node "report": \{\{implement.pre_sha\}\}: a node has only "output" and "status"/)
+})
+
+test('a label that is no readable text is refused, on a node and on a for-each', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []", label: 3 }
+  - id: build
+    label: ""
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true", label: Work }
+`, /node "discover": label must be a non-empty string[\s\S]*node "build": label must be a non-empty string/)
+})
+
+test('a readable label is accepted on any node', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('ok', `
+run_branch: pf/ok
+nodes:
+  - { id: discover, shell: "echo '[]'", label: Find the work }
+  - id: build
+    label: Build each piece
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: "true", label: Work }
+      - id: landing
+        label: Land it
+        lock: run_branch
+        nodes:
+          - { id: merge, merge: {}, label: Merge }
+`)
+
+  const r = repo.cli('start', 'ok')
+
+  assert.equal(r.code, 0, r.stdout + r.stderr)
+})
+
+test('an ask needs a question, or one template naming an earlier node\'s output', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { show: [plan.md] } }
+`, /node "a": ask needs a "question"/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: "Which one?" }
+`, /node "a": ask must be a question, or one template naming an earlier node's output/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?", options: [SQLite] } }
+`, /node "a": ask: option 1 needs a "label"/)
+})
+
+test('an ask can\'t be a handler, and a question can\'t refer to a node that hasn\'t run', () => {
+  assertRefused(`
+run_branch: pf/bad
+handlers:
+  - { id: h, ask: { question: "Why?" } }
+nodes:
+  - { id: a, shell: "true", on_failure: [h] }
+`, /node "h": a handler can't ask/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Build {{b.output}}?" } }
+  - { id: b, shell: "true" }
+`, /node "a": \{\{b\.output\}\} refers to "b", which can't have run yet/)
+})
+
+test('an approval is answered Yes or No, so it can\'t have its own options', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, shell: "true" }
+  - { id: b, ask: { question: "Build it?", options: [{ label: Ship }] }, retry_from: a }
+`, /node "b": an approval \(ask with retry_from\) is answered Yes or No, so it can't have "options"/)
+})
+
+test('an ask\'s kind names what its questions are, and only gaps, changes and plan are known', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?" }, kind: report }
+`, /node "a": kind must be gaps, changes or plan/)
+})
+
+test('a plan approval is an approval with the file of its plan, and only it has a plan file', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Build this plan?" }, kind: plan, plan: plan.json }
+  - { id: b, ask: { question: "Which one?" }, plan: plan.json }
+`, /node "a": a plan approval is an approval[\s\S]*node "b": only an ask with kind plan has plan/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: write, agent: Write the plan. }
+  - { id: a, ask: { question: "Build this plan?" }, kind: plan, retry_from: write }
+`, /node "a": an ask with kind plan needs plan, the JSON file that holds the plan/)
+})
+
+test('an ask of gaps shows a list an earlier agent wrote, never one fixed question', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?" }, kind: gaps }
+`, /node "a": gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question/)
+})
+
+test('can_ask must be true or false, and an agent can\'t both ask while it works and write a list of questions', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: "yes" }
+`, /node "grill": can_ask must be true or false/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: grill, agent: Grill me., can_ask: true, writes_questions: true }
+`, /node "grill": can_ask and writes_questions can't both be true/)
+})
+
+test('only an ask of gaps keeps the PR checklist', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: a, ask: { question: "Which one?" }, pr_checklist: true }
+`, /node "a": only an ask with kind gaps keeps the PR checklist/)
+})
+
+test('pr_checklist is true or false', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo []" }
+  - { id: a, ask: "{{list.output}}", kind: gaps, pr_checklist: "yes" }
+`, /node "a": pr_checklist must be true or false/)
+})
+
+test('only a merge approval has pr_merge, and it names a gate of the flow', () => {
+  assertRefused(`
+run_branch: pf/bad
+gates:
+  full: { checks: [{ id: t, run: "true" }] }
+nodes:
+  - { id: a, ask: { question: "Which one?" }, pr_merge: full }
+`, /node "a": only a merge approval \(an ask with kind changes\) has pr_merge/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo []" }
+  - { id: decide, ask: "{{list.output}}", kind: gaps }
+  - { id: fix, shell: "true" }
+  - { id: approve, ask: { question: "Merge?" }, kind: changes, gaps: decide, retry_from: fix, pr_merge: nope }
+`, /node "approve": pr_merge: no gate named "nope"/)
+})
+
+test('a test node needs its test paths, runs once per run, and is never a handler', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: test, test: Walk it., start_app: Start it. }
+`, /node "test": a test node needs test_paths, the JSON file with the test paths/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: list, shell: "echo '[]'" }
+  - id: each
+    for_each: "{{list.output}}"
+    nodes:
+      - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json }
+`, /node "test": a test node runs once per run, so it can't be inside a for-each/)
+  assertRefused(`
+run_branch: pf/bad
+handlers:
+  - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json }
+nodes:
+  - { id: a, shell: "touch ran" }
+`, /node "test": a handler can't be a test node/)
+})
+
+test('a node says what kind of result it has only as a test report, and an ask never does', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: test, shell: "echo {}", result: report }
+`, /node "test": result must be test-report/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: ok, ask: { question: Go? }, result: test-report }
+`, /node "ok": unknown key "result"/)
 })

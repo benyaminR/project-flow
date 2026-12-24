@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { createWriteStream, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Supervisor } from './supervisor.ts'
+import { CAN_ASK_FORMAT, QUESTIONS_FORMAT } from './questions.ts'
 
 export interface AgentRequest {
   prompt: string
@@ -22,6 +23,12 @@ export interface AgentRequest {
   /** The item and node the session runs for, as recorded in run.json. */
   item: string
   node: string
+  /** The session ends its turn with a list of questions, so its preamble teaches the format. */
+  writesQuestions?: boolean
+  /** The agent may ask rounds of questions while it works, so its preamble teaches the format and `<finished/>`. */
+  canAsk?: boolean
+  /** The earlier session that `prompt` is the next message of (`claude --resume`), instead of a new session. */
+  continuedSessionId?: string
 }
 
 export type AgentResult = {
@@ -31,6 +38,10 @@ export type AgentResult = {
   output: string
   turns: number | null
   durationMs: number
+  /** The session's id, which a later request can continue. */
+  sessionId?: string
+  /** The earlier session it was to continue no longer exists (`No conversation found`). */
+  isSessionLost?: boolean
 }
 
 /** Starts one agent session and returns its result; the orchestrator holds one for the whole run. */
@@ -41,22 +52,38 @@ export interface SessionLauncher {
 }
 
 /** Appended to every session's system prompt, so no flow can forget or remove it. */
-export function buildPreamble(worktree: string): string {
+export function buildPreamble(worktree: string, { writesQuestions = false, canAsk = false }: { writesQuestions?: boolean, canAsk?: boolean } = {}): string {
   return [
-    'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
+    canAsk
+      ? 'You are running non-interactively, driven by an orchestrator: never use a tool to ask a question. You ask the user only by ending your turn with a round of questions, as below.'
+      : writesQuestions
+      ? 'You are running non-interactively, driven by an orchestrator: nobody will answer a question while you work, so never use a tool to ask one. Your questions go only in the list that ends your turn.'
+      : 'You are running non-interactively, driven by an orchestrator: nobody will answer a question, so never ask one.',
     'Do not commit: the orchestrator commits whatever you change.',
     'Do not push, and do not open pull requests.',
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
     `Your worktree is ${worktree}. Work only in it.`,
+    ...writesQuestions ? ['', QUESTIONS_FORMAT] : [],
+    ...canAsk ? ['', CAN_ASK_FORMAT] : [],
   ].join('\n')
 }
 
 /** A Bash command a session runs is killed after this long, unless the user's or the node's env sets its own. */
 const BASH_DEFAULT_TIMEOUT_MS = '300000'
 
+/**
+ * An environment for the `claude` CLI: `env` without `ANTHROPIC_API_KEY`, as a key in the developer's
+ * shell would bill the API instead of their Claude subscription. Shells, gates and merges keep it.
+ */
+export function buildSessionEnv<Env extends NodeJS.ProcessEnv>(env: Env = process.env as Env): Env {
+  const sessionEnv = { ...env }
+  delete sessionEnv.ANTHROPIC_API_KEY
+  return sessionEnv
+}
+
 export class ClaudeCli implements SessionLauncher {
   readLoginProblem(): string | null {
-    const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000 })
+    const r = spawnSync('claude', ['auth', 'status'], { encoding: 'utf8', timeout: 30_000, env: buildSessionEnv() })
     if (r.error) return `could not run claude auth status: ${r.error.message}`
     let isLoggedIn = false
     try {
@@ -67,23 +94,26 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
       '--strict-mcp-config',
-      '--append-system-prompt', buildPreamble(cwd),
+      '--append-system-prompt', buildPreamble(cwd, { writesQuestions, canAsk }),
+      ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],
     ]
     // Under -p, a command that runs long is moved to the background and its result never arrives.
-    const env = { BASH_DEFAULT_TIMEOUT_MS, ...process.env, ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
+    const env = { BASH_DEFAULT_TIMEOUT_MS, ...buildSessionEnv(), ...extraEnv, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }
     const transcript = createWriteStream(join(logFolder, 'transcript.jsonl'))
     // A CLI that dies before its first stream-json line says why only here.
     const stderr = createWriteStream(join(logFolder, 'stderr.txt'))
+    let stderrText = ''
     let buffer = ''
     let resultEvent: Record<string, unknown> | undefined
     let usageLimit: { resetsAt?: Date } | undefined
+    let sessionId: string | undefined
     const onLine = (line: string): void => {
       if (!line.trim().startsWith('{')) return
       let event: Record<string, unknown>
@@ -93,6 +123,7 @@ export class ClaudeCli implements SessionLauncher {
         return
       }
       if (event.type === 'result') resultEvent = event
+      if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') sessionId = event.session_id
       // Only the limit itself being rejected stops a session; a rejected overage (with the
       // limit still allowed) is not a usage limit.
       if (event.type === 'rate_limit_event') {
@@ -115,7 +146,10 @@ export class ClaudeCli implements SessionLauncher {
         buffer = lines.pop()!
         for (const line of lines) onLine(line)
       },
-      onStderr: (d) => { stderr.write(d) },
+      onStderr: (d) => {
+        stderr.write(d)
+        stderrText += d
+      },
     })
     onLine(buffer)
     transcript.end()
@@ -129,6 +163,8 @@ export class ClaudeCli implements SessionLauncher {
       output,
       turns: typeof resultEvent?.num_turns === 'number' ? resultEvent.num_turns : null,
       durationMs: Date.now() - started,
+      ...sessionId !== undefined && { sessionId },
+      ...!isSuccess && continuedSessionId !== undefined && /No conversation found/.test(`${stderrText}\n${output}`) && { isSessionLost: true },
     }
   }
 }

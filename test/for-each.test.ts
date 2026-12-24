@@ -355,3 +355,33 @@ nodes:
   assert.equal(s.nodes.units.items.a.status, 'pending')
   assert.equal(s.nodes.units.items.a.nodes.work.status, 'interrupted')
 })
+
+test('what a top-level node brought in before a green top-level gate is where the items start: the latest main, checked', () => {
+  const repo = new TestRepo()
+  repo.addRemote()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  full:
+    checks:
+      - { id: news, run: "test -f news.txt" }
+nodes:
+  - id: latest
+    shell: git fetch -q origin main && git merge -q --no-edit FETCH_HEAD
+  - id: baseline
+    gate: full
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - id: look
+        shell: cat news.txt
+`)
+  repo.pushToRemote('main', 'news.txt', 'new on main\n')
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readState(repo, 'hello').nodes.units.items.a.nodes.look.output, 'new on main')
+})

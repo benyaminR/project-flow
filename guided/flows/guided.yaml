@@ -1,0 +1,403 @@
+# The guided flow: one run takes an idea, a file, a link, a map or a spec issue to a merged pull request,
+# and stops only where you have to decide something.
+#
+# Plan: without a spec, you choose to plan on a map or in plain grilling, with the AI's suggestion. On a
+# map, each ticket gets its own session, and you choose which comes next. Then the planning session asks you until nothing that changes the product is open, and fills in
+# what is missing: the spec, when you start without one, and its issues, with their dependencies. The
+# spec and its issues are put on GitHub, and you approve the plan: start now, start later, or ask for
+# a change, also to an earlier answer. Nothing is built before that. Build: the latest main is brought in and the gates run, then each issue is
+# built test-first, checked, reviewed and merged into the run branch, one at a time. Then the names
+# are fixed, the whole branch is reviewed, every finding is checked, and a draft PR opens with the
+# gaps. You decide on the gaps, one session makes the changes, and you approve them before Merge.
+#
+# project-flow ships this file and runs it from its own folder ({{flow.dir}}), in every repo: no repo has a
+# copy. What is a repo's own is in two small files the run writes there once: how to check its code
+# (.project-flow/checks.json, only when the gates below don't fit it) and how to start it for the tester
+# (.project-flow/test-setup.md). A repo without code gets the stack in guided/stack.md, which the gates
+# below fit. Prompt paths are relative to this file; shell commands run in a worktree of the repo.
+#
+# The app draws the nodes that have a label, in the phases that begin at a `phase`. Everything without a
+# label is plumbing, which the app leaves out.
+
+inputs:
+  start: { type: string, description: "What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number" }
+  design: { type: files, default: "", description: "How it should look: pictures, PDFs, web pages or links, one per line" }
+
+defaults:
+  timeout: 45m
+
+# ---------------------------------------------------------------------------------------------
+# Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
+# builds the skeleton that makes them work (guided/stack.md), and every issue after it adds its tests to
+# them. A repo with other checks has its own in the checks file, which the run finds, you confirm once, and
+# then run instead of these. `unit` runs after
+# each issue is built and reviewed, `full` once it is merged into the run branch, and again before the
+# first issue, when the repo has code, and before Merge.
+
+gates:
+  unit:
+    checks_file: &checks_file .project-flow/checks.json
+    checks: &checks
+      # The orchestrator commits everything git does not ignore.
+      - { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
+      - { id: install, run: "npm ci", timeout: 15m }
+      - { id: gate, run: "npm run gate", timeout: 30m }
+  full:
+    checks_file: *checks_file
+    checks: *checks
+
+handlers:
+  - id: conflict
+    agent: guided/conflict.md
+  - id: reset
+    shell: "git reset -q --hard {{merge.pre_sha}} && git clean -fdq"
+
+nodes:
+  # ---- Plan -------------------------------------------------------------------------------------
+  - id: read_start                           # an idea, a file, a link, or a spec issue with its open issues
+    phase: Plan
+    label: Start
+    description: "Reads what you want to build: your words, a file, a link or a GitHub issue."
+    shell: 'node "{{flow.dir}}/../scripts/guided/read-start.mjs"'
+    env:
+      START: "{{inputs.start}}"
+    dry_run: run
+
+  # A design attached at the start is kept in the run home, and every session that plans gets it.
+  - id: keep_design
+    shell: 'node "{{flow.dir}}/../scripts/guided/keep-design.mjs" "{{run.home}}/designs/attached"'
+    env:
+      DESIGN: "{{inputs.design}}"
+
+  # A repo whose checks the gates don't know: an agent finds them, and you confirm them, once.
+  - id: needs_checks
+    shell: 'node "{{flow.dir}}/../scripts/guided/needs-checks.mjs" .project-flow/checks.json'
+  - id: find_checks
+    label: Your checks
+    description: "Finds the commands that check the code of your project, and lets you confirm them. Asked once per project."
+    agent: guided/checks.md
+    can_ask: true
+    max_runs: 3
+    when: "{{needs_checks.output}}"
+  - id: read_checks
+    shell: 'node "{{flow.dir}}/../scripts/guided/keep-checks.mjs" "{{run.home}}/checks.json"'
+    when: "{{needs_checks.output}}"
+    retry_from: find_checks
+
+  # Anything but a spec issue or a map: the AI suggests a map or plain grilling, and you choose.
+  - id: is_new
+    shell: 'case "{{read_start.output.from}}" in spec|map) echo false ;; *) echo true ;; esac'
+  - id: suggest
+    agent: guided/suggest.md
+    writes_questions: true
+    when: "{{is_new.output}}"
+  - id: choose_planning
+    label: How to plan
+    description: "You choose how the open points get settled: in one conversation, or one by one on a map."
+    ask: "{{suggest.output}}"
+    when: "{{is_new.output}}"
+  - id: is_grilling
+    shell: 'node "{{flow.dir}}/../scripts/guided/planning.mjs" grilling'
+    env:
+      FROM: "{{read_start.output.from}}"
+      ANSWER: "{{choose_planning.output}}"
+  - id: grill                                # plain grilling: asks until nothing is open, or suggests a map
+    path: conversation
+    label: Questions
+    description: "Asks you until nothing that changes the app is left open. Small things it decides itself, and shows you."
+    agent: guided/grill.md
+    can_ask: true
+    when: "{{is_grilling.output}}"
+
+  # On a map: one ticket per decision on GitHub, each with a new session. The tickets are read again
+  # after each session, the next one is suggested, and any open, unblocked one can be chosen. When no
+  # ticket is open, the plan writes the spec.
+  - id: on_map
+    shell: 'node "{{flow.dir}}/../scripts/guided/planning.mjs" map'
+    env: &planning
+      FROM: "{{read_start.output.from}}"
+      ANSWER: "{{choose_planning.output}}"
+      GRILL: "{{grill.output}}"
+  - id: to_chart
+    shell: 'node "{{flow.dir}}/../scripts/guided/planning.mjs" chart'
+    env: *planning
+  - id: chart
+    path: map
+    label: Draw the map
+    description: "Splits a large idea into open decisions and puts each one on GitHub as a ticket."
+    agent: guided/chart.md
+    can_ask: true
+    when: "{{to_chart.output}}"
+  - id: read_map
+    shell: 'node "{{flow.dir}}/../scripts/guided/read-map.mjs" {{read_start.output.map}} {{run.home}}/map.json'
+    when: "{{on_map.output}}"
+  - id: tickets
+    path: map
+    label: Map tickets
+    description: "Settles one ticket at a time, each in its own session. You choose which comes next."
+    for_each: "{{read_map.output.tickets}}"
+    when: "{{on_map.output}}"
+    reread: true
+    choose_next: true
+    item_branch: "{{run.branch}}-ticket-{{item.id}}"
+    nodes:
+      - id: session
+        label: Settle the ticket
+        agent: guided/session.md
+        can_ask: true
+        timeout: 90m
+
+  - id: plan                                 # asks until nothing is open, fills in only what is missing; builds nothing
+    label: Write the plan
+    description: "Turns your answers into a spec and a list of issues, and works out which has to come first. It asks you when something is still open."
+    agent: guided/plan.md
+    can_ask: true
+    max_runs: 3                              # a plan that can't be shown goes back to it; a No costs nothing
+
+  # When the plan changes a screen, you settle how it looks: attach a design, pick one of three
+  # versions the AI made, or leave it to the agents. Not asked when a design attached at the start or a
+  # prototype picked while planning covers every screen. Designs live in the run home, never in the repo.
+  - id: needs_design
+    shell: 'node "{{flow.dir}}/../scripts/guided/needs-design.mjs" {{run.home}}/plan.json {{run.home}}/design.json'
+  - id: design
+    label: Design
+    description: "Settles how the new screens look. With a design attached at the start, it only draws the screens that are missing, to match."
+    agent: guided/design.md
+    can_ask: true
+    when: "{{needs_design.output}}"
+  - id: attach_design                        # the design goes on the plan, and is approved with it
+    shell: 'node "{{flow.dir}}/../scripts/guided/attach-design.mjs" {{run.home}}/plan.json {{run.home}}/design.json'
+
+  - id: publish                              # the spec and its issues are on GitHub before the plan is shown
+    label: Put on GitHub
+    description: "Creates the spec and its issues on GitHub, so you can read them there."
+    shell: 'node "{{flow.dir}}/../scripts/guided/publish-plan.mjs" {{run.home}}/plan.json {{read_start.output.number}}'
+
+  # The plan screen: what you get and the issues as a graph. Yes starts the build, Later approves it
+  # and waits for you, and a No with your words goes back to the plan, which is shown again.
+  - id: approve_plan
+    label: Your approval
+    description: "You read the plan and say yes, later, or what to change. Nothing is built before this."
+    kind: plan
+    plan: "{{run.home}}/plan.json"
+    ask:
+      question: Build this plan?
+    retry_from: plan
+  - id: is_started_later
+    shell: '[ "{{approve_plan.output}}" = later ] && echo true || echo false'
+  - id: start_build
+    label: Start the build
+    description: "You approved the plan for later. The build waits here until you start it."
+    when: "{{is_started_later.output}}"
+    ask:
+      question: The plan is approved. Start the build now?
+      options:
+        - { label: Start, explanation: "The build starts with the latest main." }
+
+  # Checks you confirmed go into the repo, where the gates read them from now on.
+  - id: keep_checks
+    shell: 'node "{{flow.dir}}/../scripts/guided/keep-checks.mjs" "{{run.home}}/checks.json" .project-flow/checks.json'
+  # The test setup, written by the plan the first time something is to be tested, goes into the repo,
+  # and the test paths the tester walks are kept in the run home as they were approved.
+  - id: test_setup
+    shell: 'node "{{flow.dir}}/../scripts/guided/write-test-setup.mjs" {{run.home}}/plan.json .project-flow/test-setup.md'
+  - id: keep_test_paths
+    shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
+
+  # ---- Build ------------------------------------------------------------------------------------
+  - id: latest_main                          # the build starts from the latest main
+    shell: "git fetch -q origin {{run.base}} && git merge -q --no-edit FETCH_HEAD"
+  - id: has_code                             # a repo without code has nothing to check yet
+    shell: 'node "{{flow.dir}}/../scripts/guided/has-code.mjs"'
+    dry_run: run
+  - id: baseline                             # and its gates are green before the first issue
+    phase: Build
+    label: First check
+    description: "Runs all your checks on the code as it is now, so that a later failure comes from the new work. Skipped when the project has no code yet."
+    gate: full
+    when: "{{has_code.output}}"
+
+  # The issues are the ones you approved: the list isn't read again while they are built.
+  - id: build
+    label: Build
+    description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. Parts that do not wait for each other are built at the same time."
+    for_each: "{{publish.output.issues}}"
+    concurrency: 3
+    item_branch: "{{run.branch}}-{{item.id}}"
+    catch_up: true
+    catch_up_on_failure: [conflict]
+    nodes:
+      # It may ask, only when the plan can't work as written; the answer corrects the plan.
+      - id: implement
+        label: Write the code
+        agent: guided/implement.md
+        can_ask: true
+        max_runs: 3
+        timeout: 90m
+      # What the answer to a wrong plan changed goes to the spec and its issues on GitHub, where the
+      # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
+      - id: correct_plan
+        label: Correct the plan
+        shell: 'node "{{flow.dir}}/../scripts/guided/correct-plan.mjs" {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"'
+      - id: unit_gate
+        label: Run the checks
+        gate: unit
+        retry_from: implement
+
+      # unit_gate was green, so a red review_gate is the review's doing: the review fixes it.
+      - id: review
+        label: Review
+        agent: guided/review.md
+        max_runs: 2
+      - id: review_gate
+        label: Run the checks again
+        gate: unit
+        retry_from: review
+      # What the review chose not to fix goes through the same check as the final reviews.
+      - id: keep_review
+        shell: 'mkdir -p "{{run.home}}/reviews" && printf "%s\n" "$REVIEW" > "{{run.home}}/reviews/{{item.id}}.md"'
+        env:
+          REVIEW: "{{review.output}}"
+
+      - id: integrate
+        lock: merge
+        nodes:
+          - id: merge
+            label: Join it with the rest
+            merge: {}
+            on_failure: [conflict]
+          - id: full_gate
+            label: Run all checks together
+            gate: full
+            on_failure: [reset]
+            retry_from: implement
+          - id: built                        # merged for good: a corrected plan never rewinds it
+            shell: 'echo {{item.id}} >> "{{run.home}}/built"'
+
+  # A plan that changed during the build changed its test paths too: they are marked as changed.
+  - id: changed_test_paths
+    shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
+
+  # ---- Review -----------------------------------------------------------------------------------
+  # Names that break the repo's rules are fixed first, without asking; a red full gate undoes them.
+  - id: pre_naming
+    shell: "git rev-parse HEAD"
+  - id: naming_fix
+    phase: Review
+    label: Tidy names
+    description: "Fixes names in the code that break the rules of your project. Undone by itself if a check then fails."
+    agent: guided/naming-fix.md
+    continue_on_error: true
+  - id: renamed
+    shell: '[ "$(git rev-parse HEAD)" != "{{pre_naming.output}}" ] && echo true || echo false'
+  - id: naming_gate
+    gate: full
+    when: "{{renamed.output}}"
+    continue_on_error: true
+  - id: keep_named
+    shell: |
+      if [ "{{renamed.output}}" != true ]; then echo "not needed: nothing was renamed"
+      elif [ "{{naming_fix.status}}" = done ] && [ "{{naming_gate.status}}" = done ]; then echo kept
+      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
+      fi
+
+  # The two reviews and the tester only read the run branch, so they work at the same time.
+  - id: spec_review
+    together: reviews
+    label: Compare to plan
+    description: "Reads all the new code and looks for anything the plan asked for that is missing or different."
+    agent: guided/spec-review.md
+    continue_on_error: true
+  - id: architecture_review
+    together: reviews
+    label: Code review
+    description: "Looks at how the whole change is built: is it simple, and does it fit the rest of the code?"
+    agent: guided/architecture-review.md
+    continue_on_error: true
+
+  # The tester walks every approved test path in the real app on an iPhone simulator, on video, and
+  # fixes nothing. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
+  # Its result is a test report: the app shows each path's video with its steps beside it.
+  - id: test
+    together: reviews
+    label: Test the app
+    description: "Walks through the real app on an iPhone simulator, on video, like a user would."
+    result: test-report
+    test: guided/test.md
+    start_app: guided/start-app.md
+    test_paths: "{{run.home}}/test-paths.json"
+    design: "{{run.home}}/design.json"
+    continue_on_error: true
+
+  # One session tries to disprove every finding: the gaps as a list of questions, and the minor
+  # points and disproved findings in findings.md in the run home, for the PR's first comment.
+  - id: check_findings
+    label: Check findings
+    description: "Tries to prove every point wrong, so you only see the ones that are real."
+    agent: guided/check-findings.md
+    writes_questions: true
+    continue_on_error: true
+  - id: describe
+    agent: guided/describe.md
+    continue_on_error: true
+
+  - id: pr                                   # push, and open the PR as a draft with its first comment
+    phase: Merge
+    label: Pull request
+    description: "Opens a draft pull request with a summary, the videos and the open points."
+    shell: 'node "{{flow.dir}}/../scripts/guided/open-pr.mjs" {{publish.output.spec}} {{run.branch}} {{run.base}}'
+    env:
+      ISSUES: "{{publish.output.issues}}"
+      SPEC_REVIEW: "{{spec_review.output}}"
+      SPEC_REVIEW_STATUS: "{{spec_review.status}}"
+      NAMING_FIX: "{{naming_fix.output}}"
+      NAMING_FIX_STATUS: "{{naming_fix.status}}"
+      ARCHITECTURE_REVIEW: "{{architecture_review.output}}"
+      ARCHITECTURE_REVIEW_STATUS: "{{architecture_review.status}}"
+      GAPS: "{{check_findings.output}}"
+      GAPS_STATUS: "{{check_findings.status}}"
+      TEST_REPORT: "{{test.output}}"
+      TEST_STATUS: "{{test.status}}"
+      TEST_PATHS: "{{run.home}}/test-paths.json"
+      FINDINGS: "{{run.home}}/findings.md"
+      DESCRIPTION: "{{describe.output}}"
+      DESCRIPTION_STATUS: "{{describe.status}}"
+
+  # ---- Gaps, changes and the merge --------------------------------------------------------------
+  - id: decide
+    label: Your decisions
+    description: "You go through the open points one at a time: fix it, or leave it."
+    kind: gaps
+    pr_checklist: true
+    ask: "{{check_findings.output}}"
+
+  - id: changes
+    label: Make changes
+    description: "Makes the fixes you asked for and runs every check again."
+    agent: guided/changes.md
+    when: "{{decide.needs_work}}"
+    max_runs: 3
+    timeout: 90m
+  - id: changes_gate
+    gate: full
+    when: "{{decide.needs_work}}"
+    retry_from: changes
+  - id: push_changes                         # push, and the PR leaves draft
+    shell: 'node "{{flow.dir}}/../scripts/guided/push-changes.mjs" {{run.branch}}'
+
+  # Merge brings in what was pushed to the PR and the latest main, runs the full gate again, pushes
+  # and merges the PR; if anything fails, you are asked again, with the error.
+  - id: merge_approval
+    label: Merge
+    description: "Brings in the latest version of the main branch, runs every check once more, and merges when you say so."
+    kind: changes
+    gaps: decide
+    pr_merge: full
+    ask:
+      question: Merge these changes?
+    retry_from: changes
+
+  - id: close_spec                           # the spec and its issues are done
+    shell: 'node "{{flow.dir}}/../scripts/guided/close-spec.mjs" {{publish.output.spec}}'
+    env:
+      ISSUES: "{{publish.output.issues}}"

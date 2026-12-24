@@ -1,0 +1,63 @@
+# The guided flow
+
+[`flows/guided.yaml`](flows/guided.yaml) takes an idea, a file, a link, a map or a spec issue to a merged
+pull request in one run, and stops only where you have to decide something. project-flow ships it; the start screen offers it
+first.
+
+It runs from here, in every repo: nothing of it is copied into yours. What happens at the start depends on the repo:
+
+- **It has no code yet**: the stack is settled in [`stack.md`](flows/guided/stack.md) (an Expo app, a
+  Fastify backend, TypeScript), so planning doesn't ask about it. The first issue builds the skeleton that
+  makes the gates work, `npm ci` and `npm run gate`, and every later issue adds its tests.
+- **It has a `gate` script in `package.json` and a `package-lock.json`**: the same gates, with the repo's own stack.
+- **Anything else**: an agent finds the commands that check the code, and you confirm them once. They are
+  kept in the repo as `.project-flow/checks.json`, and the gates run them from then on.
+
+The run writes two files into a repo, on its run branch: `.project-flow/checks.json`, only in that last
+case, and `.project-flow/test-setup.md`, the first time something is to be tested.
+
+The app draws the nodes that have a `label`, in the phases that begin at a `phase` (Plan, Build, Review,
+Merge), and shows a node's `description` when you click it. A node without a label is plumbing, and shows
+only if it fails.
+
+| Step | Nodes |
+| --- | --- |
+| What you start from: an idea, a file (its text), a link, a map, or a spec issue with its open issues from GitHub | `read_start` → [`read-start.mjs`](scripts/guided/read-start.mjs) |
+| A design attached at the start (`design`: pictures, PDFs, web pages, links) is kept in the run home, and every planning session reads it before it asks anything | `keep_design` → [`keep-design.mjs`](scripts/guided/keep-design.mjs) |
+| In a repo with checks of its own and no checks file: find them, and let you confirm them once | `needs_checks` → [`needs-checks.mjs`](scripts/guided/needs-checks.mjs), `find_checks` (`can_ask`, [prompt](flows/guided/checks.md)), `read_checks` and, once the plan is approved, `keep_checks` → [`keep-checks.mjs`](scripts/guided/keep-checks.mjs) |
+| Without a spec or a map: the AI suggests a map or plain grilling, and you choose with a button | `suggest` ([prompt](flows/guided/suggest.md)), `choose_planning` |
+| Plain grilling: one session asks until nothing that changes the product is open; it can end by suggesting a map | `grill` (`can_ask`, [prompt](flows/guided/grill.md)), [`planning.mjs`](scripts/guided/planning.mjs) |
+| On a map: one session charts it with `wayfinder`, then each open ticket gets a new session; the map is read again from GitHub after each one, the next ticket is suggested, and any open, unblocked one can be chosen | `chart` ([prompt](flows/guided/chart.md)), `read_map` → [`read-map.mjs`](scripts/guided/read-map.mjs), `tickets` (`session`, [prompt](flows/guided/session.md)) |
+| Ask with `grilling` until nothing that changes the product is open, after the grilling or the map, deciding the small things itself, and fill in what is missing: the spec, when there is none, and its issues, with their dependencies; the test paths, and the test setup the first time something is to be tested. Builds nothing | `plan` (`can_ask`, [prompt](flows/guided/plan.md)), writes `plan.json` in the run home |
+| When the plan changes a screen, how it looks: attach a design, pick one of three clickable versions made to look like the app (say what to change for another round; earlier rounds stay), or leave it to the agents, with a warning that the tester can't check it. With a design attached at the start nothing is asked: the screens it doesn't show are drawn to match it, and approved with the plan. A prototype picked while planning counts too; a spec issue without a design gets one suggested version, approved with the plan. Designs live in the run home, in `designs/` and `design.json`, never in the repo, and the agents that build those screens read them from there | `needs_design` → [`needs-design.mjs`](scripts/guided/needs-design.mjs), `design` (`can_ask`, [prompt](flows/guided/design.md)), `attach_design` → [`attach-design.mjs`](scripts/guided/attach-design.mjs) |
+| Put the spec and its new issues on GitHub, each issue with `## Parent` and `## Blocked by`; after a change, edit what the run created and close what left the plan | `publish` → [`publish-plan.mjs`](scripts/guided/publish-plan.mjs) |
+| The plan screen, with your answers and the small things decided: approve and start, approve and start later, or ask for a change, also to an earlier answer | `approve_plan` (`kind: plan`), `is_started_later`, `start_build` |
+| The test setup the plan wrote goes into the repo, and the approved test paths are kept in the run home | `test_setup` → [`write-test-setup.mjs`](scripts/guided/write-test-setup.mjs), `keep_test_paths` → [`keep-test-paths.mjs`](scripts/guided/keep-test-paths.mjs) |
+| Bring in the latest main, and run the gates before the first issue, unless the repo has no code yet | `latest_main`, `has_code` → [`has-code.mjs`](scripts/guided/has-code.mjs), `baseline` |
+| Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
+| A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
+| Test paths the plan changed during the build are marked as changed | `changed_test_paths` |
+| Fix the names, then the spec review, the architecture review and the tester, all three at the same time (`together: reviews`) | `naming_fix` … `test` |
+| The tester walks every approved test path in the real app on an iPhone simulator, on video, and fixes nothing: a Release build of the run branch, started as the test setup says, one session per test path. Skipped when there is nothing to test; one run at a time on a Mac | `test` ([prompt](flows/guided/test.md), [reading the test setup](flows/guided/start-app.md)) |
+| Check every finding: each tester mismatch is a gap; what was not tested goes under Evidence | `check_findings`, `describe` |
+| The draft PR, the gaps one at a time, the changes, and Merge | `pr`, `decide`, `changes`, `push_changes`, `merge_approval` |
+| Close the spec and its issues | `close_spec` |
+
+A map is an issue labelled `wayfinder:map`, as the `wayfinder` skill charts it: its tickets are its
+sub-issues, one decision each, blocked by others with GitHub's own blocking. Starting from a map's link
+or number goes on at its next open ticket; a closed ticket is done, with what the map's `## Decisions
+so far` says was decided. While the app shows a run waiting on its map, it reads the map again once a
+minute. When no ticket is open, the plan writes the spec from the map.
+
+Nothing is built before the plan is approved, but the spec and its issues are on GitHub before the
+plan is shown. A change asked for at the plan, also to an earlier answer or a small thing decided, goes back
+to the same planning session, and the plan is shown again. The run branch is `project-flow/<run id>`,
+where a long start, such as an idea, is shortened to its first words and a short hash.
+
+When an issue's agent finds during the build that the plan can't work as written, it asks you why
+instead of getting stuck; it never asks about ordinary choices. Your answer goes back to it, and it
+writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies
+what is left after it): the spec and the issues not yet built
+get the new text on GitHub, where their agents read it. No issue is added during the build: one
+already merged is never rewound, and the agent that asked makes its change in its own issue. Issues that don't
+need your answer go on while the question is open.

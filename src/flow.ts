@@ -7,6 +7,16 @@ import { readReferences } from './template.ts'
 /** What every node and block may set: when it runs, and what happens when it fails. */
 export interface NodeCommon {
   id: string
+  /** A readable name the app shows instead of the id. */
+  label?: string
+  /** What the node does, in a sentence or two, for the app's sidebar. */
+  description?: string
+  /** Where in the flow this node begins a phase, such as "Build": it and the nodes after it, up to the next phase. */
+  phase?: string
+  /** Which of several ways through the flow this top-level node is on: the app draws nodes in a row with a path side by side, one lane per path. */
+  path?: string
+  /** Top-level nodes in a row with the same name here run at the same time. */
+  together?: string
   when?: string
   continue_on_error?: boolean
   timeout?: string
@@ -18,6 +28,8 @@ export interface NodeCommon {
   max_runs?: number
   /** Inside a for-each: the lock this node holds while it runs, one item at a time. */
   lock?: string
+  /** What kind of result its output is, so that the app picks the screen for it: a `test-report` is shown as the tester's. */
+  result?: 'test-report'
 }
 
 /** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
@@ -26,15 +38,67 @@ export interface ShellNode extends NodeCommon { shell: string, env?: Record<stri
 export interface GateNode extends NodeCommon { gate: string }
 
 /** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
-export interface AgentNode extends NodeCommon { agent: string, prompt: string, env?: Record<string, string> }
+export interface AgentNode extends NodeCommon {
+  agent: string, prompt: string, env?: Record<string, string>
+  /** The session ends its turn with a list of questions, which becomes the node's output once it reads. */
+  writes_questions?: boolean
+  /** The agent may ask rounds of questions while it works; each round's answers go to its own session. */
+  can_ask?: boolean
+}
 
 /** Merges the item branch into the run branch, in the run worktree. */
 export interface MergeNode extends NodeCommon { merge: Record<string, never> }
 
-export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode
+/** One option of a question fixed in the flow. */
+export interface AskOption { label: string, explanation?: string }
+
+/** A question fixed in the flow; `show` lists files in the caller's worktree, or links, for the user to look at. */
+export interface AskQuestion {
+  question: string, title?: string, options?: AskOption[], recommended?: string | string[], why?: string, pick_several?: boolean, show?: string[]
+}
+
+/**
+ * Asks the user: one question fixed in the flow, or a list of questions an earlier agent wrote, as one
+ * template naming its output. With `retry_from` it is an approval: a No sends the user's comment back.
+ */
+export interface AskNode extends NodeCommon {
+  ask: AskQuestion | string
+  /**
+   * What kind of questions it asks, so that the app picks the screen for them: `gaps` are decided one at a
+   * time; `changes` is the merge approval of the changes made for the gaps of the ask its `gaps` names;
+   * `plan` approves the plan its `plan` file holds, to start the build now or later.
+   */
+  kind?: 'gaps' | 'changes' | 'plan'
+  /** For `kind: plan`: the JSON file with the plan, `{ summary, issues: [{ id, number?, title, body, depends_on }] }`. */
+  plan?: string
+  /** Its gaps are the run branch's PR checklist: each decision is written to it right away, and never read back. */
+  pr_checklist?: boolean
+  /** For `kind: changes`: the earlier top-level ask of gaps whose decisions the changes made. */
+  gaps?: string
+  /**
+   * For `kind: changes`: Merge merges the run branch's pull request. It takes in what was pushed to the PR's
+   * branch, brings in the latest base, runs this gate again, pushes and calls `gh pr merge`.
+   */
+  pr_merge?: string
+}
+
+/**
+ * The tester: walks the approved test paths in the real app on an iOS simulator, on video, and only
+ * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
+ * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
+ */
+export interface TestNode extends NodeCommon {
+  test: string, prompt: string, start_app: string, startPrompt: string
+  /** The JSON file with the approved test paths: `{ test_paths: [...], no_test_paths? }`. */
+  test_paths: string
+  /** The design file, `{ screens: [{ id, title, file }] }`, that the screens are compared with. */
+  design?: string
+}
+
+export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode | TestNode
 
 /** Inside a for-each: a run of nodes one item at a time goes through, holding the named lock. */
-export interface LockBlock { id: string, lock: string, nodes: FlowNode[] }
+export interface LockBlock { id: string, label?: string, description?: string, lock: string, nodes: FlowNode[] }
 
 /** Runs its body once per item of an earlier node's JSON list, items in parallel where their dependencies allow. */
 export interface ForEachBlock extends NodeCommon {
@@ -45,6 +109,10 @@ export interface ForEachBlock extends NodeCommon {
   catch_up?: boolean
   /** Handlers to run, in the item's worktree, when a catch-up merge conflicts. */
   catch_up_on_failure?: string[]
+  /** Read the list again after each item, by running the node that made it once more: work added while it runs is picked up. */
+  reread?: boolean
+  /** Ask the user which of the ready items comes next, the first of them recommended. */
+  choose_next?: boolean
   nodes: (FlowNode | LockBlock)[]
 }
 
@@ -57,9 +125,14 @@ export type CheckGroup = { id: string, paths?: string[], parallel: CheckOrGroup[
 
 export type CheckOrGroup = Check | CheckGroup
 
-export interface Gate { changed_only?: boolean, retry_on?: string, timeout?: string, checks: CheckOrGroup[] }
+export interface Gate {
+  changed_only?: boolean, retry_on?: string, timeout?: string, checks: CheckOrGroup[]
+  /** A JSON file in the repo, `{ "checks": [...] }`: where the repo has it, its checks run instead of these. */
+  checks_file?: string
+}
 
-export type InputType = 'string' | 'number' | 'boolean'
+/** `files`: files and links, one per line; a value of it is text. */
+export type InputType = 'string' | 'number' | 'boolean' | 'files'
 export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
@@ -82,28 +155,33 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
-const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge']
-const COMMON_KEYS = ['id', 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
+const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
+/** What the app shows of a node, and where it draws it. */
+const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
+const COMMON_KEYS = [...SHOWN_KEYS, 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'lock', 'agent', 'env'],
-  shell: [...COMMON_KEYS, 'lock', 'shell', 'env', 'dry_run'],
-  gate: [...COMMON_KEYS, 'lock', 'gate'],
+  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
+  shell: [...COMMON_KEYS, 'together', 'lock', 'shell', 'env', 'dry_run', 'result'],
+  gate: [...COMMON_KEYS, 'together', 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
+  ask: [...SHOWN_KEYS, 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
+  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
 }
+const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
  * `continue_on_error` and `timeout` go on its nodes. No block takes `retry_from`, which names a node.
  */
-const LOCK_BLOCK_KEYS = ['id', 'lock', 'nodes']
-const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks']
+const LOCK_BLOCK_KEYS = ['id', 'label', 'description', 'lock', 'nodes']
+const GATE_KEYS = ['changed_only', 'retry_on', 'timeout', 'checks', 'checks_file']
 const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
 const CHECK_ID_PATTERN = /^(?!\.\.?$)[\w.-]+$/
-const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'lock']
+const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'choose_next', 'lock']
 
 /** Template roots that aren't nodes. */
-const RESERVED_IDS = ['inputs', 'run', 'item', 'last_failure']
+const RESERVED_IDS = ['inputs', 'flow', 'run', 'item', 'last_failure']
 
 type Raw = Record<string, unknown>
 
@@ -179,6 +257,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   const checkHandler = (node: Raw): void => {
     const label = `node "${String(node.id)}"`
     if ('nodes' in node) errors.push(`${label}: a handler can't be a block`)
+    if ('ask' in node) errors.push(`${label}: a handler can't ask`)
+    if ('test' in node) errors.push(`${label}: a handler can't be a test node`)
     for (const key of ['retry_from', 'on_failure', 'lock']) if (key in node) errors.push(`${label}: a handler can't have ${key}`)
   }
   /** A retry_from sends work back to an earlier node of the same body, to run on from there in the same worktree. */
@@ -222,6 +302,15 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (seen.has(node.id)) errors.push(`duplicate id "${node.id}"`)
       seen.add(node.id)
     }
+    for (const key of ['label', 'description', 'phase', 'path', 'together']) {
+      if (node[key] !== undefined && (typeof node[key] !== 'string' || node[key].trim() === '')) errors.push(`${label}: ${key} must be a non-empty string`)
+    }
+    if (isInForEach) for (const key of ['phase', 'path', 'together']) if (key in node) errors.push(`${label}: only a top-level node has ${key}`)
+    if ('together' in node) {
+      // What runs at the same time can't send work back past the others, or stop halfway to ask.
+      for (const key of ['retry_from', 'on_failure']) if (key in node) errors.push(`${label}: a node that runs together with others can't have ${key}`)
+      if (node.can_ask === true) errors.push(`${label}: a node that runs together with others can't ask`)
+    }
     if ('nodes' in node) {
       for (const key of Object.keys(node)) if (!BLOCK_KEYS.includes(key)) errors.push(`${label}: unknown key "${key}"`)
       const kinds = ['for_each', 'lock'].filter((k) => k in node)
@@ -257,15 +346,54 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (!isMap(node.merge) || Object.keys(node.merge).length) errors.push(`${label}: merge takes no settings; write merge: {}`)
       if (!isInForEach) errors.push(`${label}: a merge only runs inside a for-each, where it merges the item branch`)
     }
+    if (type === 'ask') checkAsk(node.ask, label)
+    if (type === 'ask' && node.kind !== undefined && node.kind !== 'gaps' && node.kind !== 'changes' && node.kind !== 'plan') errors.push(`${label}: kind must be gaps, changes or plan`)
+    else if (type === 'ask' && node.kind === 'gaps' && isMap(node.ask)) errors.push(`${label}: gaps are a list of questions an earlier agent wrote, so an ask with kind gaps can't be one fixed question`)
+    else if (type === 'ask' && node.kind === 'changes' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a merge approval is an approval: one fixed question with retry_from naming the node that makes the changes`)
+    else if (type === 'ask' && node.kind === 'plan' && (!isMap(node.ask) || node.retry_from === undefined)) errors.push(`${label}: a plan approval is an approval: one fixed question with retry_from naming the node that makes the plan`)
+    if (type === 'ask' && node.kind === 'plan' && typeof node.plan !== 'string') errors.push(`${label}: an ask with kind plan needs plan, the JSON file that holds the plan`)
+    else if (type === 'ask' && node.plan !== undefined && node.kind !== 'plan') errors.push(`${label}: only an ask with kind plan has plan`)
+    if (type === 'ask' && node.kind === 'changes' && typeof node.gaps !== 'string') errors.push(`${label}: an ask with kind changes needs gaps, naming the ask whose decisions the changes made`)
+    else if (type === 'ask' && node.gaps !== undefined && node.kind !== 'changes') errors.push(`${label}: only an ask with kind changes has gaps`)
+    if (type === 'ask' && node.pr_merge !== undefined) {
+      if (node.kind !== 'changes') errors.push(`${label}: only a merge approval (an ask with kind changes) has pr_merge`)
+      else if (typeof node.pr_merge !== 'string') errors.push(`${label}: pr_merge must be a gate name`)
+      else if (!isMap(doc.gates) || !Object.hasOwn(doc.gates, node.pr_merge)) errors.push(`${label}: pr_merge: no gate named "${node.pr_merge}"`)
+    }
+    if (type === 'ask' && node.pr_checklist !== undefined && typeof node.pr_checklist !== 'boolean') errors.push(`${label}: pr_checklist must be true or false`)
+    else if (type === 'ask' && node.pr_checklist === true && node.kind !== 'gaps') errors.push(`${label}: only an ask with kind gaps keeps the PR checklist`)
+    // An approval is answered Yes or No, so its options are fixed.
+    if (type === 'ask' && node.retry_from !== undefined && isMap(node.ask)) {
+      for (const key of ['options', 'recommended', 'pick_several']) if (key in node.ask) errors.push(`${label}: an approval (ask with retry_from) is answered Yes or No, so it can't have "${key}"`)
+    }
+    if (node.result !== undefined && node.result !== 'test-report') errors.push(`${label}: result must be test-report`)
     if (type === 'shell' && typeof node.shell !== 'string') errors.push(`${label}: shell must be a string`)
     if (type === 'shell' && node.dry_run !== undefined && node.dry_run !== 'run') errors.push(`${label}: dry_run must be run`)
+    /** A prompt as written: inline, or a `.md` file (one word) relative to the flow file, which is read. */
+    const readPrompt = (key: string): string | undefined => {
+      const value = node[key]
+      if (typeof value !== 'string') {
+        errors.push(`${label}: ${key} must be a prompt or a .md prompt file`)
+        return undefined
+      }
+      if (!isPromptFileRead || !/^\S+\.md$/.test(value.trim())) return value
+      const file = resolve(dirname(path), value.trim())
+      if (existsSync(file)) return readFileSync(file, 'utf8')
+      errors.push(`${label}: no prompt file ${file}`)
+      return undefined
+    }
+    if (type === 'test') {
+      node.prompt = readPrompt('test')
+      node.startPrompt = readPrompt('start_app')
+      if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
+      if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
+      if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
+    }
     if (type === 'agent') {
-      if (typeof node.agent !== 'string') errors.push(`${label}: agent must be a prompt or a .md prompt file`)
-      else if (isPromptFileRead && /^\S+\.md$/.test(node.agent.trim())) {
-        const file = resolve(dirname(path), node.agent.trim())
-        if (existsSync(file)) node.prompt = readFileSync(file, 'utf8')
-        else errors.push(`${label}: no prompt file ${file}`)
-      } else node.prompt = node.agent
+      node.prompt = readPrompt('agent')
+      if (node.writes_questions !== undefined && typeof node.writes_questions !== 'boolean') errors.push(`${label}: writes_questions must be true or false`)
+      if (node.can_ask !== undefined && typeof node.can_ask !== 'boolean') errors.push(`${label}: can_ask must be true or false`)
+      if (node.can_ask === true && node.writes_questions === true) errors.push(`${label}: can_ask and writes_questions can't both be true`)
     }
     if (type === 'gate') {
       if (typeof node.gate !== 'string') errors.push(`${label}: gate must be a gate name`)
@@ -283,6 +411,32 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     }
   }
 
+  /** A question fixed in the flow, or one template naming an earlier node's output: a list of questions. */
+  const checkAsk = (ask: unknown, label: string): void => {
+    if (typeof ask === 'string') {
+      if (!/^\s*\{\{[^{}]*\}\}\s*$/.test(ask) || readReferences(ask)[0][1] !== 'output') {
+        errors.push(`${label}: ask must be a question, or one template naming an earlier node's output, as in "{{gaps.output}}"`)
+      }
+      return
+    }
+    if (!isMap(ask)) { errors.push(`${label}: ask must be a question, or one template naming an earlier node's output`); return }
+    for (const key of Object.keys(ask)) if (!ASK_KEYS.includes(key)) errors.push(`${label}: ask: unknown key "${key}"`)
+    if (typeof ask.question !== 'string' || ask.question.trim() === '') errors.push(`${label}: ask needs a "question"`)
+    for (const key of ['title', 'why']) if (ask[key] !== undefined && typeof ask[key] !== 'string') errors.push(`${label}: ask: "${key}" must be text`)
+    if (ask.pick_several !== undefined && typeof ask.pick_several !== 'boolean') errors.push(`${label}: ask: "pick_several" must be true or false`)
+    if (ask.show !== undefined && !(Array.isArray(ask.show) && ask.show.every((s) => typeof s === 'string'))) errors.push(`${label}: ask: "show" must be a list of files or links`)
+    if (ask.options !== undefined) {
+      if (!Array.isArray(ask.options)) errors.push(`${label}: ask: "options" must be a list`)
+      else for (const [i, option] of ask.options.entries()) {
+        if (!isMap(option) || typeof option.label !== 'string' || (option.explanation !== undefined && typeof option.explanation !== 'string')) {
+          errors.push(`${label}: ask: option ${i + 1} needs a "label", and may have an "explanation"`)
+        }
+      }
+    }
+    if (ask.recommended !== undefined && typeof ask.recommended !== 'string' && !(Array.isArray(ask.recommended) && ask.recommended.every((r) => typeof r === 'string'))) {
+      errors.push(`${label}: ask: "recommended" must be an option's label, or a list of them`)
+    }
+  }
   const checkLock = (lock: unknown, label: string): void => {
     if (typeof lock !== 'string' || lock === '') errors.push(`${label}: lock must be a lock name`)
   }
@@ -295,6 +449,8 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     }
     if (block.item_branch !== undefined && typeof block.item_branch !== 'string') errors.push(`${label}: item_branch must be a string`)
     if (block.catch_up !== undefined && typeof block.catch_up !== 'boolean') errors.push(`${label}: catch_up must be true or false`)
+    if (block.reread !== undefined && typeof block.reread !== 'boolean') errors.push(`${label}: reread must be true or false`)
+    if (block.choose_next !== undefined && typeof block.choose_next !== 'boolean') errors.push(`${label}: choose_next must be true or false`)
     if (block.catch_up_on_failure !== undefined) {
       if (!Array.isArray(block.catch_up_on_failure)) errors.push(`${label}: catch_up_on_failure must be a list of handler ids`)
       else for (const id of block.catch_up_on_failure) {
@@ -361,6 +517,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       errors.push(`gate "${name}": changed_only must be true or false`)
     }
     checkRetryAndTimeout(gate, `gate "${name}"`)
+    if (gate.checks_file !== undefined && typeof gate.checks_file !== 'string') errors.push(`gate "${name}": checks_file must be a file of the repo`)
     checkChecks(gate.checks, `gate "${name}": checks`)
   }
 
@@ -392,7 +549,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   }
 }
 
-const INPUT_TYPES = ['string', 'number', 'boolean']
+const INPUT_TYPES = ['string', 'number', 'boolean', 'files']
 const INPUT_KEYS = ['type', 'default', 'description']
 /** The CLI's own flags on `start`; an input can't take their names, or a flag would be ambiguous. */
 const CLI_FLAGS = ['dry-run', 'plain', 'help']
@@ -410,7 +567,8 @@ function checkInputs(raw: unknown, errors: string[]): Input[] {
       errors.push(`${label}: type must be one of ${INPUT_TYPES.join(', ')}`)
       continue
     }
-    if (declaration.default !== undefined && typeof declaration.default !== declaration.type) errors.push(`${label}: default must be a ${declaration.type}`)
+    const valueType = declaration.type === 'files' ? 'string' : declaration.type
+    if (declaration.default !== undefined && typeof declaration.default !== valueType) errors.push(`${label}: default must be a ${valueType}`)
     if (declaration.description !== undefined && typeof declaration.description !== 'string') errors.push(`${label}: description must be a string`)
     inputs.push({ name, type: declaration.type as InputType, default: declaration.default as InputValue | undefined, description: declaration.description as string | undefined })
   }
@@ -436,15 +594,18 @@ function checkMaxRunsHasEffect(doc: Raw, errors: string[]): void {
   }
 }
 
-const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree']
+const RUN_FIELDS = ['id', 'branch', 'base', 'last_green', 'worktree', 'home']
 const NODE_FIELDS = ['output', 'status']
 const MERGE_FIELDS = [...NODE_FIELDS, 'pre_sha', 'merged_sha']
+/** An ask of gaps also says whether any decision needs work, and lists the gaps that do. */
+const GAPS_FIELDS = [...NODE_FIELDS, 'needs_work', 'work']
 
 /** Every template must refer to something that exists by the time it renders. */
 function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: string[]): void {
   const inputNames = new Set(inputs.map((i) => i.name))
   const merges = new Set<unknown>()
   for (const node of doc.nodes as Raw[]) for (const n of flattenLockBlocks((node.nodes ?? []) as Raw[])) if ('merge' in n) merges.add(n.id)
+  const gapAsks = new Set<unknown>((doc.nodes as Raw[]).filter((node) => 'ask' in node && node.kind === 'gaps').map((node) => node.id))
   /** Each for-each's id and its body's ids: nothing outside that for-each may refer to them. */
   const forEachIds = new Map<string, string>()
   for (const node of doc.nodes as Raw[]) {
@@ -471,6 +632,8 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         if (field === undefined) errors.push(`${ref}: name an input, as in {{inputs.<name>}}`)
         else if (!inputNames.has(field)) errors.push(`${ref}: no input "${field}"`)
         else if (rest.length) errors.push(`${ref}: an input has no fields`)
+      } else if (root === 'flow') {
+        if (field !== 'dir' || rest.length) errors.push(`${ref}: flow has only "dir", the folder of the flow file`)
       } else if (root === 'run') {
         if (field === undefined) errors.push(`${ref}: name a field of run, one of ${RUN_FIELDS.join(', ')}`)
         else if (!RUN_FIELDS.includes(field)) errors.push(`${ref}: run has no "${field}"`)
@@ -483,6 +646,9 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
         if (merges.has(root)) {
           if (field === undefined || !MERGE_FIELDS.includes(field)) errors.push(`${ref}: a merge has only "output", "status", "pre_sha" and "merged_sha"`)
           else if (field !== 'output' && rest.length) errors.push(`${ref}: a merge's ${field} has no fields`)
+        } else if (gapAsks.has(root)) {
+          if (field === undefined || !GAPS_FIELDS.includes(field)) errors.push(`${ref}: an ask of gaps has only "output", "status", "needs_work" and "work"`)
+          else if (field === 'status' || field === 'needs_work') { if (rest.length) errors.push(`${ref}: its ${field} has no fields`) }
         } else if (field === undefined || !NODE_FIELDS.includes(field)) errors.push(`${ref}: a node has only "output" and "status"`)
         // Only an output can be a JSON document to walk into.
         else if (field === 'status' && rest.length) errors.push(`${ref}: a node's status has no fields`)
@@ -507,12 +673,24 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
     check(node.when, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
     check(node.shell, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
     check(node.prompt, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
+    if (typeof node.ask === 'string') check(node.ask, label, RUN_FIELDS, earlier, forEach)
+    else if (isMap(node.ask)) {
+      for (const value of [node.ask.question, node.ask.title, ...Array.isArray(node.ask.show) ? node.ask.show : []]) check(value, label, RUN_FIELDS, earlier, forEach)
+    }
+    check(node.plan, label, RUN_FIELDS, earlier, forEach)
+    for (const value of [node.startPrompt, node.test_paths, node.design]) check(value, label, RUN_FIELDS, earlier, forEach)
     for (const value of Object.values((node.env ?? {}) as Raw)) check(value, label, RUN_FIELDS, earlier, forEach, isFailureVisible)
   }
   check(doc.base, '"base"', ['id'], new Set())
   check(doc.run_branch, '"run_branch"', ['id', 'base'], new Set())
   const earlier = new Set<string>()
+  /** The nodes that run together with the one being checked: none of them can refer to another. */
+  let group: { name: unknown, ids: string[] } | undefined
   for (const node of doc.nodes as Raw[]) {
+    if (group !== undefined && group.name !== node.together) {
+      for (const id of group.ids) earlier.add(id)
+      group = undefined
+    }
     if ('nodes' in node) {
       const label = `node "${node.id}"`
       addCaller(node, earlier)
@@ -524,6 +702,9 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
       check(node.when, label, RUN_FIELDS, earlier)
       check(node.for_each, label, RUN_FIELDS, earlier)
+      // A list read again comes from running its node once more, which a for-each can't do.
+      const source = typeof node.for_each === 'string' ? (doc.nodes as Raw[]).find((other) => other.id === readReferences(node.for_each as string)[0]?.[0]) : undefined
+      if (node.reread === true && source !== undefined && 'nodes' in source) errors.push(`${label}: reread needs for_each to name a node's output, not a for-each's`)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
       for (const child of flattenLockBlocks(node.nodes as Raw[])) {
@@ -534,10 +715,15 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       }
     } else {
       checkNodeTemplates(node, `node "${node.id}"`, earlier)
+      if (node.kind === 'changes' && typeof node.gaps === 'string' && !(earlier.has(node.gaps) && gapAsks.has(node.gaps))) {
+        errors.push(`node "${node.id}": gaps "${node.gaps}" must name an earlier top-level ask with kind gaps`)
+      }
       addCaller(node, earlier)
-      earlier.add(node.id as string)
+      if (node.together === undefined) earlier.add(node.id as string)
+      else (group ??= { name: node.together, ids: [] }).ids.push(node.id as string)
     }
   }
+  for (const id of group?.ids ?? []) earlier.add(id)
   // A handler runs in its caller's context, so its templates must resolve there, for every caller.
   // A handler no node calls yet is checked as if the last top-level node called it.
   for (const handler of (doc.handlers ?? []) as Raw[]) {
@@ -564,4 +750,25 @@ function checkDuration(value: unknown, label: string, errors: string[]): void {
   if (typeof value !== 'string' || parseDuration(value) === null) {
     errors.push(`${label}: timeout must be a duration like 30s, 45m or 2h, got "${value}"`)
   }
+}
+
+/**
+ * A gate as it runs in this worktree: with the repo's own checks where it has the gate's `checks_file`,
+ * read there each time, and otherwise with those of the flow.
+ */
+export function readGate(name: string, gate: Gate, worktree: string): { ok: true, gate: Gate } | { ok: false, error: string } {
+  const path = gate.checks_file === undefined ? undefined : resolve(worktree, gate.checks_file)
+  if (path === undefined || !existsSync(path)) return { ok: true, gate }
+  const refuse = (error: string): { ok: false, error: string } => ({ ok: false, error: `${gate.checks_file}: ${error}` })
+  let file: { checks?: unknown }
+  try {
+    file = JSON.parse(readFileSync(path, 'utf8')) as typeof file
+  } catch (err) {
+    return refuse(`not valid JSON: ${(err as Error).message}`)
+  }
+  if (!Array.isArray(file?.checks) || !file.checks.length) return refuse('needs a list of "checks"')
+  const own = { ...gate, checks: file.checks as CheckOrGroup[] }
+  // The rules of a gate in a flow file hold for one in a repo's file too.
+  const checked = parseFlow(JSON.stringify({ gates: { [name]: own }, nodes: [] }), path)
+  return checked.ok ? { ok: true, gate: own } : refuse(checked.errors.join('; '))
 }
