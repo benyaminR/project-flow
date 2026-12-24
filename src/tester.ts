@@ -26,6 +26,8 @@ export interface TesterOutcomes {
 /** One approved test path, as the plan has it. */
 export interface TestPath {
   id: string, title: string, needs: string, steps: { do: string, see: string }[], missing?: string[], changed?: boolean
+  /** What the user already decided about its screens, such as a difference from the design to keep: never a mismatch. */
+  decided?: string[]
 }
 
 export type StepResult = 'passed' | 'mismatch' | 'not-tested'
@@ -109,6 +111,10 @@ The commands run from the repo root in this order: \`build\`, \`backend\`, \`rea
 installs the dependencies for all of them, and test data that has to be there before the backend starts
 is filled in at the start of the \`backend\` command, with \`seed\` null.
 
+Every test path starts from the same test data: before each one, the backend is stopped, and \`backend\`,
+\`ready\` and \`seed\` run again. So together they put the test data back as the test setup describes it,
+whatever the path before changed or deleted, such as with a command that empties the database first.
+
 Never turn code signing off in the build command, such as with \`CODE_SIGNING_ALLOWED=NO\`: a build for
 the simulator needs no certificate, and without its signature the app is refused the keychain.`
 
@@ -125,9 +131,13 @@ selection. Do not close the app, stop the recording or stop the daemon: the orch
 
 Test path "${path.title}". It needs: ${path.needs}
 
+The app is freshly installed, and the test data is as the test setup describes it: nothing an earlier test
+path did is left. Bring the app to what the path needs first, such as by logging in, then begin step 1.
+
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${designs.length ? `The designs to compare the screens with, by layout and words:\n${designs.map((d) => `- ${d}`).join('\n')}` : 'There is no design: check only whether things work.'}
+${path.decided?.length ? `The user already decided this. Where the app is as they decided, it is right, whatever the design or a
+step says, and it is not a mismatch; where it is not as they decided, it is one:\n${path.decided.map((d) => `- ${d}`).join('\n')}\n\n` : ''}${designs.length ? `The designs to compare the screens with, by layout and words:\n${designs.map((d) => `- ${d}`).join('\n')}` : 'There is no design: check only whether things work.'}
 
 Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (also in $${TEST_DIR_ENV}):
 
@@ -229,12 +239,51 @@ export async function runTester(
     cleanUp('agent-device', ['daemon', 'stop', '--clean'], env)
   }
 
+  /** Starts the backend, waits until it is ready, and fills in the test data; says why when it can't, else null. */
+  async function fillTestData(app: StartApp): Promise<string | null> {
+    if (app.backend) {
+      // It runs until the test path is walked, in its own process group.
+      event('start', `backend · $ ${app.backend}`)
+      const stop = new AbortController()
+      const started = tool('sh', ['-c', app.backend], { signal: stop.signal })
+      backend = { run: started, stop }
+      let hasEnded = false
+      void started.then(() => { hasEnded = true })
+      const deadline = Date.now() + BACKEND_READY_MS
+      for (;;) {
+        if (run.stopSignal.aborted) return 'the run was stopped'
+        if (hasEnded) return `the backend stopped before it was ready: ${readLastLines((await started).combined, 5)}`
+        if (!app.ready || (await tool('sh', ['-c', app.ready], { timeoutMs: READY_CHECK_MS })).exitCode === 0) break
+        if (Date.now() > deadline) return `the backend was not ready after ${BACKEND_READY_MS / 1000} s`
+        await new Promise((r) => setTimeout(r, 500))
+      }
+    }
+    if (!app.seed) return null
+    const seeded = await tool('sh', ['-c', app.seed], { timeoutMs: sessionTimeoutMs() })
+    return seeded.exitCode === 0 ? null : `filling in the test data failed: ${readLastLines(seeded.combined, 5)}`
+  }
+
+  async function stopBackend(): Promise<void> {
+    backend?.stop.abort()
+    await backend?.run
+    backend = undefined
+  }
+
+  /** Puts the test data back and installs the app anew, for the next test path; says why when it can't, else null. */
+  async function resetForNextPath(app: StartApp, file: string, id: string): Promise<string | null> {
+    await stopBackend()
+    const filled = await fillTestData(app)
+    if (filled !== null || run.stopSignal.aborted) return filled
+    await tool('xcrun', ['simctl', 'uninstall', id, app.bundle])
+    const installed = await tool('xcrun', ['simctl', 'install', id, file])
+    return installed.exitCode === 0 ? null : `the app could not be installed again: ${readLastLines(installed.combined, 5)}`
+  }
+
   // A worktree of the run branch as it is, so that what the build makes never reaches the run branch.
   const appDir = join(dir, 'app')
   const simulatorName = `${NAMES.product} ${state.id}`
   let udid: string | undefined
-  let backendRun: Promise<CommandResult> | undefined
-  const backendStop = new AbortController()
+  let backend: { run: Promise<CommandResult>, stop: AbortController } | undefined
   const reports: PathReport[] = []
   try {
     // What an earlier attempt killed with the orchestrator left behind: its worktree and its simulator.
@@ -281,27 +330,9 @@ export async function runTester(
     const built = await tool('sh', ['-c', build], { timeoutMs: sessionTimeoutMs() })
     if (run.stopSignal.aborted) return interrupt()
     if (built.exitCode !== 0) return finish(notTestedAll(paths, `the Release build failed: ${readLastLines(built.combined, 5)}`))
-    if (start.app.backend) {
-      // It runs until the last path is walked, in its own process group, and is stopped with it.
-      const backend = start.app.backend
-      event('start', `backend · $ ${backend}`)
-      backendRun = tool('sh', ['-c', backend], { signal: backendStop.signal })
-      let hasEnded = false
-      void backendRun.then(() => { hasEnded = true })
-      const deadline = Date.now() + BACKEND_READY_MS
-      for (;;) {
-        if (run.stopSignal.aborted) return interrupt()
-        if (hasEnded) return finish(notTestedAll(paths, `the backend stopped before it was ready: ${readLastLines((await backendRun).combined, 5)}`))
-        if (!start.app.ready || (await tool('sh', ['-c', start.app.ready], { timeoutMs: READY_CHECK_MS })).exitCode === 0) break
-        if (Date.now() > deadline) return finish(notTestedAll(paths, `the backend was not ready after ${BACKEND_READY_MS / 1000} s`))
-        await new Promise((r) => setTimeout(r, 500))
-      }
-    }
-    if (start.app.seed) {
-      const seeded = await tool('sh', ['-c', start.app.seed], { timeoutMs: sessionTimeoutMs() })
-      if (run.stopSignal.aborted) return interrupt()
-      if (seeded.exitCode !== 0) return finish(notTestedAll(paths, `filling in the test data failed: ${readLastLines(seeded.combined, 5)}`))
-    }
+    const filled = await fillTestData(start.app)
+    if (run.stopSignal.aborted) return interrupt()
+    if (filled !== null) return finish(notTestedAll(paths, filled))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
     const installed = await tool('xcrun', ['simctl', 'install', udid, app])
     if (run.stopSignal.aborted) return interrupt()
@@ -334,12 +365,22 @@ export async function runTester(
 
     // ---- The test paths, one session each, never beyond its path.
     const designs = readDesigns(node, scope)
+    let isWalked = false
     for (const [i, path] of paths.entries()) {
       if (run.stopSignal.aborted) return interrupt()
       // The paths walked so far can be watched while the rest are walked.
       writeReport({ paths: reports, to_come: paths.slice(i).map(({ id, title }) => ({ id, title })) })
       if (path.missing?.length) {
         reports.push(notTested(path, `it needs ${path.missing.join(', ')}, which the test setup doesn't have`))
+        event('fail', `test path ${i + 1} · ${path.title} · not tested`)
+        continue
+      }
+      // What the path before changed, in the test data and on the phone, never reaches this one.
+      const notReset = isWalked ? await resetForNextPath(start.app, app, udid) : null
+      if (run.stopSignal.aborted) return interrupt()
+      isWalked = true
+      if (notReset !== null) {
+        reports.push(notTested(path, `the test data could not be put back: ${notReset}`))
         event('fail', `test path ${i + 1} · ${path.title} · not tested`)
         continue
       }
@@ -394,8 +435,7 @@ export async function runTester(
     }
     return finish(reports)
   } finally {
-    backendStop.abort()
-    await backendRun
+    await stopBackend()
     if (udid !== undefined) {
       cleanUp('xcrun', ['simctl', 'shutdown', udid])
       cleanUp('xcrun', ['simctl', 'delete', udid])
