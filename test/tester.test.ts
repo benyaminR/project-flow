@@ -181,6 +181,60 @@ test('the backend the test setup names runs while the paths are walked, with its
   assert.equal(isAlive(Number(readFileSync(join(d, 'backend.pid'), 'utf8'))), false)
 })
 
+test('every test path starts from the same test data and a fresh app: what the path before changed is gone', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  const search = { id: 'search', title: 'Search orders', needs: 'Two orders.', steps: [{ do: 'Type 42', see: 'Order 42' }] }
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH, search] })
+  // The backend's own command fills in the data it starts with; the seed adds to it once it is ready.
+  const start = { ...JSON.parse(startApp(repo)), backend: `echo orders > ${d}/data; echo $$ >> ${d}/backends; exec sleep 600`, ready: `test -s ${d}/data`, seed: `echo customer >> ${d}/data` }
+  const walks = (steps: number, name: string): { run: string } => ({ run: `cat ${d}/data > ${d}/seen-${name}; rm ${d}/data; ${passesEveryStep(steps).run}` })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), walks(2, 'export'), walks(1, 'search')] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+  assert.equal(readFileSync(join(d, 'seen-export'), 'utf8'), 'orders\ncustomer\n')
+  assert.equal(readFileSync(join(d, 'seen-search'), 'utf8'), 'orders\ncustomer\n')
+  // One backend at a time, each stopped before the next, and none left.
+  const backends = readFileSync(join(d, 'backends'), 'utf8').trim().split('\n').map(Number)
+  assert.equal(backends.length, 2)
+  assert.deepEqual(backends.map(isAlive), [false, false])
+  const calls = repo.simulatorCalls('xcrun')
+  assert.equal(calls.filter((c) => c === 'simctl uninstall FAKE-UDID com.example.shop').length, 1)
+  assert.equal(calls.filter((c) => c.startsWith('simctl install FAKE-UDID ')).length, 2)
+})
+
+test('test data that can\'t be put back leaves only that path not tested, with the reason, and the next one is tried', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  const path = (id: string): unknown => ({ id, title: id, needs: 'Nothing.', steps: [{ do: 'Look', see: 'It' }] })
+  writeTesterFlow(repo, { test_paths: [path('one'), path('two'), path('three')] })
+  // The second time it fills in the data, it fails.
+  const start = { ...JSON.parse(startApp(repo)), seed: `echo x >> ${d}/seeds; [ "$(wc -l < ${d}/seeds)" -ne 2 ] || { echo database-is-locked >&2; exit 1; }` }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(1)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const report = readTestReport(repo)
+  assert.deepEqual(report.paths.map((p) => p.result), ['passed', 'not-tested', 'passed'])
+  assert.match(report.paths[1].not_tested_because!, /the test data could not be put back: filling in the test data failed: database-is-locked/)
+})
+
+test('what the user already decided about a path\'s screens reaches its session, and a mismatch names the decided gap it goes against', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [{ ...EXPORT_PATH, decided: [{ number: 13, text: 'The tab bar disappears on inner screens: Leave it as it is' }] }] })
+  const still = { step: 1, kind: 'differs-from-design', expected: 'Rings', seen: 'Bars' }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), writesInTestFolder('report.json', JSON.stringify({ steps: [{ step: 1, result: 'passed' }, { step: 2, result: 'passed' }], mismatches: [{ ...still, gap: 13 }, { ...still, gap: 99 }] }))] })
+
+  assert.equal(repo.cli('start', 'tests').code, 0)
+
+  assert.match(repo.claudeSessions()[1].prompt, /The user already decided this,[^]*- 13: The tab bar disappears on inner screens: Leave it as it is/)
+  assert.deepEqual(readTestReport(repo).paths[0].mismatches.map((m) => m.gap), ['13', undefined], 'only a gap the user decided is named')
+})
+
 test('only one run tests at a time on a Mac: the next one waits until the tester is free', async () => {
   const repo = newTesterRepo()
   writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })

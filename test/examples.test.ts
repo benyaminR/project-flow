@@ -689,7 +689,11 @@ if (/^Find the commands/.test(kind)) {
     console.log('Walked.')
     process.exit(0)
   }
-  const report = /Export your orders/.test(prompt)
+  // Walked again after the changes, the export works, unless $HOME/still-wrong says otherwise.
+  const isAgain = /The user already decided this/.test(prompt)
+  const still = { step: 1, kind: 'does-not-work', expected: 'One charge', seen: 'Two charges', gap: 1 }
+  const report = isAgain ? { steps: [{ step: 1, result: existsSync(h + '/still-wrong') ? 'mismatch' : 'passed', retried: false, started_at: startedAt }], mismatches: existsSync(h + '/still-wrong') && /Export your orders/.test(prompt) ? [still] : [] }
+    : /Export your orders/.test(prompt)
     ? { steps: [{ step: 1, result: 'mismatch', retried: true, started_at: startedAt }], mismatches: [{ step: 1, kind: 'does-not-work', expected: 'A CSV file with two rows', seen: 'An empty CSV file', screenshot: 'export.png' }] }
     : { steps: [{ step: 1, result: 'not-tested', retried: false, not_tested_because: 'the simulator lost its network' }], mismatches: [] }
   writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/report.json', JSON.stringify(report))
@@ -701,7 +705,9 @@ if (/^Find the commands/.test(kind)) {
   writeFileSync(prompt.match(/\`([^\`]*findings\\.md)\`/)[1], '## Minor points\\n\\nNone.\\n')
   // With $HOME/design-gap, the tester's heading that differs from the design is the gap, its screenshot the evidence.
   const screenshot = existsSync(h + '/design-gap') && prompt.match(/"screenshot":"([^"]*heading\\.png)"/)[1]
-  const stoneGap = GAP
+  // With $HOME/gap-seen, the tester saw the gap; with $HOME/strong-gap, the architecture review found it.
+  const stoneGap = { ...GAP, ...existsSync(h + '/gap-seen') && { mismatches: [{ path: 'export', step: 1 }] },
+    ...existsSync(h + '/strong-gap') && { architecture: { before: 'flowchart LR\\n  a["Orders"] --> b["Payments"]', after: 'flowchart LR\\n  a["Orders"] --> c["Checkout"] --> b["Payments"]' } } }
   const gap = screenshot ? { ...stoneGap, title: 'The orders have the wrong heading', summary: 'The heading says Orders, not Your orders.', evidence: [{ file: screenshot, line: 1, quote: 'Export your orders: expected Your orders, seen Orders' }] } : stoneGap
   console.log('<questions>\\n' + JSON.stringify([gap]) + '\\n</questions>')
 } else if (/^Describe the change/.test(kind)) {
@@ -1024,13 +1030,13 @@ test('in the guided flow, the PR lists every test path with its result, each unf
   const body = prs[0].body
   const evidence = body.slice(body.indexOf('## Evidence'), body.indexOf('## To do'))
   const exported = pathFold(evidence, 'Export your orders')
-  assert.match(exported, /^<details><summary>Export your orders: a mismatch<\/summary>/)
+  assert.match(exported, /^<details><summary>Export your orders: ❌ 1 thing doesn't work<\/summary>/)
   // The copy for the PR is uploaded, never the original, and plays where the description named it.
   assert.match(exported, /\n\nhttps:\/\/github\.com\/user-attachments\/assets\/path-1\.mp4\n\n/)
   assert.match(uploads!['path-1.mp4'], /^copy of .*\/tests\/test-1\/path-1\/video\.mp4/)
-  assert.match(exported, /1\. `0:0[34]` Open Orders, then tap Export: a mismatch, on the second try/)
+  assert.match(exported, /1\. `0:0[34]` Open Orders, then tap Export: doesn't work, on the second try\n {3}- \*\*❌ Doesn't work\*\*\n {5}- \*\*Expected:\*\* A CSV file with two rows\n {5}- \*\*Seen:\*\* An empty CSV file/)
   const empty = pathFold(evidence, 'Export without orders')
-  assert.match(empty, /^<details><summary>Export without orders: not tested<\/summary>/)
+  assert.match(empty, /^<details><summary>Export without orders: ⚪ not tested<\/summary>/)
   assert.match(empty, /1\. Open Orders: not tested, because the simulator lost its network/)
   assert.ok(existsSync(join(repo.runHome(GUIDED_RUN), 'tests', 'test-1', 'path-1', 'video.mp4')), 'the original stays in the run home')
 })
@@ -1455,4 +1461,63 @@ test('checks that can\'t be read are refused with why, before anything reaches t
     assert.match(r.stderr, why)
   }
   assert.equal(existsSync(join(home, 'checks.json')), false)
+})
+
+/** A guided run that made the one change its gap asked for, with the files in $HOME that steer the fake agents. */
+function guidedRunWithAChange(...files: string[]): TestRepo {
+  const repo = guidedRepo()
+  for (const file of files) writeFileSync(join(repo.home, file), '')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+  assert.match(github(repo).prs[0].body, /^\*\*Not ready to merge: 1 gap needs your decision/)
+  answerGuided(repo, 'decide-1', { answers: ['Ignore the second tap'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  return repo
+}
+
+const readMergeApproval = (repo: TestRepo) => JSON.parse(repo.runFile(GUIDED_RUN, 'questions/run/merge_approval-1.json')).questions[0].changes
+
+test('in the guided flow, the changes are reviewed and the app is walked again before the merge approval, and the PR says how it stands now', { timeout: 180_000 }, () => {
+  const repo = guidedRunWithAChange('gap-seen')
+
+  const review = repo.claudeSessions().find((s) => /^Review and fix the changes made/.test(s.prompt))!
+  assert.match(review.prompt, /git diff [0-9a-f]{40}\.\.\.HEAD/)
+  assert.match(review.prompt, /Ignore the second tap/)
+  const again = repo.claudeSessions().filter((s) => /^Walk one test path/.test(s.prompt) && /The user already decided this/.test(s.prompt))
+  assert.equal(again.length, 2, 'the review named no test paths, so all are walked again')
+  assert.match(again[0].prompt, /- 1: Customers can be charged twice: Ignore the second tap/)
+  const changes = readMergeApproval(repo)
+  assert.equal(changes.made[0].inApp.result, 'works')
+  assert.deepEqual([changes.retest.passed, changes.retest.total], [2, 2])
+  const { body, isDraft } = github(repo).prs[0]
+  assert.equal(isDraft, false)
+  assert.match(body, /^\*\*Ready to merge: every gap is decided, and the changes are made and checked\.\*\*/)
+  assert.ok(body.indexOf('## After your decisions') < body.indexOf('## Evidence'), body)
+  assert.match(body, /2 of 2 test paths walked again passed/)
+  assert.match(body, /\*\*Fixed:\*\* Ignore the second tap/)
+})
+
+test('in the guided flow, a change that still doesn\'t work in the app is not Fixed: the merge approval and the PR say what was seen', { timeout: 180_000 }, () => {
+  const repo = guidedRunWithAChange('gap-seen', 'still-wrong')
+
+  assert.deepEqual(readMergeApproval(repo).made[0].inApp, { result: 'mismatch', text: 'Export your orders, step 1. Expected: One charge Seen: Two charges' })
+  const { body } = github(repo).prs[0]
+  assert.match(body, /^\*\*Not ready to merge: after the changes, the app still shows 1 thing that isn't right\.\*\*/)
+  assert.match(body, /\(gap 1\)\n +- \*\*Expected:\*\* One charge\n +- \*\*Seen:\*\* Two charges/)
+  assert.doesNotMatch(body, /\*\*Fixed:\*\*/)
+  assert.match(body, /\*\*Decision:\*\* Ignore the second tap/)
+})
+
+test('in the guided flow, a gap from a Strong architecture finding says so in the PR, with its drawings before and after', { timeout: 180_000 }, () => {
+  const repo = guidedRepo()
+  writeFileSync(join(repo.home, 'strong-gap'), '')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+
+  const { body } = github(repo).prs[0]
+  assert.match(body, /Customers can be charged twice[^\n]*`Strong architecture finding`/)
+  assert.match(body, /\*\*Today\*\*\n\n {2}```mermaid\n {2}flowchart LR\n[^]*\*\*After the change\*\*\n\n {2}```mermaid\n[^]*Checkout/)
 })

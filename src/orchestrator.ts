@@ -17,7 +17,7 @@ import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOp
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
-import { runTester } from './tester.ts'
+import { runTester, type TestReport } from './tester.ts'
 import { isShipped } from './shipped.ts'
 
 export interface RunResult { state: RunState, runHome: string, elapsedMs: number }
@@ -1354,7 +1354,7 @@ function changeDecisions(run: RunContext, node: AskNode, caller: Caller, decisio
   const now = decisions as (string | string[] | null)[]
   const changed = gaps.questions.flatMap((q, i) => formatAnswer(now[i]) === formatAnswer(gaps.decisions[i]) ? [] : [`- ${q.title}: ${formatAnswer(now[i])}`])
   // What the merge approval showed as made is Fixed on the PR, until its decision changes.
-  const made = new Set(buildWork(gaps.questions, gaps.decisions).map((w) => String(w.number)))
+  const made = listFixed(buildChanges(run, node, caller, gaps))
   const fixed = new Set(gaps.questions.flatMap((q, i) => {
     const number = String(q.number ?? i + 1)
     return made.has(number) && formatAnswer(now[i]) === formatAnswer(gaps.decisions[i]) ? [number] : []
@@ -1384,15 +1384,22 @@ function buildWork(questions: Question[], answers: (string | string[] | null)[])
 
 /** What the merge approval shows: each change made, the gaps left as they are, and those without a decision. */
 interface Changes {
-  made: { number: number | string, title: string, decision: string, before: string[], after: string[] | null, checked: string | null, code: string | null }[]
+  made: { number: number | string, title: string, decision: string, before: string[], after: string[] | null, checked: string | null, code: string | null, inApp: SeenInApp | null }[]
   left: { number: number | string, title: string, decision: string }[]
   undecided: { number: number | string, title: string }[]
   /** Every gap as it was asked, with its decision as it stands now, so that one can be decided or changed here. */
   gaps: Question[]
   decisions: (string | string[] | null)[]
+  /** What the tester saw when it walked the test paths again after the changes; null when it didn't. */
+  retest: Retest | null
 }
 
-/** The gaps of the ask a merge approval (`kind: changes`) names, as they were asked, with the decisions as they stand now. */
+/** How one gap's change looked in the app after the changes; null for a gap the tester never saw, or without a second walk. */
+interface SeenInApp { result: 'works' | 'mismatch' | 'not-tested', text: string }
+
+/** The second walk: how many of its test paths passed, and what it saw that belongs to no decided gap. */
+interface Retest { node: string, passed: number, total: number, others: { path: string, step: number, expected: string, seen: string }[], notWalked: string | null }
+
 /** The gaps of an ask of gaps: where its question is, the gaps as they were asked, and the decisions as they stand now. */
 interface Gaps { id: string, questions: Question[], decisions: (string | string[] | null)[] }
 
@@ -1409,10 +1416,11 @@ function readGaps(run: RunContext, node: AskNode, caller: Caller): Gaps {
  * before and after and how it was checked, as the session that made the changes says under a heading
  * with the gap's number.
  */
-function buildChanges(node: AskNode, caller: Caller, { questions, decisions }: Gaps, code: string | null = null): Changes {
+function buildChanges(run: RunContext, node: AskNode, caller: Caller, { questions, decisions }: Gaps, code: string | null = null): Changes {
+  const retested = readRetest(run, node, caller)
   const work = new Set(buildWork(questions, decisions).map((w) => String(w.number)))
   const checked = readSections(caller.nodes[node.retry_from!].output ?? '')
-  const changes: Changes = { made: [], left: [], undecided: [], gaps: questions, decisions }
+  const changes: Changes = { made: [], left: [], undecided: [], gaps: questions, decisions, retest: retested?.retest ?? null }
   questions.forEach((q, i) => {
     const number = (q.number ?? i + 1) as number | string
     const decision = decisions[i] ?? null
@@ -1422,10 +1430,47 @@ function buildChanges(node: AskNode, caller: Caller, { questions, decisions }: G
     const option = ((Array.isArray(q.options) ? q.options : []) as { label: string, diagram?: string[] }[]).find((o) => o.label === text)
     changes.made.push({
       number, title: q.title, decision: text, before: Array.isArray(q.diagram) ? q.diagram as string[] : [], after: option?.diagram ?? null,
-      checked: checked.get(String(number)) ?? null, code,
+      checked: checked.get(String(number)) ?? null, code, inApp: retested === null ? null : findInApp(retested.report, retested.retest, String(number), q),
     })
   })
   return changes
+}
+
+/**
+ * The test report of the walk after the changes: of the test node between the gaps' ask and the merge
+ * approval. Null when the flow has none, or when nothing was changed and so nothing walked again.
+ */
+function readRetest(run: RunContext, node: AskNode, caller: Caller): { report: TestReport, retest: Retest } | null {
+  const nodes = run.flow.nodes
+  const tester = nodes.slice(nodes.findIndex((n) => n.id === node.gaps) + 1, nodes.findIndex((n) => n.id === node.id)).find((n) => 'test' in n)
+  const testerState = tester === undefined ? undefined : caller.nodes[tester.id]
+  if (tester === undefined || testerState === undefined || caller.nodes[node.gaps!].needsWork !== true) return null
+  const report: TestReport = testerState.status === 'done' ? JSON.parse(testerState.output ?? '{"paths":[]}') as TestReport : { paths: [] }
+  const others = report.paths.flatMap((p) => p.mismatches.filter((m) => m.gap === undefined).map((m) => ({ path: p.title, step: m.step, expected: m.expected, seen: m.seen })))
+  const notWalked = testerState.status === 'done' ? null : testerState.status === 'skipped' ? 'No test path covers the changes.' : `The tester failed: ${testerState.failure ?? testerState.status}`
+  return { report, retest: { node: tester.id, passed: report.paths.filter((p) => p.result === 'passed').length, total: report.paths.length, others, notWalked } }
+}
+
+/**
+ * How a changed gap looked on the walk after the changes. A gap the tester saw before names its test
+ * paths and steps; one that no tester saw has only its tests to go by, unless a mismatch names it now.
+ */
+function findInApp(report: TestReport, retest: Retest, number: string, gap: Question): SeenInApp | null {
+  const mismatches = report.paths.flatMap((p) => p.mismatches.map((m) => ({ ...m, path: p })))
+  const named = (Array.isArray(gap.mismatches) ? gap.mismatches : []) as { path: string, step: number }[]
+  const isNamed = (path: string, step: number): boolean => named.some((n) => n.path === path && Number(n.step) === step)
+  const still = mismatches.find((m) => m.gap === number) ?? mismatches.find((m) => m.gap === undefined && m.kind === 'does-not-work' && isNamed(m.path.id, m.step))
+  if (still !== undefined) return { result: 'mismatch', text: `${still.path.title}, step ${still.step}. Expected: ${still.expected} Seen: ${still.seen}` }
+  if (!named.length) return null
+  const steps = report.paths.flatMap((p) => p.steps.filter((s) => isNamed(p.id, s.step)).map((s) => ({ ...s, path: p })))
+  const seen = steps.find((s) => s.result !== 'not-tested')
+  if (seen !== undefined) return { result: 'works', text: `${seen.path.title}, step ${seen.step}` }
+  return { result: 'not-tested', text: steps[0]?.not_tested_because ?? retest.notWalked ?? 'Its test path was not walked again.' }
+}
+
+/** The gaps that say Fixed on the PR checklist: changed, and not seen to be otherwise, or not seen at all, in the app. */
+function listFixed(changes: Changes): Set<string> {
+  return new Set(changes.made.filter((m) => m.inApp === null || m.inApp.result === 'works').map((m) => String(m.number)))
 }
 
 /**
@@ -1435,12 +1480,11 @@ function buildChanges(node: AskNode, caller: Caller, { questions, decisions }: G
 async function askMergeApproval(run: RunContext, node: AskNode, caller: Caller): Promise<Changes> {
   const gaps = readGaps(run, node, caller)
   const gapsNode = run.flow.nodes.find((n) => n.id === node.gaps) as AskNode
-  if (gapsNode.pr_checklist !== true) return buildChanges(node, caller, gaps)
+  if (gapsNode.pr_checklist !== true) return buildChanges(run, node, caller, gaps)
   const target = buildPrTarget(run.state)
   const url = await readPrUrl(target, process.env)
-  const changes = buildChanges(node, caller, gaps, url === null ? null : `${url}/files`)
-  const fixed = new Set(changes.made.map((m) => String(m.number)))
-  keepChecklist(run.runHome, gaps.id, target, markFixed(buildChecklistGaps(gaps.questions, gaps.decisions), fixed), process.env)
+  const changes = buildChanges(run, node, caller, gaps, url === null ? null : `${url}/files`)
+  keepChecklist(run.runHome, gaps.id, target, markFixed(buildChecklistGaps(gaps.questions, gaps.decisions), listFixed(changes)), process.env)
   return changes
 }
 

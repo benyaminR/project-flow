@@ -62,6 +62,7 @@ struct GapsView: View {
   @ViewBuilder private func gap(_ g: AskedQuestion) -> some View {
     if let tag = g.label { Text(tag.prefix(1).uppercased() + tag.dropFirst()).font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2)
       .background((tag.lowercased().contains("before") ? Color.orange : Color.secondary).opacity(0.15), in: .capsule) }
+    if g.architecture != nil { Text("Strong architecture finding").font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2).background(Color.purple.opacity(0.15), in: .capsule) }
     Text(g.title).font(.system(size: 23, weight: .semibold))
     Text(markdown(g.question))
     if let m = g.mismatch { GapMismatchView(mismatch: m) { showTester(m) }.id("\(at)") }
@@ -208,3 +209,6 @@ struct GapsView: View {
     helper.answer(repo: repo, run: run, question: open.id, answers: answers, comment: nil)
   }
 }
+
+/** How the code is built today and how it would be, as `mermaid` drawings; the pull request draws them. */
+struct ArchitectureDrawings: Decodable, Equatable { let before, after: String? }

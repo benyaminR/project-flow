@@ -45,6 +45,11 @@ gates:
   full:
     checks_file: *checks_file
     checks: *checks
+  # Mutation testing: small mistakes are put into the code, and the tests have to notice enough of them.
+  # Only for a repo with a `mutation` script, such as a new app's (guided/stack.md).
+  mutation:
+    checks:
+      - { id: mutation, run: "npm run mutation", timeout: 2h }
 
 handlers:
   - id: conflict
@@ -301,6 +306,29 @@ nodes:
       else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
       fi
 
+  # Mutation testing, once over the whole run branch: where the tests notice too few mistakes, one session
+  # writes the tests that are missing, until the repo's own bar is met.
+  - id: weak_tests
+    label: Test the tests
+    description: "Puts small mistakes into the code and looks whether your tests notice them. Skipped when the project has no mutation testing."
+    shell: 'node "{{flow.dir}}/../scripts/guided/find-weak-tests.mjs" "{{run.home}}/weak-tests.md"'
+    timeout: 2h
+  - id: strengthen_tests
+    label: Stronger tests
+    description: "Writes the tests that were missing. Not needed when the tests notice enough mistakes."
+    agent: guided/strengthen-tests.md
+    when: "{{weak_tests.output}}"
+    max_runs: 4
+    timeout: 90m
+  - id: strengthen_gate
+    gate: full
+    when: "{{weak_tests.output}}"
+    retry_from: strengthen_tests
+  - id: mutation_gate
+    gate: mutation
+    when: "{{weak_tests.output}}"
+    retry_from: strengthen_tests
+
   # The two reviews and the tester only read the run branch, so they work at the same time.
   - id: spec_review
     together: reviews
@@ -371,19 +399,63 @@ nodes:
     pr_checklist: true
     ask: "{{check_findings.output}}"
 
+  # The changes get what every issue got: the gate, a review that fixes what it finds, and the real app.
+  - id: pre_changes                          # where the changes begin, also after they were sent back
+    shell: "git rev-parse HEAD"
   - id: changes
     label: Make changes
-    description: "Makes the fixes you asked for and runs every check again."
+    description: "Makes the fixes you asked for, one at a time."
     agent: guided/changes.md
     when: "{{decide.needs_work}}"
     max_runs: 3
     timeout: 90m
   - id: changes_gate
+    label: Run the checks
+    description: "Runs every check on the changes. A failure goes back to the session that made them."
     gate: full
     when: "{{decide.needs_work}}"
     retry_from: changes
-  - id: push_changes                         # push, and the PR leaves draft
+  - id: review_changes
+    label: Review the changes
+    description: "Reads every change against what you decided, and fixes what is wrong or not tested well."
+    agent: guided/review-changes.md
+    when: "{{decide.needs_work}}"
+    max_runs: 3
+  - id: review_changes_gate
+    gate: full
+    when: "{{decide.needs_work}}"
+    retry_from: review_changes
+  - id: has_mutation
+    shell: '[ "{{decide.needs_work}}" = true ] && node "{{flow.dir}}/../scripts/guided/has-mutation.mjs" || echo false'
+  - id: changes_mutation_gate
+    gate: mutation
+    when: "{{has_mutation.output}}"
+    retry_from: review_changes
+  # The test paths the changes can show on are walked again, on video, by a tester that knows what you decided.
+  - id: pick_retest
+    shell: 'node "{{flow.dir}}/../scripts/guided/pick-retest.mjs" "{{run.home}}/test-paths.json" "{{run.home}}/changed-paths.json" "{{run.home}}/retest.json"'
+    env:
+      GAPS: "{{check_findings.output}}"
+      WORK: "{{decide.work}}"
+      DECISIONS: "{{decide.output}}"
+      TEST_REPORT: "{{test.output}}"
+  - id: retest
+    label: Test the app again
+    description: "Walks the parts of the app the changes touch once more, on video, to see that they now work as you decided."
+    result: test-report
+    test: guided/test.md
+    start_app: guided/start-app.md
+    test_paths: "{{run.home}}/retest.json"
+    design: "{{run.home}}/design.json"
+    when: "{{decide.needs_work}}"
+    continue_on_error: true
+  - id: push_changes                         # push; the PR leaves draft and says how it stands now
     shell: 'node "{{flow.dir}}/../scripts/guided/push-changes.mjs" {{run.branch}}'
+    env:
+      WORK: "{{decide.work}}"
+      DECISIONS: "{{decide.output}}"
+      RETEST: "{{retest.output}}"
+      RETEST_STATUS: "{{retest.status}}"
 
   # Merge brings in what was pushed to the PR and the latest main, runs the full gate again, pushes
   # and merges the PR; if anything fails, you are asked again, with the error.

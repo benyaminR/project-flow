@@ -40,6 +40,8 @@ struct AskedQuestion: Decodable, Equatable {
   let plan: PlanShown?; let planning: Planning?
   /** A gap the tester saw: the mismatch, with its pictures and the second of its video. */
   let mismatch: GapMismatch?
+  /** A gap from an architecture finding rated Strong, with its drawings for the pull request. */
+  let architecture: ArchitectureDrawings?
 }
 
 /** An answer as it was given: your own words or one option, or several picked. */

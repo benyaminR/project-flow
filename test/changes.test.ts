@@ -106,7 +106,7 @@ test('the check shows each change with its diagram before and after and how it w
     made: [{
       number: 1, title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash',
       before: ['project-flow crashes', 'Claude keeps working'], after: ['You open the run', 'Claude is stopped'],
-      checked: 'A test kills the run and sees Claude stopped.', code: null,
+      checked: 'A test kills the run and sees Claude stopped.', code: null, inApp: null,
     }],
     left: [{ number: 2, title: 'Names are hard to change', decision: 'Leave it as it is' }],
     undecided: [{ number: 3, title: 'The docs are out of date' }],
