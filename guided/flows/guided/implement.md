@@ -15,8 +15,10 @@ in your report. If the issue or the spec names a skill to use for this work, use
   motion. Build the look in the app, and never import from a prototype.
 - If the plan changes a screen, its design is listed in `{{run.home}}/design.json`, each screen with
   the page that shows it (`file`), kept in the run home. Build the screens your issue touches to look
-  like it: the design wins on look, the spec on rules. Never copy a design into the repo. A screen
-  whose `file` is `null` is yours to design, in the look of the app today.
+  like it. **The design decides what is on a screen, where, and in which words; the spec and the issue
+  decide how it behaves.** Where the issue describes another layout, build the design's. A part of the
+  design that your issue doesn't name and that another issue builds is that issue's. Never copy a design
+  into the repo. A screen whose `file` is `null` is yours to design, in the look of the app today.
 
 ## How to build it — test first
 

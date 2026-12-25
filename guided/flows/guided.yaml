@@ -153,24 +153,22 @@ nodes:
         can_ask: true
         timeout: 90m
 
+  # How it looks is settled before the plan, so that the spec and its issues are written from the design
+  # you picked and never ask for another layout. The session works out itself which screens are needed, and
+  # asks nothing when none changes, when a design attached at the start or a prototype picked while
+  # planning settles the look, or when the run starts from a spec. Designs live in the run home, never in the repo.
+  - id: design
+    label: Design
+    description: "Works out which screens are needed and settles how they look. With a design attached at the start, it only draws the screens that are missing, to match."
+    agent: guided/design.md
+    can_ask: true
+
   - id: plan                                 # asks until nothing is open, fills in only what is missing; builds nothing
     label: Write the plan
-    description: "Turns your answers into a spec and a list of issues, and works out which has to come first. It asks you when something is still open."
+    description: "Turns your answers and the design into a spec and a list of issues, and works out which has to come first. It asks you when something is still open."
     agent: guided/plan.md
     can_ask: true
     max_runs: 3                              # a plan that can't be shown goes back to it; a No costs nothing
-
-  # When the plan changes a screen, you settle how it looks: attach a design, pick one of three
-  # versions the AI made, or leave it to the agents. Not asked when a design attached at the start or a
-  # prototype picked while planning covers every screen. Designs live in the run home, never in the repo.
-  - id: needs_design
-    shell: 'node "{{flow.dir}}/../scripts/guided/needs-design.mjs" {{run.home}}/plan.json {{run.home}}/design.json'
-  - id: design
-    label: Design
-    description: "Settles how the new screens look. With a design attached at the start, it only draws the screens that are missing, to match."
-    agent: guided/design.md
-    can_ask: true
-    when: "{{needs_design.output}}"
   - id: attach_design                        # the design goes on the plan, and is approved with it
     shell: 'node "{{flow.dir}}/../scripts/guided/attach-design.mjs" {{run.home}}/plan.json {{run.home}}/design.json'
 

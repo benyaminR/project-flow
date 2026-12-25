@@ -32,7 +32,7 @@ What the user attached at the start to show how it should look; `[]` when they a
 
 Each is a `file` kept in the run home, such as a picture, a PDF or a web page, or a `link`. **Look at every
 one before you ask anything**: what it shows about screens, their content and what they do is decided,
-so never ask about it. Never ask how a screen looks when something is attached.
+so never ask about it.
 
 ## How it was planned
 
@@ -53,6 +53,17 @@ and its line in the map's `## Decisions so far`.
 {{read_map.output}}
 ```
 
+## The design
+
+How the screens look, as settled with the user, part by part; or that no screen changes:
+
+```
+{{design.output}}
+```
+
+The pages are listed in `{{run.home}}/design.json`, each screen with the page that shows it (`file`). Open
+them: some draw their content with a script, so look at them in a headless browser, not only at their text.
+
 ## Ask until nothing is open
 
 Use the `grilling` skill to work the plan out with the user: walk down each branch of the design,
@@ -61,8 +72,8 @@ never with a tool.
 
 - **Ask only what changes the product**: what the user gets, what they see, and what is hard to
   change once it is released.
-- **Never ask what is already decided**: by the spec, the file, the link, the grilling or the map
-  above, the code, the repo's
+- **Never ask what is already decided**: by the spec, the file, the link, the grilling, the map
+  or the design above, the code, the repo's
   `GLOSSARY.md`, `CONTEXT.md` or ADRs, or an earlier answer. Look it up instead of asking.
 - Give every question your recommendation and why.
 - **Decide the small things yourself**, and list each one as `decided` in the round, in one short
@@ -108,28 +119,24 @@ test paths with the plan.
 
 ## Screens and their design
 
-8. List the **screens the plan changes** as `screens`, each with a short `id` of your own, its `title`
-   as the app names it, and what changes on it (`change`), in one sentence. A new screen counts. Leave
-   `screens` empty when no screen changes.
-9. **Don't ask how a screen looks**: once the plan is written, the run settles that with the user, from
-   how the app looks today. But a design the user already gave counts, and they are not asked again:
-   a design attached at the start (above), such as an image or a web page in the file or link they started
-   from, or attached to an answer, and a prototype they picked while you planned. Keep each such file
-   in `{{run.home}}/designs/`, where one attached at the start already is, never in the repo; save what a link
-   shows there as a picture or a page. Match each to the screens it shows, and write `{{run.home}}/design.json` with each
-   screen it shows:
+How the screens look is settled already, in the design above: **the spec and the issues you write follow it**.
 
-   ```json
-   { "screens": [{ "id": "orders", "title": "Orders", "file": "{{run.home}}/designs/orders.html", "from": "attached" }] }
-   ```
-
-   `file` is the file's full path in the run home, and `from` is `attached`, or `picked` for a
-   prototype picked while planning. One file may show several
-   screens. Leave out the screens it doesn't show: the run draws them to match, or asks when nothing was
-   attached. A link you can't open, such as one behind a login, is the one thing to ask about: ask for a
-   picture of it, attached to the answer.
-   Keep the screens that are already in `design.json`, unless the user asks for a change to a design:
-   then take that screen out, and the run asks about it again.
+8. List the **screens the plan changes** as `screens`: those of `{{run.home}}/design.json`, with the same `id`
+   and `title`, and what changes on each (`change`), in one sentence. Leave `screens` empty when no screen
+   changes.
+9. **Never write a layout of your own.** Where you say what is on a screen, name what the design shows, in
+   its words, also when an earlier answer or a small thing decided described it differently. A screen left
+   to the agents (`file` is `null`) gets no layout: say what it shows and does.
+10. **Every part of the design belongs to an issue**: go through each screen from top to bottom, and put
+    each part, and what tapping it does, in the acceptance criteria of the issue that builds it, unless
+    that issue existed before the run and stays as it is. A part that needs two issues belongs to the one
+    built last, which waits for the other.
+11. The test paths see what the design shows, too.
+12. **Don't ask how a screen looks.** When an answer of the user, or a change they ask for at the plan,
+    adds or changes a screen, bring the design up to date before you write the plan: draw it to match the
+    others, in a new folder of `{{run.home}}/designs/`, never over an earlier page, and write it to
+    `design.json`, as `{ "id", "title", "file": "<its full path>", "from": "drawn" }`. The user sees it on the
+    plan screen, and approves it with the plan.
 
 ## The test setup
 
