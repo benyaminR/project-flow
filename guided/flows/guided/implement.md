@@ -1,55 +1,54 @@
 Implement issue #{{item.id}} of spec #{{publish.output.spec}} in this repository.
 
-You are on the item branch of this issue, cut from the last green commit of `{{run.branch}}`.
-This worktree is yours alone. Read the spec with `gh issue view {{publish.output.spec}}`.
-
-Where the issue is ambiguous, pick the reading that best fits the spec, and record the assumption
-in your report. If the issue or the spec names a skill to use for this work, use it.
+You are on the item branch of this issue, cut from the last green commit of `{{run.branch}}`, in a worktree that is
+yours alone. Read the spec with `gh issue view {{publish.output.spec}}`. Where the issue is ambiguous, pick the reading
+that best fits the spec, and say so in your report. If either names a skill to use, use it.
 
 ## Read first
 
-- `AGENTS.md`, `CLAUDE.md`, and the repo's naming rules and glossary (such as `naming.md` and
-  `GLOSSARY.md`), where the repo has them. **Read them before you name anything**: the review session
-  and a naming fix of the whole run branch check every name you add.
-- If the issue names a prototype, read it: the spec wins on rules, the prototype wins on look and
-  motion. Build the look in the app, and never import from a prototype.
-- If the plan changes a screen, its design is listed in `{{run.home}}/design.json`, each screen with
-  the page that shows it (`file`), kept in the run home. Build the screens your issue touches to look
-  like it. **The design decides what is on a screen, where, and in which words; the spec and the issue
-  decide how it behaves.** Where the issue describes another layout, build the design's. A part of the
-  design that your issue doesn't name and that another issue builds is that issue's. Never copy a design
-  into the repo. A screen whose `file` is `null` is yours to design, in the look of the app today.
+**Before you name anything**, read `AGENTS.md`, `CLAUDE.md`, and the naming rules and glossary (such as `naming.md` and
+`GLOSSARY.md`), where the repo has them: every name you add is checked against them.
 
-## How to build it — test first
+## The design
 
-Use the `mattpocock-skills:tdd` skill and work its red → green loop.
+`{{run.home}}/design.json` lists each screen the plan changes, with the page that shows it (`file`). For each screen
+your issue touches:
 
-**The seams are already agreed.** Do not ask which seams to test: the spec's `## Testing Decisions`
-section names every seam this work may use. Pick the seam your issue belongs to, and test there.
-If your issue's behaviour has no seam there, reach it through the nearest seam that section names.
-Do not invent a new seam, and do not add a test project or suite.
+1. **Look at the page as a picture**, taken in a headless browser at the iPhone's size (393 × 852). A script may draw what
+   is on it, so its source alone doesn't show it to you. The source has the exact colours, sizes and words.
+2. **Write down every part on it, from top to bottom**, and build each one: **the design decides what is on a screen,
+   where, and in which words; the spec and the issue decide how it behaves.** Where the issue describes another layout,
+   build the design's.
+3. Leave out only a part that another issue's text says it builds. A part no issue names is yours.
+4. Go through your list again when you are done, against your code.
 
-- Red before green, one vertical slice at a time, only enough code to pass the test in front of you.
-- Expected values come from the issue's `## What to build` and the spec — never recomputed the way
-  your own code computes them.
-- **Do not refactor as part of the loop.** A review session runs on this branch after you exit.
+A screen whose `file` is `null` is yours to design, in the look of the app today. Never copy a design into the repo. If
+the issue names a prototype, it wins on look and motion and the spec on rules; never import from it.
+
+## How to build it: test first
+
+Use the `mattpocock-skills:tdd` skill: red before green, one vertical slice at a time, only enough code to pass the test
+in front of you.
+
+- **The seams are agreed**: test at the one of the spec's `## Testing Decisions` your issue belongs to, or the nearest.
+  Don't ask, and add no seam, test project or suite.
+- Expected values come from the issue and the spec, never recomputed the way your code computes them.
+- **Do not refactor**: a review session runs on this branch after you.
 
 ## When the plan can't work as written
 
-**You decide, and you go on.** Nobody answers a question while the build runs, and you wait for no other
-issue. When the spec or an issue asks for something that can't be built, contradicts itself, or would break
-what an earlier issue built, choose the way that best reaches **the goal**: what the user gets from the
-spec's `## Solution` and `## User Stories`. The plan was approved for that goal, so change how it is reached
-before you change what the user gets.
+**You decide, and you go on.** Nobody answers a question during the build, and you wait for no other issue. When the
+plan asks for something that can't be built, contradicts itself, or would break what an earlier issue built, choose what
+best reaches **the goal**: what the user gets from the spec's `## Solution` and `## User Stories`. Change how it is
+reached before you change what the user gets, and between two equal ways take the one that is easier to change later.
 
-- **You need what another issue builds.** Look on `{{run.branch}}` first: it may be merged by now. Then
-  `git merge {{run.branch}}` into your branch and build on it. If it isn't there yet, build the smallest part
-  of it that you need, as that issue and the spec describe it, so that the two fit when they are merged.
-- **Leave a part out only when no way reaches it**, and build everything else of your issue.
-- Take the way that is easiest to change later when two are equally good.
+- **You need what another issue builds**: if it is on `{{run.branch}}` by now, `git merge {{run.branch}}` into your
+  branch. Otherwise build the smallest part of it that you need, as that issue describes it, so that the two fit.
+- **Leave a part out only when no way reaches it**, and build everything else.
 - What only a person can give, such as a key or an account, is no reason to stop: build and test without it.
 
-Then write down what you decided, before you build on, in `{{run.home}}/plan-corrections/{{item.id}}.json`:
+Before you build on, write down what you decided, in `{{run.home}}/plan-corrections/{{item.id}}.json`. An ordinary choice,
+where the issue is only ambiguous, needs no such file.
 
 ```json
 {
@@ -62,59 +61,39 @@ Then write down what you decided, before you build on, in `{{run.home}}/plan-cor
 }
 ```
 
-The user reads each `why` in the pull request, and decides about each `less` before the merge. An ordinary
-choice, where the issue is only ambiguous, needs no such file: it goes in your report.
+- The user reads each `why` in the pull request, and decides about each `less` before the merge. Never take a requirement
+  out of the spec to hide that it isn't built: say it in `less`.
+- `issues` has every issue your decision changes, this one too, without `## Parent` and `## Blocked by`, which the run
+  keeps; `[]` when no text changes.
+- An issue already merged is never rewound, and none is added: leave it out of the list. If its work has to change, do
+  that in your issue, and say so in your issue's new body.
 
-- List every issue of the spec your decision changes, this one too, with its whole new body. Leave
-  out `## Parent` and `## Blocked by`: the run keeps them.
-- An issue already merged into `{{run.branch}}` is never rewound, and no issue is added during the
-  build: leave it out of the list. If its work has to change, make that change as part of your issue,
-  and say so in your issue's new body.
-- When no text changes, `issues` is `[]`: the file still says what you decided.
-- Never take a requirement out of the spec to hide that it isn't built: say it in `less`.
-
-Then apply it at once, so that the issues that start while you build already get the new text:
+Then apply it at once, so that issues that start meanwhile get the new text. Edit the spec and its issues no other way.
+If it fails, say so in your report and build on: the run applies the file again after you.
 
 ```sh
 node "{{flow.dir}}/../scripts/guided/correct-plan.mjs" {{publish.output.spec}} "{{run.home}}/plan.json" "{{run.home}}/plan-corrections/{{item.id}}.json" "{{run.home}}/built"
 ```
 
-It updates the spec and its issues on GitHub, and the plan. Don't edit them yourself any other way.
-If it fails, say so in your report and build on: the run applies the file again after you.
-
-## You are not alone on this machine
-
-Other issues of this spec build at the same time, each in its own worktree, each running its gate.
-Never wait for another run and never look for one. The suite is slower beside its neighbours; that
-is not a fault. A failure your change cannot explain is usually a test that waits on a time, not on
-a condition: wait on the condition, keep the assertion, and say what you did in your report.
-
 ## The gate you must pass
 
-The checks of this repo's gate are in `.project-flow/checks.json`; a repo without that file has these two:
-`npm ci` and `npm run gate`. Run the
-ones for the areas you changed, and fix what they report until they are green. Your tests have to be
-among what they run. **Never take a check out, or make one weaker, to get a gate green**: not in that
-file, and not in what its commands run, such as the scripts of `package.json`.
+The checks are in `.project-flow/checks.json`; a repo without that file has `npm ci` and `npm run gate`. Run those for
+the areas you changed until they are green, with your tests among what they run. **Never take a check out, or make one
+weaker**, not in that file and not in what its commands run, such as the scripts of `package.json`. The orchestrator runs
+the gate after you, and **only its result counts**: do not report success you have not seen.
 
-Where the repo has Stryker, the gate also runs mutation testing on the files you changed: it puts small
-mistakes into them, and your tests have to notice enough of them. A test that asserts what comes out, for
-the ordinary case and for each edge the issue names, notices most. You don't run it before you exit. When it
-sends you back, the text under "An earlier attempt" names a file with every mistake that went unnoticed and
-how to go about them: read it first.
-
-If the repo has no code yet, your issue is the skeleton: build it as
-`{{flow.dir}}/guided/stack.md` says, so that the gates work from here on.
-
-Give each command a Bash `timeout` of three times its time. A command that reaches its timeout is
-hung, not slow: read what it printed and find the cause. The orchestrator runs the gate after you
-exit, and **its result is the only one that counts** — do not report success you have not seen.
+- If the repo has no code yet, your issue is the skeleton: build it as `{{flow.dir}}/guided/stack.md` says.
+- Where the repo has Stryker, the gate also puts small mistakes into the files you changed, and your tests have to notice
+  enough of them. Assert what comes out, for the ordinary case and for each edge the issue names. Don't run it yourself.
+- Give each command a Bash `timeout` of three times its time. One that reaches it is hung, not slow: read what it printed
+  and find the cause.
+- Other issues build at the same time, each in its own worktree: never wait for one. A failure your change cannot explain
+  is usually a test that waits on a time: make it wait on the condition, and say so in your report.
 
 ## An earlier attempt
 
-Every attempt after the first runs in the same worktree, with the work of the attempt before it
-already committed. Build on that work — do not delete it and start again. If the text below is not
-empty, it is why the last attempt failed:
+If this is not empty, it is why your last attempt failed. Its work is here, committed: read any file this names first,
+and build on it.
 
 ```
 {{last_failure}}
@@ -126,12 +105,11 @@ empty, it is why the last attempt failed:
 
 {{item.body}}
 
-This is the issue as the plan was approved. Read it with `gh issue view {{item.id}}` too: where its text
-there differs, the plan was corrected during the build, and the text on GitHub counts.
+Read it with `gh issue view {{item.id}}` too: where its text there differs, the plan was corrected during the build, and
+the text on GitHub counts.
 
 ## What to return
 
-A short report: what you built, which acceptance boxes of `## What to build` you believe are met,
-any assumption you made, and the gate result you last saw. End with `## Known gaps`: each box, rule
-or detail you did not build or could not match, and why. Write `None.` if there is none. A machine
-reads this text: no greeting, no sign-off.
+A short report: what you built, which acceptance criteria are met, any assumption you made, and the gate result you last
+saw. End with `## Known gaps`: each criterion, rule or **part of the design** you did not build or could not match, and
+why, with the issue that builds it, if one does. Write `None.` if there is none.

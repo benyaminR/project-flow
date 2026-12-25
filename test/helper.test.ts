@@ -1776,7 +1776,10 @@ test('while the AI makes the changes, the run view says how many are made, which
 
     assert.equal(view.needsYou, false)
     assert.match(view.detail as string, /^Now: The app is slow\. .*Nothing needs you\. You get a notification when they are ready to merge\.$/)
-    const changes = view.changes as { decisions: unknown[], done: number, total: number, steps: { label: string, status: string }[] }
+    // The run keeps its graph: the changes are on the node that makes them.
+    const nodes = view.nodes as { id: string, changes: { decisions: unknown[], done: number, total: number } | null }[]
+    assert.deepEqual(nodes.filter((n) => n.changes !== null).map((n) => n.id), ['changes'])
+    const changes = nodes.find((n) => n.id === 'changes')!.changes!
     assert.deepEqual(changes.decisions, [
       { title: 'A crash leaves Claude running', decision: 'Stop Claude after a crash', needsWork: true, progress: 'done' },
       { title: 'Names are hard to change', decision: 'Leave it as it is', needsWork: false, progress: 'waiting' },
@@ -1784,7 +1787,6 @@ test('while the AI makes the changes, the run view says how many are made, which
       { title: 'The docs are old', decision: 'Rewrite them', needsWork: true, progress: 'waiting' },
     ])
     assert.deepEqual([changes.done, changes.total], [1, 3])
-    assert.deepEqual(changes.steps.map(({ label, status }) => [label, status]), [['Changes', 'running']])
   } finally {
     const stopped = await repo.spawnCli('stop', 'changes').done
     assert.equal(stopped.code, 0, stopped.stderr + stopped.stdout)
@@ -2026,7 +2028,7 @@ const TEST_REPORT = {
     {
       id: 'change', title: 'Change your dish', result: 'mismatch', video: '/videos/change.mp4', tool_failures: [],
       steps: [
-        { step: 1, do: 'Open "Friday potluck"', see: 'Who brings what', result: 'passed', retried: false, video_at: 0 },
+        { step: 1, do: 'Open "Friday potluck"', see: 'Who brings what', result: 'passed', retried: false, video_at: 0, design: '/designs/potluck.png' },
         { step: 2, do: 'Tap your lemon tart', see: 'The sheet from the design', result: 'mismatch', retried: true, video_at: 12.5 },
         { step: 3, do: 'Tap "Take it back"', see: 'Your dish is gone', result: 'not-tested', retried: false, not_tested_because: 'Needs the step before it.' },
       ],
@@ -2059,7 +2061,7 @@ nodes:
 }
 
 interface ViewMismatch { kind: string, expected: string, seen: string, screenshot: string | null, design: string | null, where: unknown, at: number | null, gap: { question: string, index: number, number: number, title: string } | null }
-interface ViewStep { step: number, do: string, see: string, result: string, retried: boolean, notTestedBecause: string | null, at: number | null, mismatches: ViewMismatch[] }
+interface ViewStep { step: number, do: string, see: string, result: string, retried: boolean, notTestedBecause: string | null, at: number | null, mismatches: ViewMismatch[], design: { file: string, differences: unknown[] } | null }
 interface ViewPath { id: string, title: string, result: string, notTestedBecause: string | null, video: string | null, steps: ViewStep[], dots: number[] }
 interface ViewTestReport { sentence: string, paths: ViewPath[], open: { path: number, at: number } }
 
@@ -2082,6 +2084,10 @@ test('a node whose result is a test report shows one sentence on how many test p
   assert.deepEqual(change.steps.map((s) => [s.do, s.result, s.at]), [['Open "Friday potluck"', 'passed', 0], ['Tap your lemon tart', 'mismatch', 12.5], ['Tap "Take it back"', 'not-tested', null]])
   assert.equal(change.steps[2].notTestedBecause, 'Needs the step before it.')
   assert.deepEqual(change.steps[1].mismatches.map((m) => [m.kind, m.expected, m.seen, m.screenshot, m.design, m.at]), [['differs-from-design', 'A "Take it back" button', 'No "Take it back" button', '/shots/sheet.png', '/designs/sheet.html', 12.5]])
+  // Beside the video: the design of the screen each step leads to, with where the app differs.
+  assert.deepEqual(change.steps.map((s) => s.design), [
+    { file: '/designs/potluck.png', differences: [] }, { file: '/designs/sheet.html', differences: [{ x: 10, y: 640, width: 370, height: 44 }] }, null,
+  ])
   assert.equal(report.paths[0].steps[1].retried, true)
   assert.equal(offline.notTestedBecause, 'The simulator\'s internet could not be switched off.')
   await endHelper(helper)

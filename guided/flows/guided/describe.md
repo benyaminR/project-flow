@@ -1,13 +1,10 @@
 Describe the change on `{{run.branch}}`, spec #{{publish.output.spec}}, for the top of its pull request.
 
-The reader didn't write this code and doesn't know its file or module names. They read the
-description to decide whether it can merge. Read the spec with `gh issue view {{publish.output.spec}}` and
-the change with `git diff {{run.base}}...{{run.branch}}`.
+The reader didn't write this code and knows none of its names. They read this to decide whether it can merge. Read
+the spec with `gh issue view {{publish.output.spec}}` and the change with `git diff {{run.base}}...{{run.branch}}`.
+**Change no code.**
 
-**Change no code.** This is text only.
-
-The gaps the checking session found, as a list of questions (`[]` or empty if there are none, or if
-the check failed). The pull request lists them itself; refer to one only by its number, as "gap 1":
+The gaps that were found, which the pull request lists itself; refer to one only by its number, as "gap 1":
 
 ```
 {{check_findings.output}}
@@ -15,9 +12,8 @@ the check failed). The pull request lists them itself; refer to one only by its 
 
 ## What to return
 
-Markdown with exactly these three sections, in this order, and nothing before or after them. Plain
-words throughout. **No file names, no line numbers, no quotes from the code, no effort or time
-estimates.**
+Markdown with exactly these three sections and nothing around them, in plain words. **No file names, line numbers,
+quotes from the code, or estimates of effort or time.**
 
 ```
 ## Summary

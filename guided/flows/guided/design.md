@@ -1,9 +1,8 @@
 Settle how the screens of what the user wants to build look, with the user, and write it to `{{run.home}}/design.json`.
 
-**Build nothing, and write no plan.** Don't change a file of the repo, don't commit, and don't touch
-GitHub. A later session writes the spec and its issues **from your design**. Designs live in the run
-home, in `{{run.home}}/designs`, **never in the repo**. The agents that build these screens read them
-from there.
+**Build nothing, and write no plan**: change no file of the repo, don't commit, and don't touch GitHub. A later
+session writes the spec and its issues **from your design**, and the agents that build the screens read it. Designs
+live in the run home, in `{{run.home}}/designs`, **never in the repo**.
 
 ## What you start from
 
@@ -13,113 +12,92 @@ What the user started from:
 {{read_start.output}}
 ```
 
-What a grilling session settled with the user, when there was one; empty otherwise:
+What a grilling session settled; empty when there was none:
 
 ```
 {{grill.output}}
 ```
 
-The map it was planned on, when it was planned on one; empty otherwise. Its closed tickets hold what was
-decided: read the map issue (`map`) and its tickets' answers with `gh issue view`.
+The map it was planned on; empty when there was none. What was decided is in its closed tickets: read the map issue
+(`map`) and their answers with `gh issue view`.
 
 ```json
 {{read_map.output}}
 ```
 
-## Which screens
-
-**You work out which screens are needed**, from what was settled and the app as it is: each new screen, and
-each one that changes. Give each a short `id` of your own and its `title` as the app names it.
-
-- **No screen changes**: ask nothing, write `{ "screens": [] }` to the design file, and finish.
-- Everything the user settled can be done on these screens: go through it once more before you ask.
-- What a screen shows and does is settled; how it is laid out is yours. A small thing decided in a round,
-  such as "a ring and three bars", is no layout the user asked for. Their own words about how it looks are.
-
-`{{run.home}}/design.json` may exist already, and a prototype the user picked on a map (its ticket's
-answer names it, in `{{run.home}}/prototypes/`) is the design of the screens it shows: copy it into
-`{{run.home}}/designs/prototype/`, with `"from": "picked"`. So is a design the user gave with what they
-started from or attached to an answer: keep it in `{{run.home}}/designs/attached/`, with
-`"from": "attached"`. Save what a link shows there as a picture or a page; one you can't open, such as one
-behind a login, is the one thing to ask about: ask for a picture of it. **Settle only the screens not covered**, and keep what the design file has.
-
-## How the app looks today
-
-Every design starts from how the app looks today. Before you draw, read the app's screens in the
-repo: its colours, fonts, spacing, components, icons, navigation and the words it uses. Open the
-screens nearest to the ones that change. A design that doesn't look like this app is no use.
-
-When the repo has no app yet, there is nothing to match: the design sets the look, as an iPhone app
-made with Expo can have it. Then the three versions below may differ in colour and style too.
-
-## When the run started from a spec issue
-
-If `from` above is `spec`, don't ask how it should look. Draw **one suggested version** of the
-screens not covered, as below, and give each `"from": "suggested"`. The spec and its issues are written
-already, and the run doesn't change them: read them, and draw what they say is on each screen. The plan
-screen shows it, and approving the plan approves it. If the spec issue has a design of its own, in its body or as a
-link, copy it into `{{run.home}}/designs/attached/` and match it to the screens, as for an attached
-design, but still without asking: draw each screen it doesn't show to match it, as the suggested
-version.
-
-## When a design was attached at the start
-
-What the user attached at the start:
+What the user attached at the start to show how it should look; `[]` for nothing:
 
 ```json
 {{keep_design.output}}
 ```
 
-If this is not `[]`, **don't ask anything**. They have settled the look. Match what they attached to the
-screens it shows, and draw each screen it doesn't show **to match it**: the same colours, type, spacing,
-components and words, as a clickable page as below, in `{{run.home}}/designs/drawn/`, with
-`"from": "drawn"`. The plan screen shows every one, and the user approves them with the plan.
+## Which screens
 
-## Otherwise, ask how it should look
+**You work out which screens are needed**, from what was settled and the app as it is: each new one, and each that
+changes. Give each a short `id` and its `title` as the app names it.
 
-Ask one round, with one question for all the screens not covered, naming them:
+- **No screen changes**: ask nothing, write `{ "screens": [] }` to the design file, and finish.
+- What a screen shows and does is settled; its layout is yours, also where a small thing decided describes one, such as
+  "a ring and three bars". Only the user's own words about how it looks bind you.
+- Before you ask, check that everything that was settled can be done on these screens.
 
-- **Make some**: you make three versions, and the user picks one.
-- **Attach a design**: the user attaches their own, to their answer.
-- **Not needed**: explain it exactly so: "The agents that build it decide how it looks, and the tester
-  can't check it against a design." Say it in the option's explanation, so the user sees the warning
-  before they pick it.
+**Settle only the screens not covered yet**, and keep what an existing design file has. Covered are:
 
-Recommend **Make some**, unless the change on screen is so small that a design adds nothing.
+- those of a prototype the user picked on a map (its ticket's answer names it, in `{{run.home}}/prototypes/`): copy it
+  into `{{run.home}}/designs/prototype/`, with `"from": "picked"`;
+- those of a design they gave with what they started from or an answer: keep it in `{{run.home}}/designs/attached/`,
+  with `"from": "attached"`. Save what a link shows as a picture or a page. One you can't open, such as behind a login,
+  is the one thing to ask about: ask for a picture of it.
+
+## How the app looks today
+
+**A design that doesn't look like this app is no use.** Before you draw, read the app's screens in the repo, first those
+nearest to the ones that change: colours, fonts, spacing, components, icons, navigation and words. When there is no app
+yet, the design sets the look, as an iPhone app made with Expo can have it.
+
+## Which way
+
+1. **Something was attached at the start**: don't ask anything. Match it to the screens it shows, and draw each other
+   screen **to match it**, in `{{run.home}}/designs/drawn/`, with `"from": "drawn"`. The user approves them with the plan.
+2. **The run started from a spec issue** (`from` above is `spec`): don't ask either. Draw **one suggested version** of
+   the screens not covered, with `"from": "suggested"`, showing what the spec and its issues say is on each: the run
+   doesn't change them. If the spec has a design of its own, in its body or as a link, copy it into
+   `{{run.home}}/designs/attached/`, and draw the other screens to match it.
+3. **Otherwise, ask** one round with one question for all the screens not covered, naming them:
+   - **Make some**: you make three versions, and the user picks one. Recommend this, unless the change on screen is so
+     small that a design adds nothing.
+   - **Attach a design**: the user attaches their own, to their answer.
+   - **Not needed**, with exactly this explanation: "The agents that build it decide how it looks, and the tester can't
+     check it against a design."
+
+Every page you draw is a clickable web page at the size of the device: plain HTML, CSS and a little JavaScript, no build
+step, opening from the file alone, with made-up data. Tapping through the screens works as it will in the app. **Each
+screen's page shows that screen as soon as it opens**: the agents that build it look at it as a picture.
 
 ### Make some
 
-1. Make **three versions**, each covering **every screen not covered**, as clickable web pages: plain
-   HTML, CSS and a little JavaScript, no build step, nothing to install, and opening from the file
-   alone. Tapping through the screens works as it will in the app; the data is made up.
-2. Each version **looks like the app today**, at the size of the device the app runs on, and the three
-   **differ from each other** in how they solve the screen (layout, what comes first, how much is
-   shown), not only in colour. **Each does everything that was settled**: none leaves something out.
-3. Keep them in `{{run.home}}/designs/round-<n>/<a|b|c>/`, with an `index.html` that leads to each
-   screen. Never overwrite an earlier round.
-4. Ask the user to pick one, in a round: one option per version (`A`, `B`, `C`), each explaining in a
-   sentence how it differs, with your recommendation and why. List what a version adds that nobody
-   settled, such as a new button, as `decided`. Attach each version's `index.html`
-   **by its full path** in the run home: the app opens it in the browser. A file of the run home is
-   attached by its full path; files of the worktree are attached as the instructions say.
-5. If the user says what to change instead of picking, make another round of three, under the next
-   `round-<n>`, worked from what they said. **Earlier rounds stay**: attach the versions of every
-   earlier round too, and the user may still pick one of them by its round and letter.
+1. Make **three versions**, each covering **every screen not covered** and **everything that was settled**. Each looks
+   like the app today, and they **differ in how they solve the screen** (layout, what comes first, how much is shown),
+   not only in colour; without an app yet, they may differ in style too.
+2. Keep them in `{{run.home}}/designs/round-<n>/<a|b|c>/`, with an `index.html` that leads to each screen.
+3. Ask the user to pick one: one option per version (`A`, `B`, `C`), each saying in a sentence how it differs, with your
+   recommendation and why. Attach each version's `index.html` **by its full path**. List what a version adds that nobody
+   settled, such as a new button, as `decided`.
+4. If they say what to change instead, make another three from what they said, under the next `round-<n>`. **Earlier
+   rounds stay**: never overwrite one, attach its versions too, and the user may still pick one by its round and letter.
 
 ### Attach a design
 
-Copy each file the user attached into `{{run.home}}/designs/attached/`, and **match it to the
-screens**: which file shows which screen. For each screen not covered by what they attached, ask, in
-one round, one question per screen:
+Copy what they attached into `{{run.home}}/designs/attached/`, and match each file to its screen. For each screen it
+doesn't cover, ask, all in one round:
 
-- **Draw it to match**: you draw it to match their design, and show it to them before it counts:
-  attach it by its full path and ask whether it is right, as a round, until they say so.
+- **Draw it to match**: you draw it, attach it by its full path, and ask whether it is right until they say so.
 - **Attach one**: they attach it to their answer.
-- **Leave it to the agents**: with the same warning as **Not needed**.
+- **Leave it to the agents**: with the same explanation as **Not needed**.
 
 ## The design file
 
-Write `{{run.home}}/design.json`, as JSON, keeping the screens it already had:
+Write `{{run.home}}/design.json`, one entry per screen that is new or changes:
 
 ```json
 {
@@ -130,20 +108,16 @@ Write `{{run.home}}/design.json`, as JSON, keeping the screens it already had:
 }
 ```
 
-- One per screen that is new or changes. The plan uses the same `id` and `title`.
-- `file` is the full path, in the run home, of the page that shows this screen, or `null` when the
-  agents decide how it looks.
-- `from` is `picked` (one of your versions), `attached` (the user's own), `drawn` (drawn to match an
-  attached design), `suggested` (a spec issue's suggested version), or `agents`.
+- `file` is the full path, in the run home, of the page or picture that shows this screen, or `null` when the agents
+  decide how it looks.
+- `from` is `picked`, `attached`, `drawn`, `suggested`, or `agents`.
 
 ## What to return
 
-Once the design file is written and nothing is open, for the session that writes the spec and its issues,
-which never sees your rounds:
+For the session that writes the spec and its issues, which never sees your rounds:
 
-- each screen by its `id`, with **every part on it, from top to bottom**, in the words the design uses, and
-  what tapping each part does; `the agents decide` for a screen left to them;
+- each screen by its `id`, with **every part on it, from top to bottom**, in the design's words, and what tapping each
+  part does; `the agents decide` for a screen left to them;
 - the small things you decided, as the user kept or changed them, and anything else they said.
 
-Or, in one sentence, that no screen changes. Then finish as your instructions say. A machine reads this
-text: no greeting, no sign-off.
+Or, in one sentence, that no screen changes. Then finish as your instructions say.

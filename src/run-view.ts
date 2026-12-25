@@ -27,6 +27,8 @@ export interface ViewNode {
   failure: string | null
   /** For a node whose result is a test report (`result: test-report`): the report, ready to draw; null otherwise. */
   testReport: ViewTestReport | null
+  /** For the node that makes the changes for your gaps, once it has begun: those changes; null otherwise. */
+  changes: ViewChanges | null
 }
 
 /** One node of an item, in its panel: how often and how long it ran, and the log folder of each run. */
@@ -77,16 +79,13 @@ export interface RunView {
   currentPhase: number
   /** The questions the run asks you and that you haven't answered yet. */
   questions: OpenQuestion[]
-  /** While the AI makes the changes for your gaps, and while they are checked; null otherwise. */
-  changes: ViewChanges | null
 }
 
-/** The changes at work: every decision and how far it is, and the steps from the changes to the merge approval. */
+/** The changes for your gaps: every decision and how far it is. */
 export interface ViewChanges {
   decisions: { title: string, decision: string | null, needsWork: boolean, progress: ChangeProgress }[]
   /** How many decisions need work, and how many of them are made. */
   done: number, total: number
-  steps: { label: string, status: ViewStatus, time: string }[]
 }
 
 /** How far the change for one decision is, as the session that makes it says. */
@@ -378,35 +377,33 @@ function pickForEach(flow: TopLevelNode[], state: RunState): ForEachBlock | unde
     ?? blocks.findLast((b) => state.nodes[b.id]?.items !== undefined) ?? blocks[0]
 }
 
-/**
- * The changes being made, while a node between an ask of gaps and its merge approval is at work:
- * each gap's decision as it stands now, whether it needs work, and how far that work is.
- */
-function readChangesAtWork(flow: TopLevelNode[], state: RunState, runHome: string, nodes: ViewNode[]): ViewChanges | null {
-  if (state.status !== 'running') return null
+/** The node that makes the changes for an ask of gaps, those changes, and the nodes from it to the merge approval. */
+interface MadeChanges { maker: string, changes: ViewChanges, until: TopLevelNode[] }
+
+/** Each gap's decision as it stands now, whether it needs work, and how far that work is, once the changes have begun; null before. */
+function readChanges(flow: TopLevelNode[], state: RunState, runHome: string): MadeChanges | null {
   const at = flow.findIndex((n) => 'ask' in n && n.kind === 'changes')
   const approval = flow[at] as AskNode | undefined
-  if (approval?.gaps === undefined) return null
-  const from = flow.findIndex((n) => n.id === approval.gaps)
+  if (approval?.gaps === undefined || approval.retry_from === undefined) return null
   const gapsState = state.nodes[approval.gaps]
-  const between = flow.slice(from + 1, at)
-  const isAtWork = between.some((n) => state.nodes[n.id]?.status === 'running')
-  if (!isAtWork || gapsState?.decisions === undefined) return null
+  const maker = state.nodes[approval.retry_from]
+  if (gapsState?.decisions === undefined || !maker?.runs) return null
   const path = buildQuestionPath(runHome, `${RUN_ITEM}/${approval.gaps}-${gapsState.runs}`)
   if (!existsSync(path)) return null
   const { questions } = JSON.parse(readFileSync(path, 'utf8')) as { questions: { title: string, number?: number | string }[] }
   const work = new Set((JSON.parse(gapsState.work ?? '[]') as { number: number | string }[]).map((w) => String(w.number)))
-  const maker = approval.retry_from === undefined ? undefined : state.nodes[approval.retry_from]
   const said = readChangeProgress(runHome, maker)
   const decisions = questions.map((q, i) => {
     const decision = gapsState.decisions![i] ?? null
     const number = String(q.number ?? i + 1)
-    const progress = maker?.status === 'done' ? 'done' : said.get(number) ?? 'waiting'
+    const progress = maker.status === 'done' ? 'done' : said.get(number) ?? 'waiting'
     return { title: q.title, decision: Array.isArray(decision) ? decision.join(', ') : decision, needsWork: work.has(number), progress }
   })
-  const atWork = decisions.filter((d) => d.needsWork)
-  const steps = between.filter((n) => n.label !== undefined).map((n) => nodes.find((v) => v.id === n.id)!).map(({ label, status, time }) => ({ label, status, time }))
-  return { decisions, done: atWork.filter((d) => d.progress === 'done').length, total: atWork.length, steps }
+  const needed = decisions.filter((d) => d.needsWork)
+  return {
+    maker: approval.retry_from, until: flow.slice(flow.findIndex((n) => n.id === approval.gaps) + 1, at),
+    changes: { decisions, done: needed.filter((d) => d.progress === 'done').length, total: needed.length },
+  }
 }
 
 /** Where the session that makes the changes says how far it is, one line each: `start <gap>` or `done <gap>`. */
@@ -420,9 +417,8 @@ function readChangeProgress(runHome: string, maker: NodeState | undefined): Map<
   return new Map(said.map(([, word, number]) => [number, word === 'done' ? 'done' : 'working']))
 }
 
-/** The changes at work in words: how many are made, or which check of them runs. */
-function describeChanges({ decisions, done, total, steps }: ViewChanges): { sentence: string, detail: string } {
-  const step = steps.find((s) => s.status === 'running')
+/** The changes at work in words: how many are made, or which check of them (`step`) runs. */
+function describeChanges({ decisions, done, total }: ViewChanges, step: ViewNode | undefined): { sentence: string, detail: string } {
   const now = decisions.find((d) => d.needsWork && d.progress === 'working')
   const time = step?.time ? ` ${step.time} so far.` : ''
   const later = 'Nothing needs you. You get a notification when they are ready to merge.'
@@ -438,6 +434,7 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
     const gap = gaps.find((g) => g.mismatches.some((m) => m.path === path && Number(m.step) === step))
     return gap === undefined ? null : { question: gap.question, index: gap.index, number: gap.number, title: gap.title }
   }
+  const made = readChanges(flow, state, runHome)
   const nodes = flow.map((node): ViewNode => {
     const nodeState = state.nodes[node.id] ?? { status: 'pending', runs: 0 }
     const items = Object.values(nodeState.items ?? {})
@@ -454,6 +451,7 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
       time: nodeState.runs ? formatDuration(sumRunTime(events, RUN_ITEM, node.id, nodeState)) : '',
       logs: isForEach ? [] : listLogFolders(runHome, RUN_ITEM, node.id, nodeState.runs),
       testReport: !isForEach && node.result === 'test-report' ? readTestReport(runHome, node.id, nodeState, findGap) : null,
+      changes: node.id === made?.maker ? made.changes : null,
     }
   })
   const block = pickForEach(flow, state)
@@ -464,9 +462,9 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   }))
   const reports = readFinishedTestReports(flow, state)
   const questions = readOpenQuestions(runHome, state).map(addPlanGraph).map((q) => addGapMismatches(q, reports))
-  const changes = questions.length ? null : readChangesAtWork(flow, state, runHome, nodes)
-  // While the changes are made, nothing needs you until they are ready to merge.
-  const described = changes === null ? describeRun(state, flow, items, questions)
-    : describeChanges(changes)
-  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions, changes }
+  // While the changes are made and checked, nothing needs you until they are ready to merge.
+  const atWork = state.status !== 'running' || questions.length ? [] : made?.until.filter((n) => state.nodes[n.id]?.status === 'running') ?? []
+  const described = made === null || !atWork.length ? describeRun(state, flow, items, questions)
+    : describeChanges(made.changes, nodes.find((n) => atWork.some((w) => w.id === n.id && w.label !== undefined)))
+  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions }
 }

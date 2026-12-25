@@ -60,7 +60,7 @@ test('a test path is walked in a Release build on the newest iOS, on one iPhone 
   writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
   repo.scriptClaude({ sessions: [
     writesInTestFolder('start.json', startApp(repo)),
-    { run: `started=$(cat '${join(repo.claudeDir, 'record-started')}'); printf '{"steps":[{"step":1,"result":"passed","retried":false,"started_at":%s},{"step":2,"result":"passed","retried":true,"started_at":%s}],"mismatches":[]}' "$((started + 3))" "$((started + 12))" > "$PROJECT_FLOW_TEST_DIR/report.json"` },
+    { run: `started=$(cat '${join(repo.claudeDir, 'record-started')}'); printf '{"steps":[{"step":1,"result":"passed","retried":false,"started_at":%s,"design":"gone.png"},{"step":2,"result":"passed","retried":true,"started_at":%s,"design":"orders-design.png"}],"mismatches":[]}' "$((started + 3))" "$((started + 12))" > "$PROJECT_FLOW_TEST_DIR/report.json"; echo design > "$PROJECT_FLOW_TEST_DIR/orders-design.png"` },
   ] })
 
   const r = repo.cli('start', 'tests')
@@ -86,6 +86,9 @@ test('a test path is walked in a Release build on the newest iOS, on one iPhone 
   assert.equal(path.id, 'export-orders')
   assert.equal(path.result, 'passed')
   assert.deepEqual(path.steps.map((s: { result: string, retried: boolean }) => [s.result, s.retried]), [['passed', false], ['passed', true]])
+  // The session's picture of the design each step leads to; one it never saved is left out.
+  assert.equal(path.steps[0].design, undefined)
+  assert.equal(readFileSync(path.steps[1].design!, 'utf8'), 'design\n')
   const videoAt = path.steps[1].video_at ?? -1
   assert.ok(videoAt >= 11 && videoAt <= 12, String(videoAt))
   assert.equal(readFileSync(path.video!, 'utf8'), 'video\n')
