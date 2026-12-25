@@ -1,10 +1,8 @@
 # The stack of a new app
 
-What an app is built with when the repo has no code yet. It is **settled: never ask the user about it**,
-and never offer another one. In a repo that has code, the code decides instead, and this file does not count.
-
-If what the user starts from names something else for a part, such as another database, that wins for
-that part, without a question. The two commands of the gates below have to work either way.
+What an app is built with when the repo has no code yet; in a repo that has code, the code decides instead. It is
+**settled: never ask the user about it**. If what they start from names something else for a part, such as another
+database, that wins for that part, without a question. The two commands of the gates below work either way.
 
 ## The parts
 
@@ -83,15 +81,14 @@ layer(["apps/mobile/src/{components,api,lib}/**/*.{ts,tsx}"], ["**/app/**", "**/
 
 ## The gates
 
-The repo's gates run two commands from the repo root, and the agents make them work:
+Two commands, from the repo root:
 
 - `npm ci`: installs from the committed `package-lock.json`.
 - `npm run gate`: typecheck, then lint (ESLint), then the tests, each over every workspace.
 
-**The first issue is the skeleton**, and every other issue waits for it, directly or through another
-issue: the workspaces above, each starting and with one real test, both commands green, and a `CLAUDE.md`
-with the commands and these conventions. Every later issue adds its own tests to what `npm run gate` runs.
-No issue takes a check out of it, or makes one weaker, to get it green.
+**The first issue is the skeleton**, and every other issue waits for it, directly or through another issue: the
+workspaces above, each starting and with one real test, both commands green, and a `CLAUDE.md` with the commands and
+these conventions. Every later issue adds its tests to what `npm run gate` runs, and none makes a check weaker.
 
 ## Where the tests go
 
@@ -104,11 +101,11 @@ No issue takes a check out of it, or makes one weaker, to get it green.
 
 ## Testing the tests
 
-Mutation testing (Stryker) puts small mistakes into the code and looks whether a test notices. The run
-does it beside `npm run gate`, only for the files an issue changed; `npm run mutation` does it for everything.
-The skeleton sets it up, and at least **80 %** of the mistakes have to be noticed, in each workspace.
+Mutation testing (Stryker) puts small mistakes into the code and looks whether a test notices. The run does it
+beside `npm run gate`, **only for the files an issue changed, never for the whole app**: the root has no script for
+it. The skeleton sets it up, and at least **80 %** of the mistakes have to be noticed, in each workspace.
 
-- The root's `mutation` script is `npm run mutation --workspaces --if-present`, and each workspace's is `stryker run`.
+- Each workspace's `mutation` script is `stryker run`.
 - `@stryker-mutator/core` with `@stryker-mutator/vitest-runner`, and `@stryker-mutator/jest-runner` for the app.
 - Each workspace has a `stryker.config.json`:
 

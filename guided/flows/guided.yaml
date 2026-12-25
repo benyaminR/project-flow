@@ -30,9 +30,9 @@ defaults:
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
 # builds the skeleton that makes them work (guided/stack.md), and every issue after it adds its tests to
 # them. A repo with other checks has its own in the checks file, which the run finds, you confirm once, and
-# then run instead of these. `unit` runs after each issue is built and reviewed, and after the changes you
-# decided on, and also tests the tests of what just changed. `full` leaves that out: it runs on the run
-# branch before the first issue, once an issue is merged, after the names are fixed, and at Merge.
+# then run instead of these. `unit` runs after each issue is built and reviewed, and also tests the tests of
+# what that issue changed. `full` leaves that out, and runs everywhere else, on the run branch: there, what
+# changed can be most of the app, which takes mutation testing far too long.
 
 gates:
   unit:
@@ -376,7 +376,8 @@ nodes:
     pr_checklist: true
     ask: "{{check_findings.output}}"
 
-  # The changes get what every issue got: the gate, a review that fixes what it finds, and the real app.
+  # The changes get the gate, a review that reads every decision at the same time and fixes what it finds,
+  # and the real app.
   - id: pre_changes                          # where the changes begin, also after they were sent back
     shell: "git rev-parse HEAD"
   - id: changes
@@ -389,17 +390,17 @@ nodes:
   - id: changes_gate
     label: Run the checks
     description: "Runs every check on the changes. A failure goes back to the session that made them."
-    gate: unit
+    gate: full
     when: "{{decide.needs_work}}"
     retry_from: changes
   - id: review_changes
     label: Review the changes
-    description: "Reads every change against what you decided, and fixes what is wrong or not tested well."
+    description: "Reads every change against what you decided, all at the same time, and fixes what is wrong or not tested well."
     agent: guided/review-changes.md
     when: "{{decide.needs_work}}"
     max_runs: 3
   - id: review_changes_gate
-    gate: unit
+    gate: full
     when: "{{decide.needs_work}}"
     retry_from: review_changes
   # The test paths the changes can show on are walked again, on video, by a tester that knows what you decided.

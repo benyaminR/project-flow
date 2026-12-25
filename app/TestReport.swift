@@ -1,8 +1,8 @@
 // What the tester did: one sentence on how many test paths work, then every path, the video of the
-// one you pick and its steps beside it. Clicking a step jumps to it, the step being played is
-// highlighted, and mismatches are dots on the video's bar. It opens where the helper says: at the first
-// mismatch, or on the first path. A gap the tester saw shows the app next to the design, or the video
-// at that moment. Everything is laid out by the helper; the app only plays the video.
+// one you pick, the design of the step being played, and the steps beside them. Clicking a step jumps to
+// it, the step being played is highlighted, and mismatches are dots on the video's bar. It opens where the
+// helper says: at the first mismatch, or on the first path. A gap the tester saw shows the app next to the
+// design, or the video at that moment. Everything is laid out by the helper; the app only plays the video.
 import AVKit
 import SwiftUI
 import WebKit
@@ -19,8 +19,11 @@ struct ReportPath: Decodable, Equatable, Identifiable {
 }
 struct ReportStep: Decodable, Equatable, Identifiable {
   let step: Int; let `do`, see, result: String; let retried: Bool; let notTestedBecause: String?; let at: Double?; let mismatches: [ReportMismatch]
+  let design: StepDesign?
   var id: Int { step }
 }
+/** What the screen a step leads to should look like, and where the app differs, in the picture's own pixels. */
+struct StepDesign: Decodable, Equatable { let file: String; let differences: [MismatchBox] }
 struct ReportMismatch: Decodable, Equatable {
   let kind, expected, seen: String; let screenshot, design: String?; let `where`: MismatchPlace?; let at: Double?; let gap: GapLink?
 }
@@ -135,8 +138,8 @@ struct TestReportScreen: View {
   @State private var clock = VideoClock()
   @State private var opened = false
   @State private var room = 0.0
-  /** The least width the paths, the video and the steps fit in side by side; with less room they scroll sideways. */
-  private static let leastWidth = 886.0
+  /** The least width the paths, the video, the design and the steps fit in side by side; with less room they scroll sideways. */
+  private static let leastWidth = 1126.0
 
   var body: some View {
     ScrollView([.horizontal, .vertical]) {
@@ -146,7 +149,7 @@ struct TestReportScreen: View {
           paths.frame(width: 230)
           if report.paths.indices.contains(picked) {
             let p = report.paths[picked]
-            if p.video != nil { ReportPlayer(clock: clock, dots: p.dots) }
+            if p.video != nil { ReportPlayer(clock: clock, dots: p.dots, width: 270); expected(p) }
             else { Text(p.notTestedBecause ?? (["testing", "next"].contains(p.result) ? "The video shows here once the tester has walked this test path." : "There is no video of this test path.")).foregroundStyle(.secondary).frame(width: 300, alignment: .leading) }
             steps(p).frame(minWidth: 240, maxWidth: .infinity, alignment: .leading)
           }
@@ -178,7 +181,7 @@ struct TestReportScreen: View {
 
   /** The steps of a path; the one being played is highlighted, and clicking one that was reached jumps to it. */
   private func steps(_ p: ReportPath) -> some View {
-    let playing = p.steps.lastIndex { ($0.at ?? .infinity) <= clock.now + 0.05 }
+    let playing = playing(p)
     return VStack(alignment: .leading, spacing: 2) {
       Text(p.title).font(.headline).padding(.horizontal, 10).padding(.bottom, 6)
       ForEach(Array(p.steps.enumerated()), id: \.element.id) { k, s in
@@ -204,6 +207,23 @@ struct TestReportScreen: View {
         }.buttonStyle(.plain).disabled(s.at == nil)
       }
       if p.steps.isEmpty { Text(resultName(p.result)).foregroundStyle(.secondary).padding(.horizontal, 10) }
+    }
+  }
+
+  /** The step being played: the last one that has begun. */
+  private func playing(_ p: ReportPath) -> Int? { p.steps.lastIndex { ($0.at ?? .infinity) <= clock.now + 0.05 } }
+
+  /** The design of the step being played, the size of the video beside it. A path without any design gets no room for one. */
+  @ViewBuilder private func expected(_ p: ReportPath) -> some View {
+    if p.steps.contains(where: { $0.design != nil }) {
+      let design = playing(p).flatMap { p.steps[$0].design }
+      VStack(alignment: .leading, spacing: 9) {
+        Group {
+          if let design { OutlinedPicture(file: design.file, boxes: design.differences).id(design.file) }
+          else { Text("This step has no design.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }.frame(width: 270, height: 270 * 2.17).clipShape(.rect(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(.separator))
+        Text("The design").font(.callout).foregroundStyle(.secondary).frame(height: 28)
+      }
     }
   }
 
@@ -259,15 +279,15 @@ struct GapMismatchView: View {
   private func picture(_ caption: String, file: String, box: MismatchBox?) -> some View {
     VStack(alignment: .leading, spacing: 7) {
       Text(caption).font(.callout.weight(.semibold))
-      OutlinedPicture(file: file, box: box).frame(width: 240, height: 520).clipShape(.rect(cornerRadius: 14))
+      OutlinedPicture(file: file, boxes: box.map { [$0] } ?? []).frame(width: 240, height: 520).clipShape(.rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(.separator))
     }
   }
 }
 
-/** An image or a web page, scaled to fit, with `box` (in the picture's own pixels or points) outlined. */
+/** An image or a web page, scaled to fit, with `boxes` (in the picture's own pixels or points) outlined. */
 private struct OutlinedPicture: View {
-  let file: String; let box: MismatchBox?
+  let file: String; let boxes: [MismatchBox]
   /** The width a design page is laid out at: an iPhone's, in points. */
   private static let pageSize = CGSize(width: 393, height: 852)
 
@@ -281,7 +301,7 @@ private struct OutlinedPicture: View {
         if let image { Image(nsImage: image).resizable().frame(width: natural.width * scale, height: natural.height * scale) }
         else if isPage { DesignPage(file: file).frame(width: natural.width, height: natural.height).scaleEffect(scale, anchor: .topLeading).frame(width: natural.width * scale, height: natural.height * scale, alignment: .topLeading) }
         else { Text("The picture is missing.").foregroundStyle(.secondary) }
-        if let box {
+        ForEach(Array(boxes.enumerated()), id: \.offset) { _, box in
           RoundedRectangle(cornerRadius: 6).stroke(.red, lineWidth: 2.5)
             .frame(width: box.width * scale + 8, height: box.height * scale + 8).offset(x: box.x * scale - 4, y: box.y * scale - 4)
         }

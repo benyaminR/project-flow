@@ -12,8 +12,6 @@ struct RunView: Decodable, Equatable {
   let phases: [Phase]; let currentPhase: Int
   /** The questions the run asks you that you haven't answered yet. */
   let questions: [OpenQuestion]
-  /** While the AI makes the changes for your gaps: your decisions. */
-  let changes: ChangesAtWork?
 }
 
 /** A top-level node: a box of its phase. A for-each counts its items, which are boxes of their own. */
@@ -21,6 +19,8 @@ struct TopNode: Decodable, Equatable, Identifiable {
   let id, label, status: String; let description: String?; let items: Count?; let output, failure: String?; let runs: Int; let time: String; let logs: [String]
   /** For a node whose result is a test report: what the tester did, ready to draw. */
   let testReport: TestReportView?
+  /** For the node that makes the changes for your gaps: your decisions, and how far each is. */
+  let changes: MadeChanges?
 }
 struct Count: Decodable, Equatable { let done, total: Int }
 
@@ -169,8 +169,6 @@ struct RunViewScreen: View {
         MergeApprovalView(helper: helper, repo: repo, run: run, open: approval).id(approval.id)
       } else if let plan = r.questions.first(where: { $0.kind == "plan" }) {
         PlanApprovalView(helper: helper, repo: repo, run: run, open: plan).id(plan.id)
-      } else if let changes = r.changes {
-        ChangesAtWorkView(changes: changes)
       } else if let shown = r.nodes.first(where: { $0.id == report }), let tested = shown.testReport {
         Button("Back to the graph", systemImage: "chevron.left") { report = nil }.buttonStyle(.link).padding(.horizontal, 28).padding(.top, 12)
         TestReportScreen(report: tested).id(shown.id)
@@ -296,7 +294,7 @@ struct RunViewScreen: View {
 
   private func small(_ n: TopNode) -> String {
     switch n.status {
-    case "running": n.time
+    case "running": n.changes.map { "\($0.done) of \($0.total) done" } ?? n.time
     case "asking": "needs your answer"
     case "gaveUp": "failed"
     case "skipped": "not needed"
@@ -430,6 +428,7 @@ struct NodePanel: View {
         HStack(spacing: 8) { StatusMark(status: node.status); Text(result) }
         if let answer { Button("Answer", action: answer).buttonStyle(.borderedProminent) }
         if let showReport { Button(node.status == "running" ? "Watch the test" : "See what was tested", action: showReport).buttonStyle(.borderedProminent) }
+        if let changes = node.changes { ChangeList(changes: changes) }
         if let prose { Text(markdown(prose)) }
         if node.output?.isEmpty == false || node.failure != nil || !node.logs.isEmpty {
           DisclosureGroup("Details") {

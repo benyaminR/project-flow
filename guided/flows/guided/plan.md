@@ -1,10 +1,9 @@
 Make the plan for what the user wants to build, and write it to `{{run.home}}/plan.json`.
 
-**Build nothing.** Don't change a file of the repo, don't create or edit an issue on GitHub, and
-don't commit. The run puts the spec and its issues on GitHub from your plan, and the user approves
-the plan before anything is built.
+**Build nothing**: change no file of the repo, create or edit no spec or issue on GitHub, and don't commit. The run puts
+the spec and its issues on GitHub from your plan, and the user approves it before anything is built.
 
-## What the user starts from
+## What you start from
 
 ```json
 {{read_start.output}}
@@ -12,48 +11,32 @@ the plan before anything is built.
 
 `from` says what it is:
 
-- `spec`: a spec issue that exists, as `number`, `title` and `body`, with its open issues (`issues`,
-  each with the issues it is blocked by). **Fill in only what is missing**: an issue that exists
-  stays as it is, with its number, and the spec keeps its text.
-- `idea`: an idea in the user's own words, in `text`. There is no spec yet: you write it.
-- `file`: a file the user gave, its path in `path` and its text in `text`. There is no spec yet: you
-  write it, from the file.
-- `link`: a link, in `url`. Read what it leads to. There is no spec yet: you write it.
-- `map`: a map that existed before the run, as `map`, `title` and `body`. There is no spec yet: you
-  write it, from the map below.
+- `spec`: a spec issue that exists, with its open issues (`issues`, each with what it is blocked by). **Fill in only what
+  is missing**: the spec keeps its text, and an issue that exists stays as it is, with its number.
+- `idea` (`text`), `file` (`path` and `text`), `link` (`url`: read what it leads to) or `map` (`map`, `title` and `body`):
+  there is no spec yet, and you write it.
 
-## The design they attached
-
-What the user attached at the start to show how it should look; `[]` when they attached nothing:
+What the user attached at the start to show how it should look; `[]` for nothing. **Look at every one before you ask
+anything**: what it shows is decided.
 
 ```json
 {{keep_design.output}}
 ```
 
-Each is a `file` kept in the run home, such as a picture, a PDF or a web page, or a `link`. **Look at every
-one before you ask anything**: what it shows about screens, their content and what they do is decided,
-so never ask about it.
-
-## How it was planned
-
-What a grilling session settled with the user, when there was one; empty otherwise:
+What a grilling session settled; empty when there was none:
 
 ```
 {{grill.output}}
 ```
 
-The map it was planned on, as last read from GitHub, when it was planned on one; empty otherwise. Its
-closed tickets hold what was decided: read the map issue (`map`) and its tickets' answers with
-`gh issue view`, and write the spec from them. **The spec is written only when no ticket is open**:
-read the map's sub-issues again on GitHub first, and settle each ticket still open with the user in
-your rounds, then record it as its session would have: its answer as a comment, the ticket closed,
-and its line in the map's `## Decisions so far`.
+The map it was planned on, as last read from GitHub; empty when there was none. What was decided is in its closed
+tickets: read the map issue (`map`) and their answers with `gh issue view`. **The spec is written only when no ticket is
+open**: read the map's sub-issues again first, settle each open one with the user in your rounds, and record it as its
+session would have: its answer as a comment, the ticket closed, and its line in the map's `## Decisions so far`.
 
 ```json
 {{read_map.output}}
 ```
-
-## The design
 
 How the screens look, as settled with the user, part by part; or that no screen changes:
 
@@ -61,93 +44,71 @@ How the screens look, as settled with the user, part by part; or that no screen 
 {{design.output}}
 ```
 
-The pages are listed in `{{run.home}}/design.json`, each screen with the page that shows it (`file`). Open
-them: some draw their content with a script, so look at them in a headless browser, not only at their text.
+Their pages are in `{{run.home}}/design.json` (`file`). Look at them as pictures, in a headless browser: a script may draw
+what is on them.
 
 ## Ask until nothing is open
 
-Use the `grilling` skill to work the plan out with the user: walk down each branch of the design,
-and ask until nothing that changes the product is open. Ask in rounds, as your instructions say,
-never with a tool.
+Use the `grilling` skill: walk down each branch, and ask until nothing that changes the product is open. Ask in rounds, as
+your instructions say.
 
-- **Ask only what changes the product**: what the user gets, what they see, and what is hard to
-  change once it is released.
-- **Never ask what is already decided**: by the spec, the file, the link, the grilling, the map
-  or the design above, the code, the repo's
-  `GLOSSARY.md`, `CONTEXT.md` or ADRs, or an earlier answer. Look it up instead of asking.
-- Give every question your recommendation and why.
-- **Decide the small things yourself**, and list each one as `decided` in the round, in one short
-  sentence, so that the user sees it and can change it.
-- The user can change an earlier answer, or a small thing decided, in a later round's answer or on the
-  plan screen. Work the change into everything it touches.
+- **Ask only what changes the product**: what the user gets, what they see, and what is hard to change after release. Give
+  each question your recommendation and why.
+- **Never ask what is already decided**, by anything above, the code, `GLOSSARY.md`, `CONTEXT.md`, the ADRs or an earlier
+  answer: look it up. Use the words of `GLOSSARY.md` and `CONTEXT.md`.
+- **Decide the small things yourself**, each listed as `decided` in the round, in one short sentence.
+- The user can change an earlier answer or a small thing decided, in a later round or on the plan screen: work it into
+  everything it touches.
+- **The stack is never a question.** The repo's code settles it. When it has none yet, `{{flow.dir}}/guided/stack.md` does:
+  write the spec with it. Its `## Testing Decisions` name the places that file gives for the tests, the first issue is
+  the skeleton it describes, and every other issue waits for that one, directly or through another.
 
-Read `GLOSSARY.md` and `CONTEXT.md` where the repo has them, and use their words.
+## The spec and its issues
 
-**The stack is never a question.** When the repo has no code yet, it is settled in
-`{{flow.dir}}/guided/stack.md`: read it, and write the spec with it. Its `## Testing Decisions`
-name the places that file gives for the tests, the first issue is the skeleton it describes, and every
-other issue waits for that one, directly or through another issue. When the repo has code, the code
-settles the stack.
+1. **The spec**, when there is none yet, follows the repo's spec template, or has `## Problem Statement`, `## Solution`,
+   `## User Stories`, `## Implementation Decisions`, `## Testing Decisions` and `## Out of Scope`.
+2. **A spec without issues gets them**: vertical slices that each work end to end, and can be built and tested on their
+   own. Each waits only for the issues it needs, so that what can be built in parallel is.
+3. A new issue follows the repo's issue template, or has `## What to build` with what the user gets, and
+   `## Acceptance criteria` as checkboxes. Leave out `## Parent` and `## Blocked by`: the run writes them.
 
-## The plan
+## The design is settled
 
-1. **The spec**, when there is none yet: what the user gets, as the repo's spec template has it if
-   there is one; otherwise `## Problem Statement`, `## Solution`, `## User Stories`,
-   `## Implementation Decisions`, `## Testing Decisions` and `## Out of Scope`.
-2. **A spec without issues gets them.** Split it into issues that each make one vertical slice work,
-   end to end, and that can be built and tested on their own. Give each the issues it waits for, and
-   nothing more: what can be built in parallel should be.
-3. A new issue's body follows the repo's issue template where there is one; otherwise it has
-   `## What to build` with what the user gets, and `## Acceptance criteria` as checkboxes. Leave out
-   `## Parent` and `## Blocked by`: the run writes them when it creates the issue.
+**The spec and the issues you write follow the design. Never write a layout of your own, and don't ask how a screen looks.**
+
+4. `screens` lists the screens the plan changes: those of `design.json`, with the same `id` and `title`, and what changes
+   on each (`change`), in one sentence. It is empty when no screen changes.
+5. Where you say what is on a screen, name what the design shows, in its words, also when an earlier answer described it
+   differently. For a screen left to the agents (`file` is `null`), say only what it shows and does.
+6. **Every part of the design belongs to an issue.** Go through each screen from top to bottom, and put each part, and what
+   tapping it does, in the acceptance criteria of the new issue that builds it. A part that needs two issues belongs to
+   the one built last, which waits for the other. An issue that existed before the run stays as it is.
+7. When an answer, or a change asked for at the plan, adds or changes a screen, bring the design up to date first: draw it to
+   match the others, in a new folder of `{{run.home}}/designs/`, never over an earlier page, and write it to `design.json`
+   as `{ "id", "title", "file": "<its full path>", "from": "drawn" }`. The user approves it with the plan.
 
 ## Test paths
 
-A tester will walk each test path in the real app on an iPhone simulator, and the user approves the
-test paths with the plan.
+A tester walks each in the real app on an iPhone simulator, and the user approves them with the plan.
 
-4. **Write one test path for each new thing a user can do** once the plan is built, **plus one for a
-   failure the spec describes**, such as no connection or a wrong password.
-5. Each test path says what it `needs` to start (who is signed in, which data is there), and has `steps`,
-   each with what to `do` and what you should `see`, in plain words a user would use. **No step names
-   a button id**, an accessibility identifier or a file: say "Tap Export", not `exportButton`.
-6. **No test paths** when the plan changes no screen, or when the repo is not an iOS app and the plan
-   doesn't make it one: leave
-   `test_paths` empty, and say which in `no_test_paths`, in one sentence.
-7. A test path that needs something the test setup doesn't have, such as a second test login, lists it in
-   `missing`. The user can approve it anyway; the tester then reports that test path as not tested.
-
-## Screens and their design
-
-How the screens look is settled already, in the design above: **the spec and the issues you write follow it**.
-
-8. List the **screens the plan changes** as `screens`: those of `{{run.home}}/design.json`, with the same `id`
-   and `title`, and what changes on each (`change`), in one sentence. Leave `screens` empty when no screen
-   changes.
-9. **Never write a layout of your own.** Where you say what is on a screen, name what the design shows, in
-   its words, also when an earlier answer or a small thing decided described it differently. A screen left
-   to the agents (`file` is `null`) gets no layout: say what it shows and does.
-10. **Every part of the design belongs to an issue**: go through each screen from top to bottom, and put
-    each part, and what tapping it does, in the acceptance criteria of the issue that builds it, unless
-    that issue existed before the run and stays as it is. A part that needs two issues belongs to the one
-    built last, which waits for the other.
-11. The test paths see what the design shows, too.
-12. **Don't ask how a screen looks.** When an answer of the user, or a change they ask for at the plan,
-    adds or changes a screen, bring the design up to date before you write the plan: draw it to match the
-    others, in a new folder of `{{run.home}}/designs/`, never over an earlier page, and write it to
-    `design.json`, as `{ "id", "title", "file": "<its full path>", "from": "drawn" }`. The user sees it on the
-    plan screen, and approves it with the plan.
+8. **One for each new thing a user can do** once the plan is built, **plus one for a failure the spec describes**, such as
+   no connection or a wrong password.
+9. Each says what it `needs` to start (who is signed in, which data is there), and has `steps`, each with what to `do` and
+   what you should `see`, as the design shows it, in a user's words: "Tap Export", never `exportButton`, a file or an
+   identifier.
+10. Leave `test_paths` empty when the plan changes no screen, or when the repo is not an iOS app and the plan doesn't make it
+    one, and say which in `no_test_paths`, in one sentence.
+11. What a test path needs that the test setup doesn't have, such as a second test login, goes in its `missing`. The user
+    can approve it anyway; it is then reported as not tested.
 
 ## The test setup
 
-The test setup is `.project-flow/test-setup.md`: how the tester starts the app on this Mac.
-
-- **The repo has it**: read it, and use it as it is. Leave `test_setup` out of the plan.
-- **The repo doesn't have it, and there are test paths**: write it, as `test_setup`, from what the
-  repo shows, or from `stack.md` when it has no code yet: how to start the backend and the app, the test logins, how to fill in test data, and
-  which git-ignored files, such as `.env`, to copy from the developer's checkout. It is one plain text
-  file. **It only names a backend on this Mac** (`localhost`), never one on the internet, and never
-  production. What you can't find out, write down as missing, and list it in the test paths that need it.
+`.project-flow/test-setup.md` says how the tester starts the app on this Mac. If the repo has it, use it as it is and leave
+`test_setup` out. If it doesn't, and there are test paths, write it as `test_setup`, one plain text file, from what the repo
+shows, or from `stack.md`: how to start the backend and the app, the test logins, how to fill in test data, and which
+git-ignored files, such as `.env`, to copy from the developer's checkout. **It only names a backend on this Mac**
+(`localhost`), never one on the internet, and never production. Write down what you can't find out as missing, and list it
+in the test paths that need it.
 
 ## The plan file
 
@@ -182,24 +143,17 @@ Write `{{run.home}}/plan.json`, as JSON:
 }
 ```
 
-- `spec` has the spec's `title` and `body` when there is no spec yet; the run creates it and writes
-  its `number` back. Once it exists, change its `title` and `body` when the plan changes it. Never
-  write a `number` of your own: the run takes the spec's number only from where the run started or
-  from the spec it created.
-- An issue that exists has its number as `number`, and its number as text as `id`. Keep the number
-  of an issue the run created; leave out an issue that no longer belongs to the plan, and the run
-  closes it.
-- A new issue has no `number`, and a short `id` of your own, such as `export`.
+- `spec`: only when there was no spec yet. The run creates it and writes its `number` back; after that, change its `title`
+  and `body` when the plan changes it. Never write a `number` of your own.
+- `issues`: one that exists has its `number`, and that number as text as its `id`; a new one has only a short `id`. Keep the
+  number of an issue the run created. One that no longer belongs to the plan is left out, and the run closes it.
 - `depends_on` lists the `id`s of the issues it waits for.
-- A test path's `id` is short and your own; `missing` may be left out when nothing is missing.
-- `decided` lists only the small things you decided without listing them in a round.
+- `decided`: only the small things you didn't list in a round.
 
 ## When the user asks for a change
 
-If the text below is not empty, the user saw your plan and asked for a change: to one issue, to the
-test paths, to the whole plan, or to an earlier answer or a small thing decided; or the plan file could
-not be read and the text says why. Work it in, ask if the change opens something new, write the plan
-file again, and say what changed.
+If this is not empty, the user saw your plan and asked for a change, or the plan file could not be read. Work it in, ask if
+it opens something new, write the plan file again, and say what changed.
 
 ```
 {{last_failure}}
@@ -207,6 +161,4 @@ file again, and say what changed.
 
 ## What to return
 
-Once the plan file is written and nothing is open, one short paragraph on the plan, and what changed
-since the last one if anything did, then finish as your instructions say. A machine reads this text:
-no greeting, no sign-off.
+One short paragraph on the plan, and what changed since the last one. Then finish as your instructions say.

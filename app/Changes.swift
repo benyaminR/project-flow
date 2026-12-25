@@ -1,17 +1,16 @@
-// The changes for your gaps: while the AI makes them, the decisions it works on and that nothing needs
-// you; then the merge approval, with each change, its diagram before and after, how it was checked
+// The changes for your gaps: the decisions the AI works on, in the panel of the node that makes them;
+// then the merge approval, with each change, its diagram before and after, how it was checked
 // and a link to the code, and below it the gaps left as they are and those without a decision.
 // "This isn't right", deciding a gap here or changing a decision sends it all back to the same session.
 // Merge is off while the gates are red; a Merge that failed comes back here with its error.
 import AppKit
 import SwiftUI
 
-/** While the AI makes the changes: every decision and how far it is, and the steps up to the merge approval. */
-struct ChangesAtWork: Decodable, Equatable {
+/** The changes for your gaps: every decision and how far it is. */
+struct MadeChanges: Decodable, Equatable {
   /** `progress` is waiting, working or done. */
   struct Decision: Decodable, Equatable { let title: String; let decision: String?; let needsWork: Bool; let progress: String }
-  struct Step: Decodable, Equatable { let label, status, time: String }
-  let decisions: [Decision]; let done, total: Int; let steps: [Step]
+  let decisions: [Decision]; let done, total: Int
 }
 
 /** What the merge approval shows of the changes, as the run wrote it with the question. */
@@ -38,45 +37,22 @@ struct CheckedChanges: Decodable, Equatable {
 /** How Merge stands: the pull request's address, the error of the last Merge, and why Merge is off while the gates are red. */
 struct MergeStatus: Decodable, Equatable { let pr: String?; let error: String?; let offBecause: String? }
 
-struct ChangesAtWorkView: View {
-  let changes: ChangesAtWork
+/** In the panel of the node that makes the changes: each decision that needs work, and how far it is. */
+struct ChangeList: View {
+  let changes: MadeChanges
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 10) {
-        if changes.total > 0 {
-          ProgressView(value: Double(changes.done), total: Double(changes.total)) { Text("\(changes.done) of \(changes.total) done").fontWeight(.semibold) }
-        }
-        ForEach(Array(changes.decisions.filter(\.needsWork).enumerated()), id: \.offset) { _, d in
-          card {
-            HStack { Text(d.title).fontWeight(.semibold); Spacer(); progress(d.progress) }
-            if let decision = d.decision { Text(decision).foregroundStyle(.secondary) }
+    VStack(alignment: .leading, spacing: 10) {
+      if changes.total > 0 { ProgressView(value: Double(changes.done), total: Double(changes.total)) { Text("\(changes.done) of \(changes.total) done") } }
+      ForEach(Array(changes.decisions.filter(\.needsWork).enumerated()), id: \.offset) { _, d in
+        HStack(alignment: .top, spacing: 8) {
+          StatusMark(status: d.progress == "working" ? "running" : d.progress == "done" ? "done" : "pending")
+          VStack(alignment: .leading, spacing: 1) {
+            Text(d.title)
+            if let decision = d.decision { Text(decision).font(.callout).foregroundStyle(.secondary) }
           }
         }
-        if !changes.steps.isEmpty { Text("Until you can merge").font(.title3.weight(.semibold)).padding(.top, 8) }
-        ForEach(Array(changes.steps.enumerated()), id: \.offset) { _, s in
-          card {
-            HStack {
-              Text(s.label).fontWeight(.medium); Spacer()
-              switch s.status {
-              case "done": Text(s.time.isEmpty ? "Done" : "Done · \(s.time)").font(.callout).foregroundStyle(.green)
-              case "running": ProgressView().controlSize(.small); Text(s.time).font(.callout).foregroundStyle(.secondary)
-              case "skipped": Text("Not needed").font(.callout).foregroundStyle(.secondary)
-              case "gaveUp", "interrupted": Text("Stopped").font(.callout).foregroundStyle(.orange)
-              default: Text("Next").font(.callout).foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
-      }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 16).frame(maxWidth: .infinity)
-    }
-  }
-
-  @ViewBuilder private func progress(_ progress: String) -> some View {
-    switch progress {
-    case "done": Label("Done", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
-    case "working": ProgressView().controlSize(.small); Text("Working on it…").font(.callout).foregroundStyle(.secondary)
-    default: Text("Waiting").font(.callout).foregroundStyle(.secondary)
+      }
     }
   }
 }

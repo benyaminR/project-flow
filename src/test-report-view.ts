@@ -46,6 +46,8 @@ export interface ViewStep {
   /** The second of the video at which it starts; null for a step that was never reached. */
   at: number | null
   mismatches: ViewMismatch[]
+  /** What the screen should look like, shown beside the video, with where the app differs; null without a design. */
+  design: { file: string, differences: Box[] } | null
 }
 
 export interface ViewPath {
@@ -87,14 +89,22 @@ function describeReport(paths: PathReport[], notWalked: number): string {
   return `${listInWords([`${passed} of ${count(total, 'test path works', 'test paths work')}`, ...describeProblems(paths, notWalked)])}.`
 }
 
+/** The design a step is compared with: the one its mismatches name, else the one the step leads to. */
+function findStepDesign(step: StepReport, mismatches: ViewMismatch[]): ViewStep['design'] {
+  const file = mismatches.find((m) => m.design !== null)?.design ?? step.design
+  if (file === undefined) return null
+  return { file, differences: mismatches.filter((m) => m.design === file).flatMap((m) => m.where?.design ?? []) }
+}
+
 function toViewPath(path: PathReport, findGap: FindGap): ViewPath {
   const steps = path.steps.map((step): ViewStep => {
     const at = step.video_at ?? null
+    const mismatches = path.mismatches.filter((m) => m.step === step.step).map((m): ViewMismatch => ({
+      kind: m.kind, expected: m.expected, seen: m.seen, screenshot: m.screenshot ?? null, design: m.design_screenshot ?? m.design ?? null, where: m.where ?? null, at, gap: findGap(path.id, m.step),
+    }))
     return {
       step: step.step, do: step.do, see: step.see, result: step.result, retried: step.retried, notTestedBecause: step.not_tested_because ?? null, at,
-      mismatches: path.mismatches.filter((m) => m.step === step.step).map((m) => ({
-        kind: m.kind, expected: m.expected, seen: m.seen, screenshot: m.screenshot ?? null, design: m.design_screenshot ?? m.design ?? null, where: m.where ?? null, at, gap: findGap(path.id, m.step),
-      })),
+      mismatches, design: findStepDesign(step, mismatches),
     }
   })
   return {

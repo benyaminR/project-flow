@@ -35,6 +35,8 @@ export type StepResult = 'passed' | 'mismatch' | 'not-tested'
 /** One step as the report has it: its result, whether it needed a second try, and the second of the video at which it starts. */
 export interface StepReport {
   step: number, do: string, see: string, result: StepResult, retried: boolean, not_tested_because?: string, video_at?: number
+  /** The design of the screen the step leads to: the session's picture of it, or its page. */
+  design?: string
 }
 
 /** What the session saw that differs from the test path or its design. */
@@ -155,7 +157,8 @@ Save every screenshot in ${dir}. When you are done, write ${dir}/report.json (al
 
 {
   "steps": [{ "step": 1, "result": "passed" | "mismatch" | "not-tested", "retried": false,
-              "not_tested_because": "only for not-tested", "started_at": <unix seconds, from \`date +%s\`, when you began the step> }],
+              "not_tested_because": "only for not-tested", "started_at": <unix seconds, from \`date +%s\`, when you began the step>,
+              "design": "the design of the screen the step leads to, if it has one: your picture of it in ${dir}, else the design file" }],
   "mismatches": [{ "step": 1, "kind": "does-not-work" | "differs-from-design" | "broken-on-the-way",
                    "expected": "", "seen": "", "gap": "the number of the decided gap it goes against, if any",
                    "screenshot": "the file in ${dir}", "design": "the design file, if any",
@@ -629,19 +632,21 @@ function readPathReport(path: TestPath, pathDir: string, session: AgentResult | 
   } catch {
     return notTested(path, 'the session wrote no readable report')
   }
+  const inPathDir = (file: unknown): string | undefined => typeof file === 'string' && file ? (isAbsolute(file) ? file : join(pathDir, file)) : undefined
   const steps: StepReport[] = path.steps.map((step, i) => {
     const reported = (raw.steps ?? []).find((s) => Number(s.step) === i + 1)
     if (reported === undefined) return { step: i + 1, do: step.do, see: step.see, result: 'not-tested', retried: false, not_tested_because: 'the session did not report this step' }
     const result = STEP_RESULTS.includes(reported.result as StepResult) ? reported.result as StepResult : 'not-tested'
     const startedAt = Number(reported.started_at)
+    const design = inPathDir(reported.design)
     return {
       step: i + 1, do: step.do, see: step.see, result, retried: reported.retried === true,
       ...result === 'not-tested' && { not_tested_because: typeof reported.not_tested_because === 'string' ? reported.not_tested_because : 'the session gave no reason' },
       ...Number.isFinite(startedAt) && startedAt > 0 && { video_at: Math.max(0, Math.round((startedAt - recordStart) * 10) / 10) },
+      ...design !== undefined && existsSync(design) && { design },
     }
   })
   const mismatches = (raw.mismatches ?? []).map((m): Mismatch => {
-    const inPathDir = (file: unknown): string | undefined => typeof file === 'string' && file ? (isAbsolute(file) ? file : join(pathDir, file)) : undefined
     const screenshot = inPathDir(m.screenshot)
     const designScreenshot = inPathDir(m.design_screenshot)
     const where = (m.where ?? {}) as { app?: unknown, design?: unknown }
