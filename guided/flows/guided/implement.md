@@ -34,17 +34,25 @@ Do not invent a new seam, and do not add a test project or suite.
 
 ## When the plan can't work as written
 
-You may ask the user, but only when the plan can't work as written: the spec or an issue asks for
-something that can't be built, contradicts itself, or would break what an earlier issue built. Say
-why in the question, plainly, with what you found, and offer the ways forward you see. **Never ask
-about ordinary choices**: where the issue is only ambiguous, decide, and record the assumption.
+**You decide, and you go on.** Nobody answers a question while the build runs, and you wait for no other
+issue. When the spec or an issue asks for something that can't be built, contradicts itself, or would break
+what an earlier issue built, choose the way that best reaches **the goal**: what the user gets from the
+spec's `## Solution` and `## User Stories`. The plan was approved for that goal, so change how it is reached
+before you change what the user gets.
 
-The answer comes back as your next message, and corrects the plan. Before you build on, write what
-changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
+- **You need what another issue builds.** Look on `{{run.branch}}` first: it may be merged by now. Then
+  `git merge {{run.branch}}` into your branch and build on it. If it isn't there yet, build the smallest part
+  of it that you need, as that issue and the spec describe it, so that the two fit when they are merged.
+- **Leave a part out only when no way reaches it**, and build everything else of your issue.
+- Take the way that is easiest to change later when two are equally good.
+- What only a person can give, such as a key or an account, is no reason to stop: build and test without it.
+
+Then write down what you decided, before you build on, in `{{run.home}}/plan-corrections/{{item.id}}.json`:
 
 ```json
 {
-  "why": "One sentence: what was wrong with the plan, and what the user decided.",
+  "why": "For the user, in plain words: what in the plan didn't work, and what you did instead.",
+  "less": "What the user gets less than the plan promised, in one sentence; leave it out when that is nothing.",
   "spec": "The spec's whole new body, if the spec changes; leave it out otherwise.",
   "issues": [
     { "number": 12, "title": "Its title, or a new one", "body": "The issue's whole new body." }
@@ -52,12 +60,16 @@ changed to `{{run.home}}/plan-corrections/{{item.id}}.json`, as JSON:
 }
 ```
 
-- List every issue of the spec the answer changes, this one too, with its whole new body. Leave
+The user reads each `why` in the pull request, and decides about each `less` before the merge. An ordinary
+choice, where the issue is only ambiguous, needs no such file: it goes in your report.
+
+- List every issue of the spec your decision changes, this one too, with its whole new body. Leave
   out `## Parent` and `## Blocked by`: the run keeps them.
 - An issue already merged into `{{run.branch}}` is never rewound, and no issue is added during the
   build: leave it out of the list. If its work has to change, make that change as part of your issue,
   and say so in your issue's new body.
-- If the answer changes nothing, write no file.
+- When no text changes, `issues` is `[]`: the file still says what you decided.
+- Never take a requirement out of the spec to hide that it isn't built: say it in `less`.
 
 Then apply it at once, so that the issues that start while you build already get the new text:
 

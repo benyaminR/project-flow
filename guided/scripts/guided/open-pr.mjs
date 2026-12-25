@@ -4,7 +4,7 @@
 // danger and a footer. Everything meant for an agent goes to the first comment.
 // Usage: node open-pr.mjs <spec> <run-branch> <base>
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { describeResult, describeSteps } from './pr-text.mjs'
@@ -116,6 +116,21 @@ function buildPathFolds() {
       : path.video ? '_The video is only in the app._' : '_There is no video: the test path was not walked._'
     return `<details><summary>${path.title}: ${describeResult(path)}</summary>\n\n${video}\n\n${describeSteps(path, findGapNumber).join('\n')}\n\n</details>`
   })
+}
+
+/** What the agents decided during the build where the plan couldn't work as written, by issue; nothing when they never had to. */
+function buildDecided() {
+  const folder = process.env.PLAN_CORRECTIONS
+  if (!folder || !existsSync(folder)) return []
+  const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
+  const decided = readdirSync(folder).filter((name) => /\.applied(-\d+)?\.json$/.test(name))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    .map((name) => ({ issue: name.split('.')[0], ...JSON.parse(readFileSync(join(folder, name), 'utf8')) }))
+  if (!decided.length) return []
+  return ['## Decided during the build', [
+    'The plan couldn\'t work as written here, so the agents chose another way to its goal:', '',
+    ...decided.flatMap(({ issue, why, less }) => [`- **#${issue}:** ${oneLine(why) || 'The agent didn\'t say why.'}`, ...oneLine(less) ? [`  - **Less than planned:** ${oneLine(less)}`] : []]),
+  ].join('\n')]
 }
 
 /** One plain sentence for a gap's checkbox: its own summary, or what happens today. */
@@ -315,6 +330,7 @@ const body = [
   buildVerdict(),
   '## Summary',
   buildSummary(),
+  ...buildDecided(),
   '## Evidence',
   buildEvidence(),
   '## To do',
