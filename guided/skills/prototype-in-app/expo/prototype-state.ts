@@ -1,63 +1,70 @@
-// Which direction, colors, screen and data state the prototype shows. In memory only; a link can set it.
+// What the switcher shows right now, and the colors that go with it. In memory only.
 import { useSyncExternalStore } from "react";
-import { Platform } from "react-native";
+import { themes, type Colors } from "./themes";
+
+export interface Theme {
+  key: string;
+  name: string;
+  isDark: boolean;
+  /** Its ground and its accent, for the switcher. */
+  swatch: readonly [ground: string, accent: string];
+  colors: Colors;
+}
 
 export interface PrototypeChoice {
   variant: string;
-  /** The theme chosen for each direction, so flipping away and back keeps it. */
-  themeOf: Readonly<Record<string, string>>;
+  /** A theme of this direction; its first one when the direction has none of that name. */
+  theme: string;
   state: string;
   /** Where in the prototype, when it has several screens of its own. It stays on a flip, to compare like with like. */
   screen: string;
-  /** Whether the switcher shows; pictures are taken without it. */
-  bar: boolean;
 }
 
-let choice: PrototypeChoice = { variant: "current", themeOf: {}, state: "ready", screen: "home", bar: true };
+let choice: PrototypeChoice = { variant: "current", theme: "", state: "ready", screen: "home" };
 const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
 
-export function readChoice(): PrototypeChoice {
-  return choice;
-}
-
+export const readChoice = (): PrototypeChoice => choice;
+export const useChoice = (): PrototypeChoice => useSyncExternalStore(subscribe, readChoice, readChoice);
 export function choose(change: Partial<PrototypeChoice>): void {
   choice = { ...choice, ...change };
   listeners.forEach((listener) => listener());
 }
 
-export function chooseTheme(variant: string, theme: string): void {
-  choose({ variant, themeOf: { ...choice.themeOf, [variant]: theme } });
+/** The themes of a direction; none for Current, which keeps the app's own colors. */
+export const listThemes = (variant: string): readonly Theme[] => themes[variant] ?? [];
+
+export function readTheme(): Theme | undefined {
+  const own = listThemes(choice.variant);
+  return own.find(({ key }) => key === choice.theme) ?? own[0];
 }
 
-/** How long a phone hides the switcher for a picture. It then returns, or the user would have no way to flip. */
-const hiddenFor = 12_000;
-let returning: ReturnType<typeof setTimeout> | undefined;
-
-/** Takes the choice from a link such as `exp://127.0.0.1:8090/--/?variant=a:dark&state=empty&bar=0`; `:dark` is a's theme. */
-export function chooseFromLink(url: string | null | undefined): void {
-  const query = url?.split("?")[1];
-  if (!query) return;
-  const given = Object.fromEntries(query.split("&").map((part) => part.split("=").map(decodeURIComponent)));
-  const [variant, theme] = (given.variant ?? "").split(":");
-  if (variant && theme) chooseTheme(variant, theme);
-  choose({
-    ...(variant && { variant }),
-    ...(given.state && { state: given.state }),
-    ...(given.screen && { screen: given.screen }),
-    ...(given.bar && { bar: given.bar !== "0" }),
-  });
-  clearTimeout(returning);
-  // In the browser it stays hidden: the comparison page shows the directions without it.
-  if (!choice.bar && Platform.OS !== "web") returning = setTimeout(() => choose({ bar: true }), hiddenFor);
+export function useTheme(): Theme | undefined {
+  useChoice();
+  return readTheme();
 }
 
-export function useChoice(): PrototypeChoice {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    readChoice,
-    readChoice,
-  );
+/** Goes to the next theme of the direction on screen. */
+export function flipTheme(): void {
+  const own = listThemes(choice.variant);
+  const next = own[(own.findIndex(({ key }) => key === readTheme()?.key) + 1) % own.length];
+  if (next) choose({ theme: next.key });
+}
+
+/**
+ * An object made from the colors, made again for each theme. A style sheet is built once, when its file loads, so
+ * without this it would keep the first theme's colors: `const styles = followTheme(() => StyleSheet.create({ … }))`.
+ */
+export function followTheme<T extends object>(make: (theme: Theme | undefined) => T): T {
+  const made = new Map<Theme | undefined, T>();
+  const read = () => {
+    const theme = readTheme();
+    if (!made.has(theme)) made.set(theme, make(theme));
+    return made.get(theme)!;
+  };
+  // `has` as well as `get`: a list's `map` skips every item it is told isn't there.
+  return new Proxy({} as T, { get: (_, key) => Reflect.get(read(), key), has: (_, key) => Reflect.has(read(), key) });
 }

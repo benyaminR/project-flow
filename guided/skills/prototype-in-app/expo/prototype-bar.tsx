@@ -2,8 +2,7 @@
 // drag moves it out of the way. Part of the tool, not of the design: the same in every project.
 import { useMemo, useRef, useState } from "react";
 import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
-import { choose, chooseTheme, useChoice } from "./prototype-state";
-import { flipTheme, listThemes, useTheme } from "./prototype-theme";
+import { choose, flipTheme, listThemes, useChoice, useTheme } from "./prototype-state";
 
 export interface Option {
   key: string;
@@ -12,7 +11,7 @@ export interface Option {
 }
 
 export function PrototypeBar({ variants, states, screens }: { variants: readonly Option[]; states: readonly Option[]; screens?: readonly Option[] }) {
-  const { variant, state, screen, bar } = useChoice();
+  const { variant, state, screen } = useChoice();
   const theme = useTheme();
   const [isOpen, setIsOpen] = useState(false);
   const offset = useRef(new Animated.Value(0)).current;
@@ -26,7 +25,6 @@ export function PrototypeBar({ variants, states, screens }: { variants: readonly
       }),
     [offset],
   );
-  if (!bar) return null;
 
   const index = Math.max(0, variants.findIndex(({ key }) => key === variant));
   const flip = (step: number) => choose({ variant: variants[(index + step + variants.length) % variants.length]!.key });
@@ -36,7 +34,7 @@ export function PrototypeBar({ variants, states, screens }: { variants: readonly
       {isOpen && (
         <View style={styles.panel}>
           <Choices title="Direction" options={variants} chosen={variants[index]!.key} onChoose={(key) => choose({ variant: key })} />
-          {theme && <Choices title="Colors" options={listThemes(variant)} chosen={theme.key} onChoose={(key) => chooseTheme(variant, key)} />}
+          {theme && <Choices title="Colors" options={listThemes(variant)} chosen={theme.key} onChoose={(key) => choose({ theme: key })} />}
           {screens && <Choices title="Screen" options={screens} chosen={screen} onChoose={(key) => choose({ screen: key })} />}
           <Choices title="Data" options={states} chosen={state} onChoose={(key) => choose({ state: key })} />
         </View>

@@ -101,12 +101,12 @@ console has no error of yours.
 
 ## 6. Hand it over
 
-Leave it running. Show the pictures of `ready` side by side with Current, then:
+Leave it running. Show a picture of each direction in `ready`, and of Current, then:
 
 | Direction | The question it answers | Best when | What it costs |
 | --- | --- | --- | --- |
 
-Show each direction's themes side by side as well. Then your recommendation with its reason, for the direction
+Show each direction's themes as well. Then your recommendation with its reason, for the direction
 and for its theme, how to flip both, and one question: which one, in which colours, or which mix. **Stop
 there**: the choice is the user's.
 

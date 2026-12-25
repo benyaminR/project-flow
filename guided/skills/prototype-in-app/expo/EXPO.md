@@ -15,8 +15,8 @@ build, which takes minutes: say so before starting one.
 
 **No app yet:** `npx create-expo-app@latest <name>-prototype --template blank-typescript@sdk-<version>`. No router is
 needed: `readChoice().screen` says where the user is (`home`, `play/<id>`), one small `nav.ts` changes it with
-`choose({ screen })` and remembers the way back, and the host mounts the screen. Pass the bar `screens`, and add
-`&screen=<key>` to any link below. Keep the bar outside the part that remounts, or its panel closes on each choice.
+`choose({ screen })` and remembers the way back, and the host mounts the screen. Before the first render it calls
+`choose({ variant })` with the first direction, since there is no Current. Pass the bar `screens`.
 
 ## The prototype's files
 
@@ -24,14 +24,14 @@ In `src/prototype/` of the app (or `prototype/` where it has no `src`):
 
 | File | |
 | --- | --- |
-| `prototype-state.ts`, `prototype-theme.ts`, `prototype-bar.tsx` | copied from this folder, as they are |
+| `prototype-bar.tsx`, `prototype-state.ts` | copied from this folder, as they are |
 | `themes.ts` | `themes`: three `Theme`s for each direction, by its key; and the type `Colors`, from the app's theme file |
 | `prototype-host.tsx` | lists the directions and states, and mounts the chosen one under the bar |
 | `use-<screen>.ts` | the one hook that loads the screen's data from the seam, for every direction |
 | `<direction>.tsx` | one per direction |
 
 The host calls `useTheme()` and remounts on each flip (`key={variant + theme?.key + state}`), so every direction
-starts fresh. The route of the
+starts fresh. Keep the bar outside the part that remounts, or its panel closes on each choice. The route of the
 screen renders the host. The fake seam reads `readChoice().state` to answer slowly, with nothing, or with an error.
 
 Where the app keeps a session, start it with one, so it opens on the screen.
@@ -50,16 +50,13 @@ A style sheet is built once, when its file loads, so on its own it keeps the fir
 
 ## First look: the browser
 
-The same code runs in a browser, where a look takes a second and every direction fits side by side. In the
-copy only: `npx expo install react-dom react-native-web @expo/metro-runtime`, add `"web"` to `platforms` in
-`app.json`, start the server, and copy `compare.html` into the app's `public/`:
-
-- One direction: `http://localhost:<port>/?variant=<key>&state=<key>&bar=0`, at 402 × 874. A theme goes behind the direction: `variant=<key>:<theme>`.
-- All of them, live: `/compare.html?variants=current,<key>,<key>,<key>&states=ready,over,empty,loading,error`.
-- One direction's themes: `/compare.html?variants=<key>:<theme>,<key>:<theme>,<key>:<theme>&states=…`.
+The same code runs in a browser, where a look takes a second. In the copy only: `npx expo install react-dom
+react-native-web @expo/metro-runtime`, add `"web"` to `platforms` in `app.json`, start the server, and open
+`http://localhost:<port>` at 402 × 874. Go through the directions, themes, screens and states with the switcher.
 
 Get layout, words, numbers, states and actions right here. It is **not the design's proof**: glass, SF
-Symbols, SF Rounded, haptics, the safe areas and scrolling feel are only right on the simulator.
+Symbols, SF Rounded, haptics, the safe areas and scrolling feel are only right on the simulator. Don't hand it
+over either: the user asked for an app.
 
 ## Second look: the simulator
 
@@ -78,16 +75,8 @@ still open.
 
 **The user tries it here too**, so open its window for them: Xcode 27 and later show simulators in Device Hub
 (`open "$(xcode-select -p)/../Applications/DeviceHub.app"`), earlier ones in Simulator (`open -a Simulator`).
-Hand over the link with `bar=1` as a command they can run, since it opens the app on the right screen.
-
-`shoot.sh` opens one direction in one state by its link, without the bar, and photographs it:
-
-```sh
-sh shoot.sh <udid> <port> <variant> <state> <out.png>
-```
-
-The link is `exp://127.0.0.1:<port>/--/?variant=<key>&state=<key>&bar=0`. On the phone the bar returns by
-itself after 12 seconds; `bar=1` shows it at once. Expo Go's own blue gear isn't part of the design: tell the user.
+Hand over the command that opens the app: `xcrun simctl openurl <udid> exp://127.0.0.1:<port>`. For a picture:
+`xcrun simctl io <udid> screenshot <out.png>`. Expo Go's own blue gear isn't part of the design: tell the user.
 
 ## What goes wrong
 
