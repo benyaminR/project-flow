@@ -102,6 +102,71 @@ const passesEveryStep = (steps: number): { run: string } => writesInTestFolder('
   steps: Array.from({ length: steps }, (_, i) => ({ step: i + 1, result: 'passed', retried: false })), mismatches: [],
 }))
 
+/** Makes calls of the fake `xcrun` or `agent-device` that match `call` fail with `says`, the first `times` of them. */
+function failsAtFirst(repo: TestRepo, tool: 'xcrun' | 'agent-device', call: string, times: number, says: string): void {
+  const file = join(repo.claudeDir, 'bin', tool)
+  const count = join(repo.claudeDir, `${tool}-failed`)
+  const lines = readFileSync(file, 'utf8').split('\n')
+  // After the line that logs the call.
+  lines.splice(2, 0, `case "$*" in ${call}) echo x >> '${count}'; if [ "$(wc -l < '${count}')" -le ${times} ]; then echo '${says}' >&2; exit 1; fi ;; esac`)
+  writeFileSync(file, lines.join('\n'))
+}
+
+test('a simulator that goes off right after it booted is started again, and the path is walked', () => {
+  const repo = newTesterRepo()
+  failsAtFirst(repo, 'xcrun', '"simctl ui "*', 1, 'Software caused connection abort')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const calls = repo.simulatorCalls('xcrun').filter((c) => /^simctl (boot|bootstatus|ui|shutdown) FAKE-UDID/.test(c)).map((c) => c.split(' ')[1])
+  assert.deepEqual(calls.slice(0, 7), ['boot', 'bootstatus', 'ui', 'shutdown', 'boot', 'bootstatus', 'ui'])
+  assert.match(repo.runFile('tests', 'events.log'), /starting the simulator failed · trying again, 2 of 3 · .*Software caused connection abort/)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
+
+test('installing the app is tried again when it fails, and the path is walked', () => {
+  const repo = newTesterRepo()
+  failsAtFirst(repo, 'xcrun', '"simctl install "*', 2, 'Connection interrupted')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl install ')).length, 3)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
+
+test('a video that does not start is tried again, after stopping what the failed try may have begun', () => {
+  const repo = newTesterRepo()
+  failsAtFirst(repo, 'agent-device', '"record start "*', 1, 'recorder busy')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const records = repo.simulatorCalls('agent-device').filter((c) => / record /.test(c)).map((c) => c.split(' ')[2])
+  assert.deepEqual(records, ['start', 'stop', 'start', 'stop'])
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
+
+test('a simulator that never starts is given up after three tries, with the reason', () => {
+  const repo = newTesterRepo()
+  failsAtFirst(repo, 'xcrun', '"simctl boot "*', 9, 'Unable to boot')
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  repo.scriptClaude({ sessions: [] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl boot ')).length, 3)
+  assert.match(readTestReport(repo).paths[0].not_tested_because!, /the simulator did not boot: Unable to boot/)
+})
+
 test('before the first path a tap is shown to arrive; if not, the simulator is restarted and tried again', () => {
   const repo = newTesterRepo()
   // The first tap is lost; the restart makes taps arrive again.

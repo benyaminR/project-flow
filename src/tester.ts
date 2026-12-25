@@ -120,6 +120,15 @@ whatever the path before changed or deleted, such as with a command that empties
 Never turn code signing off in the build command, such as with \`CODE_SIGNING_ALLOWED=NO\`: a build for
 the simulator needs no certificate, and without its signature the app is refused the keychain.`
 
+/** How often a command of the simulator or `agent-device` is tried: one that fails often works a moment later. */
+const DEVICE_TRIES = 3
+const DEVICE_PAUSE_MS = 2_000
+/** How long one try may take before it is killed; long enough for a slow Mac, so that only one that hangs is. */
+const SIMULATOR_MS = 60_000
+const BOOT_MS = 300_000
+const INSTALL_MS = 180_000
+const AGENT_DEVICE_MS = 180_000
+
 /** Build settings that leave the app unsigned, and so without its entitlements: iOS then refuses it the keychain. */
 const SIGNING_OFF = /\s+CODE_SIGN(?:ING_ALLOWED|ING_REQUIRED)=(["']?)NO\1(?=\s|$)|\s+CODE_SIGN_IDENTITY=(?:""|'')?(?=\s|$)/g
 
@@ -202,6 +211,25 @@ export async function runTester(
     writeFileSync(toolLog, `$ ${file} ${args.join(' ')}\n${result.combined}`, { flag: 'a' })
     return result
   }
+  /**
+   * Tries `once`, a step on the simulator that is safe to repeat, until it works, at most `DEVICE_TRIES`
+   * times with a pause between them; `once` says why it didn't work, else null. Returns the last reason.
+   */
+  async function keepTrying(what: string, once: (attempt: number) => Promise<string | null>): Promise<string | null> {
+    for (let attempt = 1; ; attempt++) {
+      const problem = await once(attempt)
+      if (problem === null || attempt === DEVICE_TRIES || run.stopSignal.aborted) return problem
+      event('wait', `${what} failed · trying again, ${attempt + 1} of ${DEVICE_TRIES} · ${readLastLines(problem, 1)}`)
+      await new Promise((r) => setTimeout(r, DEVICE_PAUSE_MS))
+      if (run.stopSignal.aborted) return problem
+    }
+  }
+  /** Runs one command of the simulator or `agent-device` once; says why it didn't work, else null. */
+  const tryDevice = async (file: string, args: string[], timeoutMs: number, env?: Record<string, string>): Promise<string | null> => {
+    const result = await tool(file, args, { env, timeoutMs })
+    if (result.hasTimedOut) return `no answer after ${timeoutMs / 1000} s`
+    return result.exitCode === 0 ? null : readLastLines(result.combined, 5) || `exit code ${result.exitCode}`
+  }
   /** Runs one command of the cleanup, which must run also while the run stops. */
   const cleanUp = (file: string, args: string[], env: Record<string, string> = {}): void => {
     const result = spawnSync(file, args, { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 60_000 })
@@ -219,21 +247,46 @@ export async function runTester(
     })
   }
 
-  /** Boots the simulator and waits until it has booted; false if it didn't. */
-  async function bootSimulator(id: string): Promise<boolean> {
-    const booted = await tool('xcrun', ['simctl', 'boot', id])
-    if (booted.exitCode !== 0 || run.stopSignal.aborted) return false
-    return (await tool('xcrun', ['simctl', 'bootstatus', id])).exitCode === 0 && !run.stopSignal.aborted
+  /**
+   * Boots the simulator, waits until it has booted, and sets it to light mode; says why when it can't,
+   * else null. The three are tried again together: a simulator that went off right after it booted fails
+   * only at the light mode, and only a new boot helps.
+   */
+  function startSimulator(id: string): Promise<string | null> {
+    return keepTrying('starting the simulator', async (attempt) => {
+      if (attempt > 1) await tool('xcrun', ['simctl', 'shutdown', id], { timeoutMs: SIMULATOR_MS })
+      const notBooted = await tryDevice('xcrun', ['simctl', 'boot', id], SIMULATOR_MS)
+        ?? await tryDevice('xcrun', ['simctl', 'bootstatus', id], BOOT_MS)
+      if (notBooted !== null) return `the simulator did not boot: ${notBooted}`
+      const notLight = await tryDevice('xcrun', ['simctl', 'ui', id, 'appearance', 'light'], SIMULATOR_MS)
+      return notLight === null ? null : `the simulator could not be set to light mode: ${notLight}`
+    })
   }
+
+  /** Opens the app in the session of `env`; says why when it can't, else null. */
+  const openApp = (id: string, bundle: string, env: Record<string, string>): Promise<string | null> =>
+    keepTrying('opening the app', () => tryDevice('agent-device', ['open', bundle, '--platform', 'ios', '--udid', id], AGENT_DEVICE_MS, env))
+
+  /** Installs the app on the simulator; says why when it can't, else null. */
+  const installApp = (id: string, file: string): Promise<string | null> =>
+    keepTrying('installing the app', () => tryDevice('xcrun', ['simctl', 'install', id, file], INSTALL_MS))
 
   /** The UDIDs of the simulators with this name, from `simctl list devices -j`. */
   async function listSimulators(name: string): Promise<string[]> {
-    const listed = await tool('xcrun', ['simctl', 'list', 'devices', '-j'], { cwd: dir })
+    const listed = await tool('xcrun', ['simctl', 'list', 'devices', '-j'], { cwd: dir, timeoutMs: SIMULATOR_MS })
     try {
       const { devices } = JSON.parse(listed.stdout) as { devices: Record<string, { name: string, udid: string }[]> }
       return Object.values(devices).flat().filter((d) => d.name === name).map((d) => d.udid)
     } catch {
       return []
+    }
+  }
+
+  /** Deletes the run's simulators, also one that a killed command or orchestrator left behind. */
+  async function deleteSimulators(): Promise<void> {
+    for (const left of await listSimulators(simulatorName)) {
+      cleanUp('xcrun', ['simctl', 'shutdown', left])
+      cleanUp('xcrun', ['simctl', 'delete', left])
     }
   }
 
@@ -278,9 +331,9 @@ export async function runTester(
     await stopBackend()
     const filled = await fillTestData(app)
     if (filled !== null || run.stopSignal.aborted) return filled
-    await tool('xcrun', ['simctl', 'uninstall', id, app.bundle])
-    const installed = await tool('xcrun', ['simctl', 'install', id, file])
-    return installed.exitCode === 0 ? null : `the app could not be installed again: ${readLastLines(installed.combined, 5)}`
+    await tool('xcrun', ['simctl', 'uninstall', id, app.bundle], { timeoutMs: SIMULATOR_MS })
+    const notInstalled = await installApp(id, file)
+    return notInstalled === null ? null : `the app could not be installed again: ${notInstalled}`
   }
 
   // A worktree of the run branch as it is, so that what the build makes never reaches the run branch.
@@ -293,10 +346,7 @@ export async function runTester(
     // What an earlier attempt killed with the orchestrator left behind: its worktree and its simulator.
     cleanUp('git', ['-C', state.worktree, 'worktree', 'remove', '--force', appDir])
     cleanUp('git', ['-C', state.worktree, 'worktree', 'prune'])
-    for (const left of await listSimulators(simulatorName)) {
-      cleanUp('xcrun', ['simctl', 'shutdown', left])
-      cleanUp('xcrun', ['simctl', 'delete', left])
-    }
+    await deleteSimulators()
     try {
       runGit(state.worktree, 'worktree', 'add', '-q', '--detach', appDir, 'HEAD')
     } catch (err) {
@@ -304,16 +354,27 @@ export async function runTester(
     }
 
     // ---- The simulator: one iPhone on the newest installed iOS, in light mode.
-    const runtimes = await tool('xcrun', ['simctl', 'list', 'runtimes', '-j'])
-    const device = pickDevice(runtimes.stdout)
-    if (device === null) return finish(notTestedAll(paths, 'no iOS simulator runtime with an iPhone is installed'))
-    const created = await tool('xcrun', ['simctl', 'create', simulatorName, device.type, device.runtime])
+    const picked: { runtime: string, type: string }[] = []
+    const noDevice = await keepTrying('listing the simulators', async () => {
+      const device = pickDevice((await tool('xcrun', ['simctl', 'list', 'runtimes', '-j'], { timeoutMs: SIMULATOR_MS })).stdout)
+      if (device !== null) picked.push(device)
+      return device === null ? 'no iOS simulator runtime with an iPhone is installed' : null
+    })
     if (run.stopSignal.aborted) return interrupt()
-    if (created.exitCode !== 0 || !created.stdout.trim()) return finish(notTestedAll(paths, `the simulator could not be made: ${readLastLines(created.combined, 5)}`))
-    udid = created.stdout.trim()
-    if (!await bootSimulator(udid)) return run.stopSignal.aborted ? interrupt() : finish(notTestedAll(paths, 'the simulator did not boot'))
-    const light = await tool('xcrun', ['simctl', 'ui', udid, 'appearance', 'light'])
-    if (light.exitCode !== 0) return finish(notTestedAll(paths, `the simulator could not be set to light mode: ${readLastLines(light.combined, 5)}`))
+    if (noDevice !== null) return finish(notTestedAll(paths, noDevice))
+    const [device] = picked
+    const notMade = await keepTrying('making the simulator', async (attempt) => {
+      if (attempt > 1) await deleteSimulators()
+      const created = await tool('xcrun', ['simctl', 'create', simulatorName, device.type, device.runtime], { timeoutMs: SIMULATOR_MS })
+      if (created.exitCode !== 0 || !created.stdout.trim()) return created.hasTimedOut ? `no answer after ${SIMULATOR_MS / 1000} s` : readLastLines(created.combined, 5)
+      udid = created.stdout.trim()
+      return null
+    })
+    if (run.stopSignal.aborted) return interrupt()
+    if (notMade !== null || udid === undefined) return finish(notTestedAll(paths, `the simulator could not be made: ${notMade}`))
+    const notStarted = await startSimulator(udid)
+    if (run.stopSignal.aborted) return interrupt()
+    if (notStarted !== null) return finish(notTestedAll(paths, notStarted))
     event('start', `simulator ${udid} · ${device.type.split('.').at(-1)} · ${device.runtime.split('.').at(-1)}`)
 
     // ---- The app: the start session reads the test setup; the orchestrator builds and starts it.
@@ -338,9 +399,9 @@ export async function runTester(
     if (run.stopSignal.aborted) return interrupt()
     if (filled !== null) return finish(notTestedAll(paths, filled))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
-    const installed = await tool('xcrun', ['simctl', 'install', udid, app])
+    const notInstalled = await installApp(udid, app)
     if (run.stopSignal.aborted) return interrupt()
-    if (installed.exitCode !== 0) return finish(notTestedAll(paths, `the app could not be installed on the simulator: ${readLastLines(installed.combined, 5)}`))
+    if (notInstalled !== null) return finish(notTestedAll(paths, `the app could not be installed on the simulator: ${notInstalled}`))
     event('start', `${start.app.bundle} installed`)
 
     // ---- A tap must arrive before the first path; a simulator that ignores touches is restarted once.
@@ -348,9 +409,8 @@ export async function runTester(
     const tapsArrive = async (attempt: number): Promise<boolean> => {
       const env = agentDeviceEnv(join(dir, `tap-check-${attempt}`))
       try {
-        const opened = await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid!], { env })
-        if (opened.exitCode !== 0) return false
-        const tapped = await tool('agent-device', ['press', '10', '10'], { env })
+        if (await openApp(udid!, start.app.bundle, env) !== null) return false
+        const tapped = await tool('agent-device', ['press', '10', '10'], { env, timeoutMs: AGENT_DEVICE_MS })
         // The simulator from the trial that ignored touches said so: "no usable touchscreen HID service".
         return tapped.exitCode === 0 && !/touchscreen/i.test(tapped.combined)
       } finally {
@@ -360,8 +420,8 @@ export async function runTester(
     if (!await tapsArrive(1)) {
       if (run.stopSignal.aborted) return interrupt()
       event('wait', 'a tap did not arrive · restarting the simulator')
-      await tool('xcrun', ['simctl', 'shutdown', udid])
-      if (!await bootSimulator(udid) || !await tapsArrive(2)) {
+      await tool('xcrun', ['simctl', 'shutdown', udid], { timeoutMs: SIMULATOR_MS })
+      if (await startSimulator(udid) !== null || !await tapsArrive(2)) {
         if (run.stopSignal.aborted) return interrupt()
         return finish(notTestedAll(paths, 'taps don\'t arrive on the simulator, also after a restart'))
       }
@@ -399,14 +459,20 @@ export async function runTester(
       // The second the recording began; a step's `started_at` is counted from it.
       let recordStart = 0
       try {
-        const opened = await tool('agent-device', ['open', start.app.bundle, '--platform', 'ios', '--udid', udid], { env })
-        if (opened.exitCode !== 0) notStarted = `the app did not open: ${readLastLines(opened.combined, 5)}`
+        const notOpen = await openApp(udid, start.app.bundle, env)
+        if (notOpen !== null) notStarted = `the app did not open: ${notOpen}`
         else {
-          const beforeRecord = Date.now() / 1000
-          const recording = await tool('agent-device', ['record', 'start', video], { env })
-          // The recording begins somewhere while `record start` runs: take the middle.
-          recordStart = (beforeRecord + Date.now() / 1000) / 2
-          if (recording.exitCode !== 0) notStarted = `the video could not be started: ${readLastLines(recording.combined, 5)}`
+          const notRecording = await keepTrying('starting the video', async (attempt) => {
+            // A try that was killed may have begun a recording, which refuses the next one.
+            if (attempt > 1) cleanUp('agent-device', ['record', 'stop'], env)
+            const beforeRecord = Date.now() / 1000
+            const problem = await tryDevice('agent-device', ['record', 'start', video], AGENT_DEVICE_MS, env)
+            // The recording begins somewhere while `record start` runs: take the middle.
+            recordStart = (beforeRecord + Date.now() / 1000) / 2
+            return problem
+          })
+          if (run.stopSignal.aborted) return interrupt()
+          if (notRecording !== null) notStarted = `the video could not be started: ${notRecording}`
           else session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, udid, start.app.bundle, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
         }
       } finally {
