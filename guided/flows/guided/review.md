@@ -32,8 +32,10 @@ Fix what is real:
   or a test title. A new term goes into `GLOSSARY.md` in the same change.
 - A known gap against a prototype that the issue names is in scope: the prototype wins on look and
   motion. So is a known gap against the design of a screen the issue touches, listed in
-  `{{run.home}}/design.json` and kept in the run home: the design wins on look. A design never goes
-  into the repo.
+  `{{run.home}}/design.json` and kept in the run home. **The design decides what is on a screen, where, and
+  in which words; the spec and the issue decide how it behaves**: that the issue doesn't ask for a part, or
+  describes another layout, is no reason to leave the gap. Leave only what another issue builds, and name
+  that issue. A design never goes into the repo.
 - Fix each known gap of the implement report below that the issue asks for.
 
 ## An earlier review

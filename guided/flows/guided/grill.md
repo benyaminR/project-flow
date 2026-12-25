@@ -33,6 +33,8 @@ product is open. Ask in rounds, as your instructions say, never with a tool.
   change once it is released.
 - **Never ask what is already decided**: by the file, the link, the code, the repo's `GLOSSARY.md`,
   `CONTEXT.md` or ADRs, or an earlier answer. Look it up instead of asking.
+- **Leave how a screen looks to the design**, which is settled after you: ask and decide what a screen
+  shows and does, never its layout, such as rings, bars, tabs or arrows.
 - Give every question your recommendation and why.
 - **Decide the small things yourself**, and list each one as `decided` in the round, in one short
   sentence, so that the user sees it and can change it.
@@ -55,5 +57,6 @@ output, and what is settled so far below it. The run charts the map from it.
 
 Once nothing is open, everything you settled, for the session that writes the plan: each question you
 asked with the user's answer, the small things you decided as the user kept or changed them, and what
-you found in the repo that the plan needs. That session never sees your rounds, so leave nothing out.
+you found in the repo that the plan needs. Give the path of each file they attached to an answer. That
+session never sees your rounds, so leave nothing out.
 Then finish as your instructions say. A machine reads this text: no greeting, no sign-off.
