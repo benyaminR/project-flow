@@ -35,7 +35,7 @@ only if it fails.
 | The test setup the plan wrote goes into the repo, and the approved test paths are kept in the run home | `test_setup` → [`write-test-setup.mjs`](scripts/guided/write-test-setup.mjs), `keep_test_paths` → [`keep-test-paths.mjs`](scripts/guided/keep-test-paths.mjs) |
 | Bring in the latest main, and run the gates before the first issue, unless the repo has no code yet | `latest_main`, `has_code` → [`has-code.mjs`](scripts/guided/has-code.mjs), `baseline` |
 | Each issue: implement test-first, gate, review, gate, merge one at a time, full gate | `build` |
-| A wrong plan found while an issue is built: its agent asks, and the answer corrects the spec and its issues | `implement` (`can_ask`), `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
+| A plan that can't work as written, found while an issue is built: its agent decides, without asking, and corrects the spec and its issues; the PR lists it, and what you get less than planned becomes a gap | `implement`, `correct_plan` → [`correct-plan.mjs`](scripts/guided/correct-plan.mjs) |
 | Test paths the plan changed during the build are marked as changed | `changed_test_paths` |
 | Mutation testing, in a repo with a `mutation` script, such as a new app's: small mistakes are put into the code, and when the tests notice too few, a session writes the missing tests until the repo's bar is met | `weak_tests` → [`find-weak-tests.mjs`](scripts/guided/find-weak-tests.mjs), `strengthen_tests` ([prompt](flows/guided/strengthen-tests.md)), `mutation_gate` |
 | Fix the names, then the spec review, the architecture review and the tester, all three at the same time (`together: reviews`) | `naming_fix` … `test` |
@@ -58,10 +58,11 @@ plan is shown. A change asked for at the plan, also to an earlier answer or a sm
 to the same planning session, and the plan is shown again. The run branch is `project-flow/<run id>`,
 where a long start, such as an idea, is shortened to its first words and a short hash.
 
-When an issue's agent finds during the build that the plan can't work as written, it asks you why
-instead of getting stuck; it never asks about ordinary choices. Your answer goes back to it, and it
+**The build never asks you anything.** When an issue's agent finds that the plan can't work as written, it
+chooses what best reaches the plan's goal and goes on, without waiting for you or for another issue. It
 writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies
 what is left after it): the spec and the issues not yet built
 get the new text on GitHub, where their agents read it. No issue is added during the build: one
-already merged is never rewound, and the agent that asked makes its change in its own issue. Issues that don't
-need your answer go on while the question is open.
+already merged is never rewound, and the agent that decided makes its change in its own issue. The pull
+request says what was decided and why, and where you get less than you approved, you decide about it
+with the other gaps, before the merge.

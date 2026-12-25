@@ -625,7 +625,7 @@ if (/^Find the commands/.test(kind)) {
   console.log((/On a map/.test(prompt) ? 'On a map\\n' : '') + 'Settled so far: customers get a CSV file.\\n<finished/>')
 } else if (/^Grill the user/.test(kind)) {
   console.log('Settled: customers get a CSV file of all their orders.\\n<finished/>')
-} else if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || (/^The user answered your questions/.test(kind) && !existsSync(h + '/asking'))) {
+} else if (/^Make the plan/.test(kind) || /Build this plan\\?/.test(prompt) || /^The user answered your questions/.test(kind)) {
   // A change asked for at the plan comes back to the same session, which knows where its plan is.
   if (/^Make the plan/.test(kind)) writeFileSync(h + '/plan-path', prompt.match(/\`([^\`]*plan\\.json)\`/)[1])
   if (/^Make the plan/.test(kind) && existsSync(h + '/asks-first')) {
@@ -646,11 +646,13 @@ if (/^Find the commands/.test(kind)) {
   }
 } else if (/^Implement issue #(\\d+)/.test(kind)) {
   const n = kind.match(/#(\\d+)/)[1]
-  // An issue with a wrong-plan-<n> file finds that the plan can't work, and asks that round.
-  if (existsSync(h + '/wrong-plan-' + n)) {
-    writeFileSync(h + '/asking', n)
-    writeFileSync(h + '/correction-path', prompt.match(/\`([^\`]*plan-corrections[^\`]*\\.json)\`/)[1])
-    console.log(readFileSync(h + '/wrong-plan-' + n, 'utf8'))
+  // An issue with a correction-<n>.json finds that the plan can't work, decides, and writes it down.
+  if (existsSync(h + '/correction-' + n + '.json')) {
+    const correctionPath = prompt.match(/\`([^\`]*plan-corrections\\/\\d+\\.json)\`/)[1]
+    mkdirSync(dirname(correctionPath), { recursive: true })
+    writeFileSync(correctionPath, readFileSync(h + '/correction-' + n + '.json', 'utf8'))
+    writeFileSync('issue-' + n + '.txt', 'built another way\\n')
+    console.log('implemented another way')
   } else {
     // With $HOME/builds-skeleton, the first issue makes the shipped gates work, as an npm project of its own.
     if (n === '41' && existsSync(h + '/builds-skeleton')) {
@@ -668,13 +670,6 @@ if (/^Find the commands/.test(kind)) {
     }
     console.log('implemented\\n<finished/>')
   }
-} else if (/answered your questions/.test(prompt)) {
-  // The answer corrects the plan: the session writes the correction it was given in correction-<n>.json.
-  const n = readFileSync(h + '/asking', 'utf8')
-  mkdirSync(dirname(readFileSync(h + '/correction-path', 'utf8')), { recursive: true })
-  writeFileSync(readFileSync(h + '/correction-path', 'utf8'), readFileSync(h + '/correction-' + n + '.json', 'utf8'))
-  writeFileSync('issue-' + n + '.txt', 'built after the answer\\n')
-  console.log('implemented after the answer\\n<finished/>')
 } else if (/^Read the test setup/.test(kind)) {
   writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/start.json', JSON.stringify({ build: 'mkdir -p build/Shop.app', app: 'build/Shop.app', bundle: 'com.example.shop' }))
   console.log('The app builds with xcodebuild.')
@@ -899,49 +894,11 @@ const WRONG_PLAN = {
   ],
 }
 
-const WRONG_PLAN_ROUND = `The plan can't work as written.
-<questions>
-[{ "title": "The CSV is too big to download", "question": "**Why:** the orders reach 2 GB, which no browser downloads from a button.\\n\\nWhat should the export be?",
-   "options": [{ "label": "A link sent by email", "explanation": "The file is made in the background." }, { "label": "Leave the plan as it is", "explanation": "Large exports fail." }],
-   "recommended": "A link sent by email", "why": "It works for any size." }]
-</questions>`
-
-/** The guided run built up to the button's question: the CSV is merged, the button asks. */
-function guidedRunAskingAboutThePlan(): TestRepo {
+test('in the guided flow, an issue that finds the plan wrong decides by itself: nothing is asked, the issues not yet built take the new text, a merged one stays, and the PR says what was decided', { timeout: 240_000 }, () => {
   const repo = guidedRepo({ plan: WRONG_PLAN })
-  writeFileSync(join(repo.home, 'wrong-plan-42'), WRONG_PLAN_ROUND)
-  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
-  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
-  const r = repo.cli('resume', GUIDED_RUN)
-  assert.equal(r.code, 4, r.stderr + r.stdout)
-  return repo
-}
-
-test('in the guided flow, an issue that finds the plan wrong asks why, and the issues that do not need the answer go on while it is open', { timeout: 180_000 }, () => {
-  const repo = guidedRunAskingAboutThePlan()
-
-  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
-  assert.equal(state.status, 'waiting')
-  assert.equal(state.reason, 'question')
-  const items = state.nodes.build.items
-  assert.equal(items['41'].status, 'done')
-  assert.equal(items['44'].status, 'done', 'the docs need only the CSV, and are built while the question is open')
-  assert.equal(items['43'].status, 'pending', 'the icon waits for the button')
-  const asked = JSON.parse(repo.runFile(GUIDED_RUN, 'questions/42/implement-1.1.json'))
-  assert.equal(asked.questions[0].title, 'The CSV is too big to download')
-  assert.match(asked.questions[0].question, /\*\*Why:\*\*/)
-  // The building agent may ask, and is told to ask only when the plan can't work as written.
-  const implement = repo.claudeSessions().find((s) => /^Implement issue #42/.test(s.prompt))!
-  assert.match(implement.argv[implement.argv.indexOf('--append-system-prompt') + 1], /<finished\/>/)
-  assert.match(implement.prompt, /can't work as written/)
-  assert.match(implement.prompt, /ordinary choices/)
-})
-
-test('in the guided flow, the answer to a wrong plan updates the spec and its issues: an issue not yet built takes the new text, a merged one stays as it is, and the list is not read again', { timeout: 240_000 }, () => {
-  const repo = guidedRunAskingAboutThePlan()
-  const before = github(repo).issues!.find((i) => i.number === 41)!.body
   writeFileSync(join(repo.home, 'correction-42.json'), JSON.stringify({
-    why: 'The orders are too big to download from a button: they are sent as a link by email.',
+    why: 'The orders are too big to download from a button, so they are sent as a link by email.',
+    less: 'The file does not open at once.',
     spec: 'Customers can export their orders, sent to them as a link by email.',
     issues: [
       { number: 41, title: 'Orders as a link by email', body: '## What to build\n\nThe CSV made in the background, and a link to it sent by email.' },
@@ -949,32 +906,38 @@ test('in the guided flow, the answer to a wrong plan updates the spec and its is
       { number: 43, title: 'Export icon', body: '## What to build\n\nAn envelope icon on the button.' },
     ],
   }))
-
-  const answers = join(repo.runHome(GUIDED_RUN), 'answers', '42')
-  mkdirSync(answers, { recursive: true })
-  writeFileSync(join(answers, 'implement-1.1.json'), JSON.stringify({ answers: ['A link sent by email'] }))
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  const before = github(repo).issues!.find((i) => i.number === 41)!.body
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
   const r = repo.cli('resume', GUIDED_RUN)
 
   assert.equal(r.code, 4, r.stderr + r.stdout)
-  const issues = github(repo).issues!
-  const issue = (n: number) => issues.find((i) => i.number === n)!
+  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  assert.equal(state.nodes.decide.status, 'asking', 'the first question after the plan is about the gaps')
+  assert.equal(repo.runFileExists(GUIDED_RUN, 'questions/42'), false)
+  const implement = repo.claudeSessions().find((s) => /^Implement issue #42/.test(s.prompt))!
+  assert.match(implement.prompt, /You decide, and you go on/)
+  assert.doesNotMatch(implement.argv.join('\n'), /<questions>/, 'its session is not taught to ask')
+
+  const issue = (n: number) => github(repo).issues!.find((i) => i.number === n)!
   assert.equal(issue(40).body, 'Customers can export their orders, sent to them as a link by email.')
   assert.match(issue(42).body, /^## What to build\n\nA button that sends the link\./)
   assert.match(issue(43).body, /^## What to build\n\nAn envelope icon on the button\./)
   assert.match(issue(43).body, /## Parent\n\n#40/, 'the issue keeps its parent')
   assert.match(issue(43).body, /## Blocked by\n\n- #42/, 'and what it waits for')
   assert.equal(issue(41).body, before, 'the merged issue is not rewound')
-  assert.equal(issue(44).title, 'Export docs', 'an issue the answer does not change stays as it is')
+  assert.equal(issue(44).title, 'Export docs', 'an issue the decision does not change stays as it is')
   assert.equal(issue(45), undefined, 'no issue is added during the build')
-
-  const state = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
   assert.deepEqual(Object.keys(state.nodes.build.items), ['41', '42', '43', '44'])
   // Publishing again while other issues build would hide the spec's number from them.
   assert.equal(state.nodes.publish.runs, 1, 'the plan is published once')
-  assert.equal(state.nodes.build.items['43'].status, 'done')
   const icon = repo.claudeSessions().find((s) => /^Implement issue #43/.test(s.prompt))!
   assert.match(icon.prompt, /gh issue view 43[\s\S]*the text on GitHub counts/, 'the issue not yet built is built from its new text on GitHub')
   assert.equal(repo.git('show', 'project-flow/guided-40:issue-41.txt'), 'built', 'nothing is rewound')
+  assert.equal(repo.git('show', 'project-flow/guided-40:issue-42.txt'), 'built another way')
+
+  assert.match(github(repo).prs[0].body, /## Decided during the build\n\n[^\n]+\n\n- \*\*#42:\*\* The orders are too big[^\n]+\n {2}- \*\*Less than planned:\*\* The file does not open at once\./)
+  assert.match(repo.claudeSessions().find((s) => /^Check every finding/.test(s.prompt))!.prompt, /plan-corrections\//)
 })
 
 test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {

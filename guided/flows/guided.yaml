@@ -232,14 +232,14 @@ nodes:
     catch_up: true
     catch_up_on_failure: [conflict]
     nodes:
-      # It may ask, only when the plan can't work as written; the answer corrects the plan.
+      # It never asks: where the plan can't work as written, it decides what best reaches the plan's goal,
+      # and writes that down as a plan correction. The pull request lists every one.
       - id: implement
         label: Write the code
         agent: guided/implement.md
-        can_ask: true
         max_runs: 3
         timeout: 90m
-      # What the answer to a wrong plan changed goes to the spec and its issues on GitHub, where the
+      # What the agent decided where the plan was wrong goes to the spec and its issues on GitHub, where the
       # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
       - id: correct_plan
         label: Correct the plan
@@ -388,6 +388,7 @@ nodes:
       TEST_STATUS: "{{test.status}}"
       TEST_PATHS: "{{run.home}}/test-paths.json"
       FINDINGS: "{{run.home}}/findings.md"
+      PLAN_CORRECTIONS: "{{run.home}}/plan-corrections"
       DESCRIPTION: "{{describe.output}}"
       DESCRIPTION_STATUS: "{{describe.status}}"
 

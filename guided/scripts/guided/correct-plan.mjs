@@ -1,10 +1,11 @@
-// Applies what an issue's agent wrote after the user corrected the plan during the build: the spec's
+// Applies what an issue's agent decided where the plan couldn't work as written during the build: the spec's
 // new body, and each changed issue's. An issue not yet built takes its new title and body, on GitHub
 // and in the plan, keeping its `## Parent` and `## Blocked by`; an issue already merged into the run
-// branch stays as it is, and the agent that asked makes the change in its own issue. Without a plan correction, the plan is unchanged.
+// branch stays as it is, and the agent that decided makes the change in its own issue. Without a plan correction, the plan is unchanged.
 // Usage: node correct-plan.mjs <spec> <plan.json> <correction.json> <built>
-//   <correction.json> is {"why", "spec"?, "issues": [{"number", "title"?, "body"}]}; <built> lists the
-//   issues merged into the run branch, one per line. The plan correction is kept as <correction>.applied.json.
+//   <correction.json> is {"why", "less"?, "spec"?, "issues": [{"number", "title"?, "body"}]}; <built> lists the
+//   issues merged into the run branch, one per line. The plan correction is kept as <correction>.applied.json,
+//   a later one of the same issue as <correction>.applied-2.json, for the pull request.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
@@ -58,5 +59,7 @@ for (const entry of correction.issues ?? []) {
 
 writeFileSync(`${planPath}.tmp`, JSON.stringify(plan, null, 2) + '\n')
 renameSync(`${planPath}.tmp`, planPath)
-renameSync(correctionPath, correctionPath.replace(/\.json$/, '.applied.json'))
+let kept = correctionPath.replace(/\.json$/, '.applied.json')
+for (let n = 2; existsSync(kept); n++) kept = correctionPath.replace(/\.json$/, `.applied-${n}.json`)
+renameSync(correctionPath, kept)
 console.log(told.join('\n') || 'the plan is unchanged')

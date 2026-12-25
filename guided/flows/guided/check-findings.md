@@ -15,6 +15,14 @@ Each issue's review fixed what it could and reported the rest. Its reports are t
 `{{run.home}}/reviews/`, one per issue, named by its issue number. Every finding there that it did
 not fix goes through the same check as the reports below.
 
+### What the build decided
+
+Where the plan couldn't work as written, an issue's agent decided another way without asking, and wrote it
+down in `{{run.home}}/plan-corrections/`, as `<issue>.applied.json` and `<issue>.applied-2.json`; there is no
+such folder when it never happened. The spec already has the new text, so it can't show you what was lost.
+**Every `less` in them that is still true is a gap**: the user approved more than they get. Its first option
+builds what is missing, when that can be done.
+
 ### Naming — {{naming_fix.status}}
 
 The naming session fixed the names that break the repo's rules before the other reviews ran. The
