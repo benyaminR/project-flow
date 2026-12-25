@@ -30,34 +30,27 @@ defaults:
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
 # builds the skeleton that makes them work (guided/stack.md), and every issue after it adds its tests to
 # them. A repo with other checks has its own in the checks file, which the run finds, you confirm once, and
-# then run instead of these. `unit` runs after each issue is built and reviewed, and `full` once it is merged
-# into the run branch, and after the changes you decided on. Both also test the tests of what just changed.
-# `checks` leaves that out, for code that is not the run's, or that no session can go back to: before the
-# first issue, after the names are fixed, and at Merge.
+# then run instead of these. `unit` runs after each issue is built and reviewed, and after the changes you
+# decided on, and also tests the tests of what just changed. `full` leaves that out: it runs on the run
+# branch before the first issue, once an issue is merged, after the names are fixed, and at Merge.
 
 gates:
-  checks:
+  unit:
     checks_file: &checks_file .project-flow/checks.json
     checks:
       # The orchestrator commits everything git does not ignore.
       - &node_modules_ignored { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
       - &install { id: install, run: "npm ci", timeout: 15m }
-      - &gate { id: gate, run: "npm run gate", timeout: 30m }
-  unit:
-    checks_file: *checks_file
-    checks: &checks_and_mutation
-      - *node_modules_ignored
-      - *install
       # Mutation testing: small mistakes are put into the files that changed, and the tests have to notice
       # enough of them. It works in a copy, so it runs beside the gate; the first to fail stops the other.
       # Skipped in a repo without Stryker, which a new app has (guided/stack.md).
       - id: gate_and_mutation
         parallel:
-          - *gate
+          - &gate { id: gate, run: "npm run gate", timeout: 30m }
           - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 40m }
   full:
     checks_file: *checks_file
-    checks: *checks_and_mutation
+    checks: [*node_modules_ignored, *install, *gate]
 
 handlers:
   - id: conflict
@@ -227,7 +220,7 @@ nodes:
     phase: Build
     label: First check
     description: "Runs all your checks on the code as it is now, so that a later failure comes from the new work. Skipped when the project has no code yet."
-    gate: checks
+    gate: full
     when: "{{has_code.output}}"
 
   # The issues are the ones you approved: the list isn't read again while they are built.
@@ -304,7 +297,7 @@ nodes:
   - id: renamed
     shell: '[ "$(git rev-parse HEAD)" != "{{pre_naming.output}}" ] && echo true || echo false'
   - id: naming_gate
-    gate: checks
+    gate: full
     when: "{{renamed.output}}"
     continue_on_error: true
   - id: keep_named
@@ -398,7 +391,7 @@ nodes:
   - id: changes_gate
     label: Run the checks
     description: "Runs every check on the changes. A failure goes back to the session that made them."
-    gate: full
+    gate: unit
     when: "{{decide.needs_work}}"
     retry_from: changes
   - id: review_changes
@@ -408,7 +401,7 @@ nodes:
     when: "{{decide.needs_work}}"
     max_runs: 3
   - id: review_changes_gate
-    gate: full
+    gate: unit
     when: "{{decide.needs_work}}"
     retry_from: review_changes
   # The test paths the changes can show on are walked again, on video, by a tester that knows what you decided.
@@ -444,7 +437,7 @@ nodes:
     description: "Brings in the latest version of the main branch, runs every check once more, and merges when you say so."
     kind: changes
     gaps: decide
-    pr_merge: checks
+    pr_merge: full
     ask:
       question: Merge these changes?
     retry_from: changes

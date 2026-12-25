@@ -86,7 +86,7 @@ test('mutation testing has nothing to check without a start, without a covered f
     assert.deepEqual(ran, [])
   }
   repo.git('rm', '-q', '-r', '--cached', 'apps/api/stryker.config.json', 'packages/shared/stryker.config.json')
-  assert.match(repo.check().out, /no workspace has a Stryker config/)
+  assert.match(repo.check().out, /no workspace has a stryker\.config\.json/)
 })
 
 test('mutation testing tries only the files that changed, in a copy, and leaves the worktree as it was', () => {
@@ -115,10 +115,10 @@ test('tests that notice too few mistakes fail the check, with each mistake, its 
   assert.equal(code, 1, out)
   const tail = out.trimEnd().split('\n').slice(-20).join('\n')
   assert.match(tail, /packages\/shared: the tests notice 10 of 10/)
-  assert.match(tail, /apps\/api: the tests notice 7 of 10 mistakes \(70\.0 %, the bar is 80 %\)\n- `src\/total\.ts:8` `return weak`: BlockStatement → `\{\}`/)
+  assert.match(tail, /apps\/api: the tests notice 7 of 10 mistakes \(70\.0 %, the bar is 80 %\)/)
   assert.match(tail, /Read .*weak-tests\.md first/)
   const list = readFileSync(join(repo.home, 'weak-tests.md'), 'utf8')
-  assert.match(list, /## apps\/api: the tests notice 7 of 10/)
+  assert.match(list, /## apps\/api: the tests notice 7 of 10[^]*- `src\/total\.ts:8` `return weak`: BlockStatement → `\{\}`/)
   assert.doesNotMatch(list, /## packages\/shared/)
   assert.match(list, /Write the tests that are missing/)
 })
@@ -167,7 +167,7 @@ test('mutation testing that cannot run fails the check with what it printed', ()
   repo.write('apps/api/src/total.ts', 'broken\n')
   const { code, out } = repo.check()
   assert.equal(code, 1)
-  assert.match(out, /apps\/api: the mutation testing could not run\n[^]*There were failed tests/)
+  assert.match(out, /apps\/api: the mutation testing could not run\nRead /)
   assert.match(readFileSync(join(repo.home, 'weak-tests.md'), 'utf8'), /could not run[^]*There were failed tests/)
 })
 

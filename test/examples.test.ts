@@ -877,7 +877,7 @@ test('the guided flow loads with its own prompts and scripts, and its dry run wa
   assert.match(r.stdout, /RUN\s+run\s+read_start/)
   assert.match(r.stdout, /STUBBED\s+run\s+plan\s+agent prompt:\n\s+Make the plan for what the user wants to build/)
   assert.match(r.stdout, /STUBBED\s+run\s+approve_plan\s+ask: Build this plan\? · taken as approved/)
-  assert.match(r.stdout, /STUBBED\s+run\s+baseline\s+gate checks/)
+  assert.match(r.stdout, /STUBBED\s+run\s+baseline\s+gate full/)
   assert.match(r.stdout, /STUBBED\s+run\s+merge_approval\s+ask: Merge these changes\? · taken as approved/)
   assert.deepEqual(repo.claudeSessions(), [])
   assert.equal(github(repo).issues!.length, 1)

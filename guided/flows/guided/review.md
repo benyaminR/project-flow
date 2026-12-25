@@ -39,8 +39,7 @@ Fix what is real:
 ## An earlier review
 
 If the text below is not empty, your last run's edits turned the gate red. The worktree still has
-them. Fix that failure first, then finish the review. When it is the `mutation` check, the tests notice too
-few mistakes: read the file it names first.
+them. Fix that failure first, then finish the review.
 
 ```
 {{last_failure}}

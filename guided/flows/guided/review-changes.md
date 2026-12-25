@@ -34,8 +34,7 @@ Read the whole diff, and the code around it. Done when you have an answer for ev
 **Fix what is real yourself**, with a test, and commit it. Take out what no decision asked for. Leave the
 history as it is. Run the tests of the files you changed, by name; the orchestrator runs the gate after you.
 
-If the text below is not empty, what you did last time turned a check red. Fix that first. When it is
-the `mutation` check, the tests notice too few mistakes: read the file it names first.
+If the text below is not empty, what you did last time turned a check red. Fix that first.
 
 ```
 {{last_failure}}

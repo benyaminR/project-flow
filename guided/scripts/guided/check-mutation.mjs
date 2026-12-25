@@ -1,5 +1,5 @@
 // The gate's mutation testing: puts small mistakes into the files that changed, and fails when the tests
-// notice too few of them. Each workspace with a Stryker config and a `mutation` script is held to its own
+// notice too few of them. Each workspace with a `stryker.config.json` and a `mutation` script is held to its own
 // bar (`thresholds.break`), all of them at the same time.
 //
 // It works in a copy of the worktree, so that the other checks of the gate can run beside it: Stryker
@@ -15,19 +15,13 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, matchesGlob } from 'node:path'
 import { setTimeout } from 'node:timers'
-import { pathToFileURL } from 'node:url'
 
 /** With fewer mistakes than this, one may go unnoticed: a single one would already miss an 80 % bar. */
 const FEW = 10
 /** So many mistakes are written down per workspace: enough to begin with, and few enough to read. */
 const LISTED = 150
-/** So many of them are printed: the last lines of the output are what the agent is sent. */
-const PRINTED = 12
 const REPORT = 'reports/mutation/mutation.json'
 const INCREMENTAL = 'reports/stryker-incremental.json'
-const CONFIG = /(^|\/)\.?stryker\.conf(ig)?\.(json|js|mjs|cjs)$/
-/** What Stryker mutates when a config doesn't say. */
-const DEFAULT_MUTATE = ['{src,lib}/**/*.{js,ts,jsx,tsx,mjs,mts,cjs,cts}', '!**/*.{test,spec}.*', '!**/__tests__/**']
 
 const { PROJECT_FLOW_CHANGED_SINCE: since, PROJECT_FLOW_RUN_HOME: runHome, PROJECT_FLOW_LOG_FOLDER: logFolder } = process.env
 
@@ -74,11 +68,6 @@ function linkPackages(from, to) {
     else if (name.startsWith('@')) linkPackages(source, target)
     else symlinkSync(source, target)
   }
-}
-
-async function readConfig(file) {
-  if (file.endsWith('.json')) return JSON.parse(readFileSync(file, 'utf8'))
-  return (await import(pathToFileURL(file).href)).default ?? {}
 }
 
 /** Whether Stryker's `mutate` list covers a file: the last pattern that matches it decides. */
@@ -173,14 +162,14 @@ To try it on one file, in its workspace: \`npm run mutation -- --mutate <file>\`
 `
 
 if (!since) skip('nothing says where the changes began')
-const configs = listGitFiles('ls-files').filter((file) => CONFIG.test(file) && existsSync(file) && readScripts(dirname(file)).mutation !== undefined)
-if (!configs.length) skip('no workspace has a Stryker config and a `mutation` script')
+const configs = listGitFiles('ls-files').filter((file) => basename(file) === 'stryker.config.json' && existsSync(file) && readScripts(dirname(file)).mutation !== undefined)
+if (!configs.length) skip('no workspace has a stryker.config.json and a `mutation` script')
 const changed = [...new Set([...listGitFiles('diff', '--name-only', '--no-renames', '--diff-filter=d', since), ...listGitFiles('ls-files', '--others', '--exclude-standard')])]
 
 const picked = []
 for (const file of configs) {
   const root = dirname(file)
-  const { mutate = DEFAULT_MUTATE, thresholds } = await readConfig(realpathSync(file))
+  const { mutate = [], thresholds } = JSON.parse(readFileSync(file, 'utf8'))
   const files = changed.filter((f) => root === '.' || f.startsWith(`${root}/`)).map((f) => root === '.' ? f : f.slice(root.length + 1)).filter((f) => isMutated(f, mutate))
   if (files.length) picked.push({ name: root === '.' ? basename(process.cwd()) : root, root, files, bar: thresholds?.break ?? null })
 }
@@ -212,10 +201,6 @@ const list = join(logFolder ?? '.', 'weak-tests.md')
 writeFileSync(list, [GUIDE, ...weak.flatMap(({ result, output, ...each }) => result === undefined
   ? [`## ${each.name}: the mutation testing could not run`, '', 'Most often a test fails, also without any mistake put in. The end of what it printed:', '', '```', output.trimEnd().split('\n').slice(-60).join('\n'), '```', '']
   : [`## ${describeScore({ ...each, result })}`, '', ...result.missed.slice(0, LISTED).map(describeMistake), ...result.missed.length > LISTED ? [`- and ${result.missed.length - LISTED} more`] : [], ''])].join('\n'))
-const share = Math.max(1, Math.floor(PRINTED / weak.length))
-for (const { result, output, ...each } of weak) {
-  if (result === undefined) console.log([`${each.name}: the mutation testing could not run`, ...output.trimEnd().split('\n').slice(-share)].join('\n'))
-  else console.log([describeScore({ ...each, result }), ...result.missed.slice(0, share).map(describeMistake)].join('\n'))
-}
+for (const each of weak) console.log(each.result === undefined ? `${each.name}: the mutation testing could not run` : describeScore(each))
 console.log(`Read ${list} first: it has every mistake no test noticed, and how to go about them.`)
 process.exit(1)

@@ -36,8 +36,7 @@ for it unless the test data itself is wrong.
 ## An earlier attempt
 
 Every attempt after the first runs in the same worktree, with the changes of the attempt before it
-still there. Build on them. If the text below is not empty, it is why the last attempt was sent back. When
-it is the `mutation` check, the tests notice too few mistakes: read the file it names first.
+still there. Build on them. If the text below is not empty, it is why the last attempt was sent back:
 
 ```
 {{last_failure}}

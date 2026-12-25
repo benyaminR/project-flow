@@ -189,7 +189,7 @@ One command of a gate, with its own id and log file; checks run in order or toge
 _Avoid_: Gate step, job
 
 **Mutation testing**:
-The check of the guided flow's `unit` and `full` gates that puts small mistakes into the files that changed and fails when the tests notice fewer than the repo's bar; the session that wrote the code then gets the list and writes the missing tests. It works in a copy, beside the repo's own checks.
+The check of the guided flow's `unit` gate that puts small mistakes into the files that changed and fails when the tests notice fewer than the repo's bar; the session that wrote the code then gets the list and writes the missing tests. It works in a copy, beside the repo's own checks.
 _Avoid_: Mutant score, test strength
 
 **Checks file**:
