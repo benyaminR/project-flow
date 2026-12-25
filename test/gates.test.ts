@@ -5,6 +5,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TestRepo } from './test-repo.ts'
 
+/** A shell loop that waits until `pattern` shows up in the run's events.log. */
+const waitForEventCommand = (repo: TestRepo, pattern: string): string =>
+  `until grep -Eq "${pattern}" ${repo.runHome('hello')}/events.log; do sleep 0.05; done`
+
 /** A file a check wrote in the run worktree (gates never commit). */
 function readWorktreeFile(repo: TestRepo, runId: string, path: string): string {
   return readFileSync(join(repo.runHome(runId), 'run', path), 'utf8')
@@ -488,6 +492,53 @@ nodes:
   const r = repo.cli('start', 'hello')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
+})
+
+test('a gate check is told where the flow, the run home and its logs are, and where the changes began: never at another item\'s work', () => {
+  const repo = new TestRepo()
+  const seen = join(repo.home, 'seen')
+  const list = 'for f in $(git diff --name-only "$PROJECT_FLOW_CHANGED_SINCE" HEAD); do printf " $f"; done'
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+gates:
+  look:
+    checks:
+      - { id: folders, run: 'test -f "$PROJECT_FLOW_FLOW_DIR/hello.yaml" && test -f "$PROJECT_FLOW_RUN_HOME/state.json" && test -d "$PROJECT_FLOW_LOG_FOLDER"' }
+      - { id: changed, run: '{ printf "$(git branch --show-current):"; ${list}; echo; } >> ${seen}' }
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    catch_up: true
+    item_branch: "{{item.id}}"
+    nodes:
+      - id: implement
+        max_runs: 2
+        shell: 'echo {{item.id}} >> {{item.id}}.txt; [ {{item.id}} = a ] || ${waitForEventCommand(repo, '  a +- +ok +item done')}'
+      - { id: unit, gate: look }
+      - id: once
+        retry_from: implement
+        shell: '[ {{item.id}} = a ] || [ -f ${seen}-b ] || { touch ${seen}-b; exit 1; }'
+      - id: integrate
+        lock: merge
+        nodes:
+          - { id: merge, merge: {} }
+          - { id: full, gate: look }
+  - id: more
+    shell: echo more > more.txt && git add -A && git commit -q -m more
+  - { id: last, gate: look }
+`)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readFileSync(seen, 'utf8').trim().split('\n'), [
+    'a: a.txt', 'pf/hello: a.txt', // a is merged while b is built
+    'b: b.txt', 'b: b.txt', 'pf/hello: b.txt', // b caught up with a before its second try
+    'pf/hello: more.txt',
+  ])
 })
 
 const OWN_CHECKS = `

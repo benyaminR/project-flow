@@ -30,26 +30,27 @@ defaults:
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
 # builds the skeleton that makes them work (guided/stack.md), and every issue after it adds its tests to
 # them. A repo with other checks has its own in the checks file, which the run finds, you confirm once, and
-# then run instead of these. `unit` runs after
-# each issue is built and reviewed, `full` once it is merged into the run branch, and again before the
-# first issue, when the repo has code, and before Merge.
+# then run instead of these. `unit` runs after each issue is built and reviewed, and after the changes you
+# decided on, and also tests the tests of what just changed. `full` leaves that out: it runs on the run
+# branch before the first issue, once an issue is merged, after the names are fixed, and at Merge.
 
 gates:
   unit:
     checks_file: &checks_file .project-flow/checks.json
-    checks: &checks
+    checks:
       # The orchestrator commits everything git does not ignore.
-      - { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
-      - { id: install, run: "npm ci", timeout: 15m }
-      - { id: gate, run: "npm run gate", timeout: 30m }
+      - &node_modules_ignored { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
+      - &install { id: install, run: "npm ci", timeout: 15m }
+      # Mutation testing: small mistakes are put into the files that changed, and the tests have to notice
+      # enough of them. It works in a copy, so it runs beside the gate; the first to fail stops the other.
+      # Skipped in a repo without Stryker, which a new app has (guided/stack.md).
+      - id: gate_and_mutation
+        parallel:
+          - &gate { id: gate, run: "npm run gate", timeout: 30m }
+          - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 40m }
   full:
     checks_file: *checks_file
-    checks: *checks
-  # Mutation testing: small mistakes are put into the code, and the tests have to notice enough of them.
-  # Only for a repo with a `mutation` script, such as a new app's (guided/stack.md).
-  mutation:
-    checks:
-      - { id: mutation, run: "npm run mutation", timeout: 2h }
+    checks: [*node_modules_ignored, *install, *gate]
 
 handlers:
   - id: conflict
@@ -225,7 +226,7 @@ nodes:
   # The issues are the ones you approved: the list isn't read again while they are built.
   - id: build
     label: Build
-    description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. Parts that do not wait for each other are built at the same time."
+    description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. The checks also put small mistakes into the new code, to see whether its tests notice them. Parts that do not wait for each other are built at the same time."
     for_each: "{{publish.output.issues}}"
     concurrency: 3
     item_branch: "{{run.branch}}-{{item.id}}"
@@ -237,7 +238,7 @@ nodes:
       - id: implement
         label: Write the code
         agent: guided/implement.md
-        max_runs: 3
+        max_runs: 4
         timeout: 90m
       # What the agent decided where the plan was wrong goes to the spec and its issues on GitHub, where the
       # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
@@ -253,7 +254,7 @@ nodes:
       - id: review
         label: Review
         agent: guided/review.md
-        max_runs: 2
+        max_runs: 3
       - id: review_gate
         label: Run the checks again
         gate: unit
@@ -284,7 +285,7 @@ nodes:
     shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
 
   # ---- Review -----------------------------------------------------------------------------------
-  # Names that break the repo's rules are fixed first, without asking; a red full gate undoes them.
+  # Names that break the repo's rules are fixed first, without asking; a red gate undoes them.
   - id: pre_naming
     shell: "git rev-parse HEAD"
   - id: naming_fix
@@ -303,31 +304,8 @@ nodes:
     shell: |
       if [ "{{renamed.output}}" != true ]; then echo "not needed: nothing was renamed"
       elif [ "{{naming_fix.status}}" = done ] && [ "{{naming_gate.status}}" = done ]; then echo kept
-      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the full gate failed"
+      else git reset -q --hard {{pre_naming.output}} && git clean -fdq && echo "undone: the naming session or the gate failed"
       fi
-
-  # Mutation testing, once over the whole run branch: where the tests notice too few mistakes, one session
-  # writes the tests that are missing, until the repo's own bar is met.
-  - id: weak_tests
-    label: Test the tests
-    description: "Puts small mistakes into the code and looks whether your tests notice them. Skipped when the project has no mutation testing."
-    shell: 'node "{{flow.dir}}/../scripts/guided/find-weak-tests.mjs" "{{run.home}}/weak-tests.md"'
-    timeout: 2h
-  - id: strengthen_tests
-    label: Stronger tests
-    description: "Writes the tests that were missing. Not needed when the tests notice enough mistakes."
-    agent: guided/strengthen-tests.md
-    when: "{{weak_tests.output}}"
-    max_runs: 4
-    timeout: 90m
-  - id: strengthen_gate
-    gate: full
-    when: "{{weak_tests.output}}"
-    retry_from: strengthen_tests
-  - id: mutation_gate
-    gate: mutation
-    when: "{{weak_tests.output}}"
-    retry_from: strengthen_tests
 
   # The two reviews and the tester only read the run branch, so they work at the same time.
   - id: spec_review
@@ -413,7 +391,7 @@ nodes:
   - id: changes_gate
     label: Run the checks
     description: "Runs every check on the changes. A failure goes back to the session that made them."
-    gate: full
+    gate: unit
     when: "{{decide.needs_work}}"
     retry_from: changes
   - id: review_changes
@@ -423,14 +401,8 @@ nodes:
     when: "{{decide.needs_work}}"
     max_runs: 3
   - id: review_changes_gate
-    gate: full
+    gate: unit
     when: "{{decide.needs_work}}"
-    retry_from: review_changes
-  - id: has_mutation
-    shell: '[ "{{decide.needs_work}}" = true ] && node "{{flow.dir}}/../scripts/guided/has-mutation.mjs" || echo false'
-  - id: changes_mutation_gate
-    gate: mutation
-    when: "{{has_mutation.output}}"
     retry_from: review_changes
   # The test paths the changes can show on are walked again, on video, by a tester that knows what you decided.
   - id: pick_retest
@@ -458,7 +430,7 @@ nodes:
       RETEST: "{{retest.output}}"
       RETEST_STATUS: "{{retest.status}}"
 
-  # Merge brings in what was pushed to the PR and the latest main, runs the full gate again, pushes
+  # Merge brings in what was pushed to the PR and the latest main, runs the gate again, pushes
   # and merges the PR; if anything fails, you are asked again, with the error.
   - id: merge_approval
     label: Merge

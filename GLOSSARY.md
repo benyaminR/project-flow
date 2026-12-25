@@ -185,8 +185,12 @@ A deterministic check whose verdict alone decides whether work passes; an agent 
 _Avoid_: Validation, test step
 
 **Check**:
-One command of a gate, with its own id and log file; checks run in order or together in groups, and the first failing check fails the gate.
+One command of a gate, with its own id and log file; checks run in order or together in groups, and the first failing check fails the gate. Each gets `PROJECT_FLOW_FLOW_DIR`, `PROJECT_FLOW_RUN_HOME`, `PROJECT_FLOW_LOG_FOLDER` (this gate's logs) and `PROJECT_FLOW_CHANGED_SINCE`: the last green commit the worktree holds, so the changes since then are this item's, or the run branch's since its last green gate; empty at Merge.
 _Avoid_: Gate step, job
+
+**Mutation testing**:
+The check of the guided flow's `unit` gate that puts small mistakes into the files that changed and fails when the tests notice fewer than the repo's bar; the session that wrote the code then gets the list and writes the missing tests. It works in a copy, beside the repo's own checks.
+_Avoid_: Mutant score, test strength
 
 **Checks file**:
 The file in a repo, `.project-flow/checks.json` in the guided flow, with the checks a gate runs instead of its own, which the gate names with `checks_file:`; it is read from the worktree when the gate runs. The guided flow writes it once, from what an agent found and the user confirmed, in a repo its gates don't fit.

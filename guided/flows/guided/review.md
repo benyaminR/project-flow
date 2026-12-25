@@ -39,7 +39,7 @@ Fix what is real:
 ## An earlier review
 
 If the text below is not empty, your last run's edits turned the gate red. The worktree still has
-them. Fix that failure first, then finish the review:
+them. Fix that failure first, then finish the review.
 
 ```
 {{last_failure}}
