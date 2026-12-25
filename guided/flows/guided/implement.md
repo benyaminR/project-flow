@@ -95,6 +95,12 @@ ones for the areas you changed, and fix what they report until they are green. Y
 among what they run. **Never take a check out, or make one weaker, to get a gate green**: not in that
 file, and not in what its commands run, such as the scripts of `package.json`.
 
+Where the repo has Stryker, the gate also runs mutation testing on the files you changed: it puts small
+mistakes into them, and your tests have to notice enough of them. A test that asserts what comes out, for
+the ordinary case and for each edge the issue names, notices most. You don't run it before you exit. When it
+sends you back, the text under "An earlier attempt" names a file with every mistake that went unnoticed and
+how to go about them: read it first.
+
 If the repo has no code yet, your issue is the skeleton: build it as
 `{{flow.dir}}/guided/stack.md` says, so that the gates work from here on.
 

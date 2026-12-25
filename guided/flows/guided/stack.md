@@ -105,7 +105,7 @@ No issue takes a check out of it, or makes one weaker, to get it green.
 ## Testing the tests
 
 Mutation testing (Stryker) puts small mistakes into the code and looks whether a test notices. The run
-does it once everything is built, and again after the last changes, not in `npm run gate`: it takes minutes.
+does it beside `npm run gate`, only for the files an issue changed; `npm run mutation` does it for everything.
 The skeleton sets it up, and at least **80 %** of the mistakes have to be noticed, in each workspace.
 
 - The root's `mutation` script is `npm run mutation --workspaces --if-present`, and each workspace's is `stryker run`.

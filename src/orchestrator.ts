@@ -590,7 +590,7 @@ async function runNode(
     if (!gate.ok) return fail(gate.error, gate.error)
     const result = await runGate(gate.gate, caller.worktree, logFolder, {
       supervisor, item, node: node.id, signal: AbortSignal.any(signals), changedFiles: changed,
-      env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
+      env: buildGateEnv(run, logFolder, readChangeStart(caller.worktree, state.lastGreen)),
       onCheckSkipped: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
     })
     if (stopSignal.aborted || caller.deadline?.aborted) return interrupt()
@@ -1278,6 +1278,29 @@ function readMergeMethod(repo: string): string {
 }
 
 /**
+ * What every gate check is told: where the flow, the run home and this gate's logs are, and, with
+ * `changedSince`, the commit the changes under check began at.
+ */
+function buildGateEnv(run: RunContext, logFolder: string, changedSince?: string): Record<string, string> {
+  const values = {
+    DRY_RUN: '0', FLOW_DIR: dirname(run.state.flowPath ?? ''), RUN_HOME: run.runHome, LOG_FOLDER: logFolder,
+    // Always set, so that a run started from inside another run's check never takes over that one's.
+    CHANGED_SINCE: changedSince ?? '',
+  }
+  return Object.fromEntries(Object.entries(values).map(([name, value]) => [`${NAMES.envPrefix}${name}`, value]))
+}
+
+/**
+ * Where the changes in `worktree` began: the last green commit it holds. For an item that is where it
+ * started or last caught up, so another item's work never counts as its own; for the run branch, what was
+ * merged or committed since the last gate that passed there.
+ */
+function readChangeStart(worktree: string, lastGreen: string): string | undefined {
+  const base = tryGit(worktree, 'merge-base', 'HEAD', lastGreen)
+  return base.ok ? base.output.trim() : undefined
+}
+
+/**
  * Merge, at a merge approval with `pr_merge`: takes in what was pushed to the PR's branch, brings in the
  * latest base, runs the gate again, pushes, and asks GitHub to merge, never with admin rights and never
  * waiting for GitHub's checks. Any step that fails undoes the half-done merge.
@@ -1313,7 +1336,7 @@ async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number
   const read = readGate(node.pr_merge!, run.flow.gates[node.pr_merge!], worktree)
   if (!read.ok) return undo(`The gates can't run: ${read.error}`, read.error)
   const gate = await runGate(read.gate, worktree, logFolder, {
-    supervisor, item: caller.item, node: node.id, signal: stopSignal, env: { [`${NAMES.envPrefix}DRY_RUN`]: '0' },
+    supervisor, item: caller.item, node: node.id, signal: stopSignal, env: buildGateEnv(run, logFolder),
   })
   if (stopSignal.aborted) {
     undo('')

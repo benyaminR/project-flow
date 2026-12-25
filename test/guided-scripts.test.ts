@@ -1,11 +1,11 @@
-// The guided flow's small scripts on their own: whether the tests are strong enough, and which test paths
+// The guided flow's small scripts on their own: the mutation testing of the gates, and which test paths
 // are walked again after the changes.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const SCRIPTS = join(import.meta.dirname, '..', 'guided', 'scripts', 'guided')
 
@@ -15,51 +15,160 @@ function runScript(name: string, args: string[], { cwd, env = {} }: { cwd: strin
   return r.stdout.trim()
 }
 
-/** A project whose mutation testing runs `script`; without one it has none. */
-function project(script?: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'guided-scripts-'))
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'shop', scripts: script === undefined ? {} : { mutation: script } }))
-  return dir
+/** An empty project. */
+function project(): string {
+  return mkdtempSync(join(tmpdir(), 'guided-scripts-'))
 }
 
-test('a project without mutation testing, or whose tests notice enough, needs no stronger tests', () => {
-  for (const cwd of [project(), project('true')]) {
-    assert.equal(runScript('find-weak-tests.mjs', [join(cwd, 'weak.md')], { cwd }), 'false')
-    assert.equal(existsSync(join(cwd, 'weak.md')), false)
+/**
+ * Stands in for Stryker: every `return` in a file it is told to mutate is a mistake, noticed unless its
+ * line says `weak`, or `stale` while something is known from an earlier gate. It writes down what it was given.
+ */
+const FAKE_STRYKER = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+const arg = (name) => process.argv[process.argv.indexOf(name) + 1]
+const known = arg('--incrementalFile')
+const files = arg('--mutate').split(',').map((f) => f.replace(/\\[(.)\\]/g, '$1'))
+appendFileSync(process.env.CALLS, JSON.stringify({ files, isKnown: existsSync(known), cwd: process.cwd() }) + '\\n')
+if (files.some((f) => readFileSync(f, 'utf8').includes('broken'))) { console.log('There were failed tests in the initial test run.'); process.exit(1) }
+const report = { files: Object.fromEntries(files.map((f) => {
+  const source = readFileSync(f, 'utf8')
+  const mutants = source.split('\\n').flatMap((line, i) => line.includes('return') ? [{ mutatorName: 'BlockStatement', replacement: '{}', location: { start: { line: i + 1 } },
+    status: line.includes('weak') || (line.includes('stale') && existsSync(known)) ? 'Survived' : 'Killed' }] : [])
+  return [f, { source, mutants }]
+})) }
+mkdirSync('reports/mutation', { recursive: true })
+writeFileSync('reports/mutation/mutation.json', JSON.stringify(report))
+writeFileSync(known, '{}')
+`
+
+/** A repo with two workspaces that have mutation testing, held to 80 %, and one that has none; `check` runs the gate's check on what changed since. */
+function mutationRepo() {
+  const dir = project()
+  const home = project()
+  const calls = join(home, 'calls')
+  const git = (...args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' }).stdout.trim()
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), text)
   }
-  assert.equal(runScript('has-mutation.mjs', [], { cwd: project() }), 'false')
-  assert.equal(runScript('has-mutation.mjs', [], { cwd: project('true') }), 'true')
+  for (const name of ['apps/api', 'packages/shared']) {
+    write(`${name}/package.json`, JSON.stringify({ name, scripts: { mutation: 'node stryker.mjs' } }))
+    write(`${name}/stryker.config.json`, JSON.stringify({ mutate: ['src/**/*.ts', '!src/**/*.test.ts'], thresholds: { break: 80 } }))
+    write(`${name}/stryker.mjs`, FAKE_STRYKER)
+    write(`${name}/src/old.ts`, 'return weak\n'.repeat(20))
+  }
+  write('apps/web/src/page.ts', 'return weak\n')
+  write('.gitignore', 'node_modules\nreports\n')
+  write('node_modules/left/index.js', '')
+  git('init', '-q')
+  git('add', '-A')
+  git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'before')
+  const since = git('rev-parse', 'HEAD')
+  const check = (env: Record<string, string> = {}) => {
+    rmSync(calls, { force: true })
+    const r = spawnSync(process.execPath, [join(SCRIPTS, 'check-mutation.mjs')], { cwd: dir, encoding: 'utf8', env: {
+      ...process.env, CALLS: calls, PROJECT_FLOW_CHANGED_SINCE: since, PROJECT_FLOW_RUN_HOME: home, PROJECT_FLOW_LOG_FOLDER: home, ...env,
+    } })
+    const ran = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { files: string[], isKnown: boolean, cwd: string }) : []
+    return { code: r.status, out: r.stdout + r.stderr, ran }
+  }
+  return { dir, home, git, write, check }
+}
+
+test('mutation testing has nothing to check without a start, without a covered file that changed, or without Stryker', () => {
+  const repo = mutationRepo()
+  repo.write('apps/web/src/page.ts', 'return weak + 1\n')
+  repo.write('apps/api/src/total.test.ts', 'return weak\n')
+  for (const [env, why] of [[{ PROJECT_FLOW_CHANGED_SINCE: '' }, /nothing says where the changes began/], [{}, /no changed file is one/]] as const) {
+    const { code, out, ran } = repo.check(env)
+    assert.equal(code, 0, out)
+    assert.match(out, why)
+    assert.deepEqual(ran, [])
+  }
+  repo.git('rm', '-q', '-r', '--cached', 'apps/api/stryker.config.json', 'packages/shared/stryker.config.json')
+  assert.match(repo.check().out, /no workspace has a Stryker config/)
 })
 
-test('tests that notice too few mistakes get them written down, each with its line and what it was changed to', () => {
-  const cwd = project('node mutate.mjs')
-  const at = { start: { line: 2, column: 1 }, end: { line: 2, column: 9 } }
-  const report = { files: { 'src/total.ts': { source: 'const a = 1\nreturn a + b\n', mutants: [
-    { id: '1', mutatorName: 'ArithmeticOperator', replacement: 'a - b', status: 'Survived', location: at },
-    { id: '2', mutatorName: 'BlockStatement', replacement: '{}', status: 'NoCoverage', location: at },
-    { id: '3', mutatorName: 'ArithmeticOperator', replacement: 'a * b', status: 'Killed', location: at },
-    { id: '4', mutatorName: 'StringLiteral', replacement: '""', status: 'Ignored', location: at },
-  ] } } }
-  writeFileSync(join(cwd, 'mutate.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs'
-mkdirSync('apps/api/reports/mutation', { recursive: true })
-writeFileSync('apps/api/reports/mutation/mutation.json', ${JSON.stringify(JSON.stringify(report))})
-console.log('Final mutation score 33.33 under breaking threshold 80')
-process.exit(1)`)
+test('mutation testing tries only the files that changed, in a copy, and leaves the worktree as it was', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'return 1\n'.repeat(12))
+  repo.write('apps/api/src/orders/[id].ts', 'return 1\n')
+  const status = repo.git('status', '--short', '--ignored')
 
-  assert.equal(runScript('find-weak-tests.mjs', [join(cwd, 'weak.md')], { cwd }), 'true')
+  const { code, out, ran } = repo.check()
 
-  const weak = readFileSync(join(cwd, 'weak.md'), 'utf8')
-  assert.match(weak, /## apps\/api: 33\.3 % noticed, 2 not/)
-  assert.match(weak, /- `src\/total\.ts:2` `return a \+ b`: ArithmeticOperator → `a - b`/)
-  assert.match(weak, /- `src\/total\.ts:2` \(no test runs it\)/)
-  assert.doesNotMatch(weak, /a \* b/)
-  assert.match(weak, /under breaking threshold 80/)
+  assert.equal(code, 0, out)
+  assert.match(out, /apps\/api: the tests notice 13 of 13 mistakes \(100\.0 %, the bar is 80 %\)/)
+  assert.deepEqual(ran.map((r) => r.files.sort()), [['src/orders/[id].ts', 'src/total.ts']])
+  assert.ok(!ran[0].cwd.startsWith(realpathSync(repo.dir)), 'it ran in a copy')
+  assert.equal(existsSync(ran[0].cwd), false, 'the copy is gone')
+  assert.equal(repo.git('status', '--short', '--ignored'), status)
 })
 
-test('mutation testing that cannot run at all says so, with what it printed', () => {
-  const cwd = project('echo no config found && false')
-  assert.equal(runScript('find-weak-tests.mjs', [join(cwd, 'weak.md')], { cwd }), 'true')
-  assert.match(readFileSync(join(cwd, 'weak.md'), 'utf8'), /could not run at all[^]*no config found/)
+test('tests that notice too few mistakes fail the check, with each mistake, its line and what to do about it', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', `${'return 1\n'.repeat(7)}${'return weak\n'.repeat(3)}`)
+  repo.write('packages/shared/src/sum.ts', 'return 1\n'.repeat(10))
+
+  const { code, out } = repo.check()
+
+  assert.equal(code, 1, out)
+  const tail = out.trimEnd().split('\n').slice(-20).join('\n')
+  assert.match(tail, /packages\/shared: the tests notice 10 of 10/)
+  assert.match(tail, /apps\/api: the tests notice 7 of 10 mistakes \(70\.0 %, the bar is 80 %\)\n- `src\/total\.ts:8` `return weak`: BlockStatement → `\{\}`/)
+  assert.match(tail, /Read .*weak-tests\.md first/)
+  const list = readFileSync(join(repo.home, 'weak-tests.md'), 'utf8')
+  assert.match(list, /## apps\/api: the tests notice 7 of 10/)
+  assert.doesNotMatch(list, /## packages\/shared/)
+  assert.match(list, /Write the tests that are missing/)
+})
+
+test('of only a few mistakes one may go unnoticed, and not two', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'return 1\nreturn weak\n')
+  assert.equal(repo.check().code, 0)
+  repo.write('apps/api/src/total.ts', 'return 1\nreturn weak\nreturn weak\n')
+  assert.equal(repo.check().code, 1)
+})
+
+test('what an earlier gate found out is used again, but never fails a gate by itself', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'return 1\n')
+  assert.deepEqual(repo.check().ran.map((r) => r.isKnown), [false])
+  assert.deepEqual(repo.check().ran.map((r) => r.isKnown), [true])
+  repo.write('apps/api/src/total.ts', 'return stale\n'.repeat(3))
+  const { code, out, ran } = repo.check()
+  assert.equal(code, 0, out)
+  assert.deepEqual(ran.map((r) => r.isKnown), [true, false])
+})
+
+test('mutation testing that is stopped, as by a gate that fails beside it, leaves no copy behind', async () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'return 1\n')
+  repo.write('apps/api/stryker.mjs', `import { mkdirSync, writeFileSync } from 'node:fs'
+writeFileSync(process.env.CALLS, process.cwd())
+const write = () => { mkdirSync('late', { recursive: true }); writeFileSync('late/file', '') }
+process.on('SIGTERM', () => { setTimeout(() => { write(); process.exit(1) }, 300) })
+setInterval(write, 20)`)
+  const calls = join(repo.home, 'calls')
+  const child = spawn(process.execPath, [join(SCRIPTS, 'check-mutation.mjs')], { cwd: repo.dir, detached: true, stdio: 'ignore',
+    env: { ...process.env, CALLS: calls, PROJECT_FLOW_CHANGED_SINCE: repo.git('rev-parse', 'HEAD'), PROJECT_FLOW_RUN_HOME: repo.home, PROJECT_FLOW_LOG_FOLDER: repo.home } })
+  const ended = new Promise((resolve) => child.on('close', resolve))
+  while (!existsSync(calls) || !readFileSync(calls, 'utf8')) await new Promise((resolve) => setTimeout(resolve, 50))
+
+  process.kill(-child.pid!, 'SIGTERM')
+
+  assert.equal(await ended, 1)
+  assert.equal(existsSync(readFileSync(calls, 'utf8')), false)
+})
+
+test('mutation testing that cannot run fails the check with what it printed', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'broken\n')
+  const { code, out } = repo.check()
+  assert.equal(code, 1)
+  assert.match(out, /apps\/api: the mutation testing could not run\n[^]*There were failed tests/)
+  assert.match(readFileSync(join(repo.home, 'weak-tests.md'), 'utf8'), /could not run[^]*There were failed tests/)
 })
 
 test('walked again are the test paths the review names, those a changed gap was seen on, and those with an untested step, each with every decision', () => {

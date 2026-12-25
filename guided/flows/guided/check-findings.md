@@ -26,7 +26,7 @@ builds what is missing, when that can be done.
 ### Naming — {{naming_fix.status}}
 
 The naming session fixed the names that break the repo's rules before the other reviews ran. The
-full gate after it was {{naming_gate.status}}, and its renames were {{keep_named.output}}. If they
+gate after it was {{naming_gate.status}}, and its renames were {{keep_named.output}}. If they
 were undone, the names it renamed are findings again.
 
 ```
