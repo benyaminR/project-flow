@@ -151,17 +151,19 @@ nodes:
         label: Settle the ticket
         agent: guided/session.md
         can_ask: true
-        timeout: 90m
+        timeout: 3h                          # a prototype is three directions in the app's own framework
 
   # How it looks is settled before the plan, so that the spec and its issues are written from the design
   # you picked and never ask for another layout. The session works out itself which screens are needed, and
-  # asks nothing when none changes, when a design attached at the start or a prototype picked while
-  # planning settles the look, or when the run starts from a spec. Designs live in the run home, never in the repo.
+  # makes three directions of them with the prototype-in-app skill. It asks nothing when none changes, when
+  # a design attached at the start or a prototype picked while planning covers every screen, or when the run
+  # starts from a spec. Designs live in the run home, never in the repo.
   - id: design
     label: Design
-    description: "Works out which screens are needed and settles how they look. With a design attached at the start, it only draws the screens that are missing, to match."
+    description: "Works out which screens are needed and settles how they look: you try three directions in the simulator and pick one. A design you attached settles the screens it shows."
     agent: guided/design.md
     can_ask: true
+    timeout: 4h                              # three directions of every screen, each looked at in every state
 
   - id: plan                                 # asks until nothing is open, fills in only what is missing; builds nothing
     label: Write the plan

@@ -24,9 +24,10 @@ Run `agent-device --help` and `agent-device help workflow` first.
 - **A screen with a design**: compare a screenshot of the app with it **by layout and words**: the same parts in the
   same places, with the same words. Small differences in colour and spacing are fine, and so are other pictures, fonts
   and icon drawings.
-- Look at a design page as a picture: a screenshot at the iPhone's size, such as with a headless browser, in the state
-  the step shows, saved beside the app's. **Give it as the `design` of every step that leads to that screen**, also of
-  one that passed: the user watches the video with it alongside. In a mismatch it is the `design_screenshot`.
+- Look at a design as a picture, in the state the step shows: its picture (`file`, or the one in `states`), or for a page a
+  screenshot at the iPhone's size, such as with a headless browser. Save it beside the app's. **Give it as the `design` of
+  every step that leads to that screen**, also of one that passed: the user watches the video with it alongside. In a
+  mismatch it is the `design_screenshot`.
 - **A screen without a design**: check only whether things work.
 - Also report anything **clearly broken** on the way: a crash, an error message, text cut off.
 
