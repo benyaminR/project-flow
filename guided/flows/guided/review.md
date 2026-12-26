@@ -11,9 +11,9 @@ Invoke the `mattpocock-skills:code-review` skill, with:
 - **The fixed point**: the merge base with `{{run.branch}}`; the diff is `git diff {{run.branch}}...HEAD`.
 - **The spec source**: issue #{{item.id}}, below. Read the spec with `gh issue view {{publish.output.spec}}`.
 
-**Then compare each screen the issue touches with its design yourself.** `{{run.home}}/design.json` names its page.
-Look at the page as a picture, in a headless browser, as a script may draw what is on it. Go through it from top to
-bottom, and find each part, with its words and what tapping it does, in the code.
+**Then compare each screen the issue touches with its design yourself.** `{{run.home}}/design.json` names its page or
+picture, and the pictures of its other `states`. Look at a page as a picture, in a headless browser, as a script may draw
+what is on it. Go through it from top to bottom, and find each part, with its words and what tapping it does, in the code.
 
 ## Step 2: fix
 

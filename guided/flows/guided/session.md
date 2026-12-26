@@ -15,10 +15,17 @@ It is a **{{item.kind}}** ticket:
 ```
 
 - **grilling**: ask the user, with the `grilling` and `domain-modeling` skills, until the question is settled.
-- **prototype**: make something to try, with the `prototype` skill: three clickable web pages that look like the app,
-  in `{{run.home}}/prototypes/{{item.id}}/`, never in the repo. Ask which one to keep, with a link to each (`file://`
-  and its full path) in the question's text, and an option per version. A No with the user's words gets another
-  round; keep the earlier rounds' files.
+- **prototype**: make something to try, in `{{run.home}}/prototypes/{{item.id}}/`, never in the repo.
+  - **How a screen looks or feels**: read `{{flow.dir}}/../skills/prototype-in-app/SKILL.md` in full, and the file it names
+    for the app's framework, and follow them for this one screen: three directions in the app's own framework, never web
+    pages. When there is no app yet, the framework is the one in `{{flow.dir}}/guided/stack.md`. Your session ends when
+    you ask, so write an executable `open-prototype.command` that starts the simulator and the server and opens the
+    prototype, and try it once.
+  - **Anything else**, such as whether some logic feels right: the `prototype` skill, as clickable web pages.
+
+  Ask which one to keep, with a link to what opens it (`file://` and its full path) in the question's text, a picture of
+  each direction attached, and an option per version. A No with the user's words gets another round; keep the earlier
+  rounds' files.
 - **research**: look it up alone, with the `research` skill, and **ask nothing**.
 - **task**: do it yourself where you can. What only the user can do, ask as a **short checklist**: one question,
   `"label": "only you can do this"`, `"pick_several": true`, and one option per step, its `label` one thing to do and
@@ -30,7 +37,7 @@ repo, each question with your recommendation and why. **Decide the small things 
 has none.
 
 What they attached at the start to show how it should look; `[]` for nothing. **Look at every one before you ask
-anything**: what it shows is decided, and how a screen looks is then never a question.
+anything**: what it shows is decided, but only for the screens it shows.
 
 ```json
 {{keep_design.output}}

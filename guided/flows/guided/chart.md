@@ -18,7 +18,7 @@ What a grilling session settled before it suggested the map; empty when there wa
 ```
 
 What they attached to show how it should look; `[]` for nothing. **Look at every one before you ask anything**:
-what it shows is decided, and how a screen looks is then never a question.
+what it shows is decided, but only for the screens it shows. How the other screens look is settled after the map.
 
 ```json
 {{keep_design.output}}

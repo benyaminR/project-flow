@@ -11,11 +11,12 @@ that best fits the spec, and say so in your report. If either names a skill to u
 
 ## The design
 
-`{{run.home}}/design.json` lists each screen the plan changes, with the page that shows it (`file`). For each screen
+`{{run.home}}/design.json` lists each screen the plan changes, with the page or picture that shows it (`file`). For each screen
 your issue touches:
 
-1. **Look at the page as a picture**, taken in a headless browser at the iPhone's size (393 × 852). A script may draw what
-   is on it, so its source alone doesn't show it to you. The source has the exact colours, sizes and words.
+1. **Look at it as a picture**: a page, taken in a headless browser at the iPhone's size (393 × 852), as a script may draw
+   what is on it. Look at the pictures of its other `states` too. The page's source, or the prototype's file in `source`,
+   has the exact colours, sizes and words: read it, but write the screen anew.
 2. **Write down every part on it, from top to bottom**, and build each one: **the design decides what is on a screen,
    where, and in which words; the spec and the issue decide how it behaves.** Where the issue describes another layout,
    build the design's.

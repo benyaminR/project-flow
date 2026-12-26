@@ -8,7 +8,14 @@ import UserNotifications
   var body: some Scene {
     // Wide enough for the sidebar and the panel at their widest with the run between them: with less
     // room than its columns need, the window lays itself out over and over, until macOS ends the app.
-    Window("project-flow", id: "main") { MainView(helper: delegate.helper).frame(minWidth: 960, minHeight: 440) }
+    Window("project-flow", id: "main") {
+      MainView(helper: delegate.helper).frame(minWidth: 960, minHeight: 440)
+        // SwiftUI does nothing when a file:// link in a text is clicked, such as a prototype's, so the app opens it itself.
+        .environment(\.openURL, OpenURLAction { url in
+          guard url.isFileURL else { return .systemAction }
+          return NSWorkspace.shared.open(url) ? .handled : .discarded
+        })
+    }
   }
 }
 
