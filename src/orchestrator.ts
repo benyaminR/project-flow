@@ -233,8 +233,6 @@ async function drive(
   const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state, runHome) }
 
   try {
-    /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
-    let forEachFailure: string | undefined
     /** Runs one top-level node that is no for-each. */
     const runTopLevelNode = (node: FlowNode, caller = topLevel): ReturnType<typeof runNode> => {
       const forEachesOverNode = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && readReferences(b.for_each)[0][0] === node.id)
@@ -248,17 +246,17 @@ async function drive(
         return undefined
       })
     }
+    const hasQuarantinedItems = (node: TopLevelNode): boolean => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined')
     const resumeIndex = findResumeIndex(flow.nodes, state.nodes)
+    // An older version ran or skipped the nodes after a failed for-each: they are still to do.
+    const first = flow.nodes.at(resumeIndex)
+    if (first !== undefined && 'for_each' in first && !first.continue_on_error) {
+      for (const node of flow.nodes.slice(resumeIndex + 1)) state.nodes[node.id].status = 'pending'
+    }
     for (let i = resumeIndex; i < flow.nodes.length; i++) {
       const node = flow.nodes[i]
       const stopped = finishIfStopping()
       if (stopped) return stopped
-      if (forEachFailure !== undefined && !node.continue_on_error) {
-        state.nodes[node.id].status = 'skipped'
-        store.appendEvent({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: forEachFailure })
-        store.writeState(state)
-        continue
-      }
       if ('for_each' in node) {
         const isDone = await runForEach(run, node)
         const stopped = finishIfStopping()
@@ -267,7 +265,9 @@ async function drive(
         if (!isDone && !node.continue_on_error) {
           const failure = state.nodes[node.id].failure ?? `${node.id} failed`
           if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
-          forEachFailure = `${node.id} failed`
+          // No later node works on what is incomplete, whatever its continue_on_error: that covers its own
+          // failure only. They stay pending, so that a resume runs them once every item is done.
+          return waitForUser(`${node.id} failed${hasQuarantinedItems(node) ? ', items are quarantined' : ''}`)
         }
         continue
       }
@@ -302,10 +302,9 @@ async function drive(
       }
     }
     // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
-    const forEachesWithQuarantine = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
-    if (forEachFailure !== undefined || forEachesWithQuarantine.length) {
-      const why = forEachFailure ?? forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')
-      return waitForUser(`${why}, items are quarantined`)
+    const forEachesWithQuarantine = flow.nodes.filter(hasQuarantinedItems)
+    if (forEachesWithQuarantine.length) {
+      return waitForUser(`${forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')}, items are quarantined`)
     }
     state.status = 'finished'
     store.appendEvent({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })

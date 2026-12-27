@@ -256,7 +256,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "answer-refused" || m.type == "draft-refused", let question = m.question { answerErrors = (question, m.errors ?? []) }
   }
 
-  /** The one notification for a run that started to need you; clicking it opens the app on that run. */
+  /** The notification for something new a run needs you for; it replaces the run's last one, and clicking it opens the app on that run. */
   private func notify(repo: String?, run: String, line: String) {
     let content = UNMutableNotificationContent()
     content.title = run

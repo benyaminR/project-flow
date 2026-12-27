@@ -227,6 +227,8 @@ nodes:
     when: "{{has_code.output}}"
 
   # The issues are the ones you approved: the list isn't read again while they are built.
+  # An issue that is given up ends the run here once the others are built: you are told at once, nothing
+  # below runs on an incomplete build, and Continue tries that issue again and then goes on.
   - id: build
     label: Build
     description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. The checks also put small mistakes into the new code, to see whether its tests notice them. Parts that do not wait for each other are built at the same time."
@@ -258,6 +260,7 @@ nodes:
         label: Review
         agent: guided/review.md
         max_runs: 3
+        timeout: 90m
       - id: review_gate
         label: Run the checks again
         gate: unit
@@ -288,6 +291,8 @@ nodes:
     shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
 
   # ---- Review -----------------------------------------------------------------------------------
+  # Everything here works on the whole build. `continue_on_error` covers a node's own failure: a review
+  # or a test that fails is said in the pull request, which is still opened.
   # Names that break the repo's rules are fixed first, without asking; a red gate undoes them.
   - id: pre_naming
     shell: "git rev-parse HEAD"

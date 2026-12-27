@@ -123,11 +123,31 @@ export function describeWork({ runHome, state }: StoredRun): string {
   return names.length ? `Working on ${joinNames(names)}` : 'Working'
 }
 
+/** An item that gave up itself; `key` tells it from an item with the same id in another for-each. */
+export interface GivenUp { key: string, title: string }
+
+/** The items that gave up, in every for-each; not those that only wait for one of them. */
+export function listGivenUp(state: RunState): GivenUp[] {
+  return Object.entries(state.nodes).flatMap(([node, { items = {} }]) => Object.keys(items)
+    .filter((id) => items[id].status === 'quarantined' && !isHeldBack(id, items))
+    .map((id) => ({ key: `${node}/${id}`, title: titleOf(id, items) })))
+}
+
+/** Whether a for-each still has items to do: the parts that go on while one that gave up waits for you. */
+const isStillBuilding = (state: RunState): boolean => Object.values(state.nodes)
+  .some((n) => n.status === 'running' && Object.values(n.items ?? {}).some((i) => i.status === 'running' || i.status === 'pending'))
+
+/** What a live run says as soon as an item gives up: which one, and that others are still being built, if any are. */
+export function describeGivenUp(state: RunState, givenUp: GivenUp[]): string {
+  return `Needs you: ${givenUp.map((g) => g.title).join(', ')} gave up${isStillBuilding(state) ? ', other parts are still being built' : ''}`
+}
+
 function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[]): { sentence: string, detail: string } {
   const all = Object.entries(items ?? {})
   const done = all.filter(([, i]) => i.status === 'done').length
   const held = all.filter(([id]) => isHeldBack(id, items!)).length
-  const gaveUp = all.filter(([id, i]) => i.status === 'quarantined' && !isHeldBack(id, items!)).map(([id]) => id)
+  const gaveUp = listGivenUp(state).map((g) => g.title)
+  const heldBack = held === 0 ? '' : ` ${held} more ${held === 1 ? 'is' : 'are'} held back by ${gaveUp.length === 1 ? 'it' : 'them'}.`
   const doneOfAll = `${done} of ${all.length} done.`
   const label = (id: string): string => flow.find((n) => n.id === id)?.label ?? id
   if (state.status === 'finished') {
@@ -139,9 +159,7 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
   }
   if (state.status === 'waiting') {
     if (gaveUp.length) {
-      const heldBack = held === 0 ? '' : ` ${held} more ${held === 1 ? 'is' : 'are'} held back by ${gaveUp.length === 1 ? 'it' : 'them'}.`
-      const names = gaveUp.map((id) => titleOf(id, items!)).join(', ')
-      return { sentence: `Needs you: ${names} gave up.`, detail: `${doneOfAll}${heldBack} Nothing else can run.` }
+      return { sentence: `Needs you: ${gaveUp.join(', ')} gave up.`, detail: `${doneOfAll}${heldBack} Nothing else can run.` }
     }
     const failed = Object.entries(state.nodes).filter(([, n]) => n.status === 'failed' && n.items === undefined).map(([id]) => label(id))
     return { sentence: `Needs you: ${failed.join(', ') || 'the run is waiting'}${failed.length ? ' failed' : ''}.`, detail: 'Nothing else can run.' }
@@ -153,14 +171,16 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
     if (state.reason === 'pr-closed') return { sentence: 'Stopped: the pull request was closed on GitHub.', detail: 'Nothing was deleted. Continue it to ask about the merge again.' }
     return { sentence: 'Stopped by you.', detail: 'Nothing needs you.' }
   }
+  // An item that gave up needs you at once, but a live run can't be continued yet.
+  if (gaveUp.length) {
+    const rest = isStillBuilding(state) ? ' The rest is still being built.' : ''
+    return { sentence: `Needs you: ${gaveUp.join(', ')} gave up.`, detail: `${doneOfAll}${heldBack}${rest} Once the run waits, Continue tries again.` }
+  }
   const atWork = flow.filter((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')
   const running = listNames(flow, atWork)
   if (atWork.length && !running.length) return { sentence: 'Getting the next step ready.', detail: 'Nothing needs you.' }
   if (running.length || items === undefined) {
     return { sentence: running.length ? `Working on ${joinNames(running)}.` : 'Working.', detail: all.length && done === all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
-  }
-  if (gaveUp.length) {
-    return { sentence: `${gaveUp.map((id) => titleOf(id, items)).join(', ')} gave up. The rest keeps going.`, detail: `${doneOfAll} It will need you once the run waits.` }
   }
   const inProgress = all.filter(([, i]) => i.status === 'running').length
   return { sentence: `${inProgress} ${inProgress === 1 ? 'item' : 'items'} in progress.`, detail: `${doneOfAll} Nothing needs you.` }

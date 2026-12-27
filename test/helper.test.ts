@@ -748,6 +748,52 @@ nodes:
   await endHelper(helper)
 })
 
+test('a live run needs you as soon as an item gives up: one message per item that failed, which names it and says the rest is still being built', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Sign in","depends_on":["a"]},{"id":"c","title":"Export"},{"id":"d","title":"Import"}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    concurrency: 3
+    nodes:
+      - id: work
+        shell: 'while [ ! -f "$HOME/go-{{item.id}}" ]; do sleep 0.05; done; [ {{item.id}} = d ]'
+`)
+  const live = repo.spawnCli('start', 'hello')
+  const helper = startHelper(repo)
+  const news = (): unknown[] => helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line)
+  const rowSays = (text: string) => (m: Record<string, unknown>): boolean => m.type === 'runs' && (findGroup(m, repo.dir)?.runs[0]?.line.includes(text) ?? false)
+
+  try {
+    await helper.waitForMessage('the running run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'running')
+    repo.write('../home/go-a', '')
+    const first = await helper.waitForMessage('the first failure', rowSays('Sign up gave up'))
+    assert.deepEqual(findGroup(first, repo.dir)!.runs, [{ id: 'hello', status: 'running', reason: null, needsYou: true, line: 'Needs you: Sign up gave up, other parts are still being built' }])
+    const view = await showRun(helper, repo, 'hello', 'the live view')
+    assert.equal(view.needsYou, true)
+    assert.equal(view.sentence, 'Needs you: Sign up gave up.')
+    assert.equal(view.detail, '0 of 4 done. 1 more is held back by it. The rest is still being built. Once the run waits, Continue tries again.')
+
+    repo.write('../home/go-c', '')
+    await helper.waitForMessage('the second failure', rowSays('Export gave up'))
+    repo.write('../home/go-d', '')
+    await live.done
+    await helper.waitForMessage('the waiting run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'waiting')
+
+    assert.deepEqual(news(), [
+      'Needs you: Sign up gave up, other parts are still being built',
+      'Needs you: Export gave up, other parts are still being built',
+    ])
+  } finally {
+    for (const id of ['a', 'c', 'd']) writeFileSync(join(repo.home, `go-${id}`), '')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
 test('a run that already needed you when the helper opens is flagged, but sends no needs-you message', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `

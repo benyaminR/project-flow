@@ -189,6 +189,40 @@ nodes:
   assert.ok(files.includes('a.txt') && files.includes('b.txt'), files.join(' '))
 })
 
+test('a run whose later nodes an older version ran or skipped on an incomplete build runs them all again once the build is done', () => {
+  const repo = new TestRepo()
+  const h = repo.home
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"}]'
+  - id: units
+    for_each: "{{discover.output}}"
+    nodes:
+      - { id: work, shell: '[ -f ${h}/fixed ]' }
+  - { id: review, continue_on_error: true, shell: 'echo reviewed >> ${h}/reviews' }
+  - { id: pr, shell: 'echo opened >> ${h}/prs' }
+`)
+  assert.equal(repo.cli('start', 'hello').code, 4)
+  const old = readState(repo)
+  old.nodes.review = { status: 'done', runs: 1, output: 'reviewed too early' }
+  old.nodes.pr = { status: 'skipped', runs: 0 }
+  writeFileSync(join(repo.runHome('hello'), 'state.json'), JSON.stringify(old))
+
+  assert.equal(repo.cli('resume').code, 4)
+  const again = readState(repo).nodes
+  assert.deepEqual([again.review.status, again.pr.status], ['pending', 'pending'], 'what ran on the incomplete build no longer counts')
+  assert.equal(existsSync(join(h, 'reviews')), false)
+
+  repo.write('../home/fixed', '')
+  const r = repo.cli('resume')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readFileSync(join(h, 'reviews'), 'utf8'), 'reviewed\n')
+  assert.equal(readFileSync(join(h, 'prs'), 'utf8'), 'opened\n')
+})
+
 test('resume runs the quarantined items of a for-each with continue_on_error again', () => {
   const repo = new TestRepo()
   const h = repo.home

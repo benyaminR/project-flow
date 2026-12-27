@@ -14,7 +14,7 @@ import { NAMES } from './names.ts'
 import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { createRepo, listOwners, makeProjectFolder, readProjectState, startHistory, type NewRepo } from './projects.ts'
 import { findFlowPath, GUIDED_NAME, isShipped } from './shipped.ts'
-import { buildRunView, describeWork, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
+import { buildRunView, describeGivenUp, describeWork, describeOpenQuestions, isWaitingInGrowingList, listGivenUp } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
 
@@ -32,10 +32,11 @@ function buildRunRow(run: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(run), line: describeRun(run) }
 }
 
-/** A run with an open question, also while the rest of it still works; one that waits because something
- * broke, or that stopped unexpectedly: only the user can move it on. This is the one place that decides it. */
+/** A run with an open question or an item that gave up, also while the rest of it still works; one that
+ * waits because something broke, or that stopped unexpectedly: only the user can move it on. This is the one place that decides it. */
 function isNeedingYou({ state, runHome }: StoredRun): boolean {
   if ((state.status === 'running' || state.status === 'waiting') && readOpenQuestions(runHome, state).length) return true
+  if (state.status === 'running' && listGivenUp(state).length) return true
   return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
@@ -44,11 +45,12 @@ function describeRun(run: StoredRun): string {
   const { state, runHome } = run
   const questions = state.status === 'running' || state.status === 'waiting' ? readOpenQuestions(runHome, state) : []
   if (questions.length) return describeOpenQuestions(questions)
-  if (state.status === 'running') return describeWork(run)
+  const givenUp = listGivenUp(state)
+  if (state.status === 'running') return givenUp.length ? describeGivenUp(state, givenUp) : describeWork(run)
   if (state.status === 'waiting') {
-    const failed = Object.entries(state.nodes).filter(([, node]) => node.status === 'failed').map(([id]) => `${id} failed`)
-    const gaveUp = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
-      .filter(([, item]) => item.status === 'quarantined').map(([id]) => `${id} gave up`)
+    // A for-each failed because its items did: naming them says it.
+    const failed = Object.entries(state.nodes).filter(([id, node]) => node.status === 'failed' && !givenUp.some((g) => g.key.startsWith(`${id}/`))).map(([id]) => `${id} failed`)
+    const gaveUp = givenUp.map((g) => `${g.title} gave up`)
     return `Needs you: ${[...failed, ...gaveUp].join(', ') || 'the run is waiting'}`
   }
   if (state.status === 'stopped' && state.reason === 'crashed') return 'Stopped unexpectedly'
@@ -758,19 +760,38 @@ const POLL_MS = 300
 let lastSent = ''
 let lastSentView = ''
 
-/** The runs that needed you when the run homes were last read, by repo and id; null before the first read. */
-let neededYou: Set<string> | null = null
+/** Why each run that needed you did when the run homes were last read, by repo and id; null before the first read. */
+let neededYou: Map<string, Set<string>> | null = null
 
-/** Sends one `needs-you` message for each run that started to need you since the last read. Runs that
- * already needed you when the helper opened send none: the app counts them, but they are not news. */
-function sendNeedsYou(groups: RepoGroup[]): void {
-  const now = new Set<string>()
-  for (const group of groups) {
-    for (const run of group.runs.filter((r) => r.needsYou)) {
-      const key = JSON.stringify([group.path ?? group.name, run.id])
-      now.add(key)
-      if (neededYou && !neededYou.has(key)) send({ type: 'needs-you', repo: group.path, id: run.id, line: run.line })
-    }
+/** What a run needs you for, one entry per thing you are told about: its questions, each item that gave
+ * up, each node that failed, or that it stopped. */
+function listNeeds(run: StoredRun): Set<string> {
+  const { state, runHome } = run
+  if (!isNeedingYou(run)) return new Set()
+  if (state.status === 'stopped') return new Set(['stopped'])
+  const needs = listGivenUp(state).map((g) => `item ${g.key}`)
+  if (readOpenQuestions(runHome, state).length) needs.push('question')
+  if (state.reason === 'needs-you') needs.push(...Object.entries(state.nodes).filter(([, n]) => n.status === 'failed' && n.items === undefined).map(([id]) => `node ${id}`))
+  return new Set(needs.length ? needs : ['waiting'])
+}
+
+/** Sends a `needs-you` message for each run that needs you for something it didn't at the last read: once
+ * when an item gives up, though the run is live, and not again when the run then waits because of it. Runs
+ * that already needed you when the helper opened send none: the app counts them, but they are not news. */
+function sendNeedsYou(runs: (StoredRun & { repoKey: string })[]): void {
+  const now = new Map<string, Set<string>>()
+  for (const run of runs) {
+    const { state, repoKey } = run
+    const needs = listNeeds(run)
+    if (!needs.size) continue
+    const key = JSON.stringify([state.repo ?? repoKey, state.id])
+    now.set(key, needs)
+    if (neededYou === null) continue
+    const fresh = [...needs].filter((need) => !neededYou!.get(key)?.has(need))
+    const tell = (line: string): void => send({ type: 'needs-you', repo: state.repo ?? null, id: state.id, line })
+    const freshItems = state.status === 'running' ? listGivenUp(state).filter((g) => fresh.includes(`item ${g.key}`)) : []
+    if (freshItems.length) tell(describeGivenUp(state, freshItems))
+    if (fresh.length > freshItems.length) tell(describeRun(run))
   }
   neededYou = now
 }
@@ -803,7 +824,7 @@ function sendRuns(): void {
   // An answer saved just as its run decided to wait is not lost: the run is continued with it.
   for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)
-  sendNeedsYou(groups)
+  sendNeedsYou(runs)
   const message = JSON.stringify({ type: 'runs', repos: groups, usageLimit: buildUsageLimit(runs) })
   if (message !== lastSent) {
     lastSent = message

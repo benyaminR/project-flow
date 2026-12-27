@@ -67,3 +67,7 @@ get the new text on GitHub, where their agents read it. No issue is added during
 already merged is never rewound, and the agent that decided makes its change in its own issue. The pull
 request says what was decided and why, and where you get less than you approved, you decide about it
 with the other gaps, before the merge.
+
+**An issue that is given up stops the run after the build.** You are told at once, while the other issues
+are still built. The reviews, the tester and the pull request wait: Continue tries that issue again, then
+the ones that depend on it, and then goes on.

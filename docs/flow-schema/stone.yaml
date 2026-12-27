@@ -177,7 +177,8 @@ nodes:
         continue_on_error: true
 
   # Reports change no code. They run one after the other once every Unit has merged green
-  # (top-level `parallel:` blocks were cut from v1 in "What can v1 cut?").
+  # (top-level `parallel:` blocks were cut from v1 in "What can v1 cut?"). With a Unit quarantined the run
+  # waits after `units`: `continue_on_error` here covers only a report's own failure.
   - id: spec_review
     agent: prompts/spec-review.md            # {{discover.output}}, diff {{run.base}}...{{run.branch}}
     continue_on_error: true

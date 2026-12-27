@@ -144,7 +144,7 @@ nodes:
   assert.equal(s.nodes.units.items.b.nodes.use.output, 'name-b done done')
 })
 
-test('a failing body node quarantines its item and everything downstream; unrelated items keep going and the for-each fails', () => {
+test('a failing body node quarantines its item and everything downstream; unrelated items keep going, and the run waits there without running any later node', () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
 run_branch: pf/hello
@@ -177,9 +177,10 @@ nodes:
   assert.equal(items.c.reason, 'depends on quarantined b')
   assert.equal(items.d.status, 'done')
   assert.equal(s.nodes.units.status, 'failed')
-  assert.equal(s.nodes.report.status, 'done')
-  assert.equal(s.nodes.pr.status, 'skipped')
-  assert.equal(repo.git('show', 'pf/hello:report.txt'), 'reported')
+  // continue_on_error covers a node's own failure, not an incomplete build before it.
+  assert.deepEqual(s.nodes.report, { status: 'pending', runs: 0 })
+  assert.deepEqual(s.nodes.pr, { status: 'pending', runs: 0 })
+  assert.throws(() => repo.git('show', 'pf/hello:report.txt'))
   assert.throws(() => repo.git('show', 'pf/hello:pr.txt'))
 
   // The quarantined item's work is kept, in its worktree and on its branch; the done item's is removed.

@@ -18,6 +18,7 @@ export interface NodeCommon {
   /** Top-level nodes in a row with the same name here run at the same time. */
   together?: string
   when?: string
+  /** Its own failure doesn't stop what comes after it. A for-each before it that failed still does. */
   continue_on_error?: boolean
   timeout?: string
   /** An earlier node of the same body that a failure sends the work back to. */

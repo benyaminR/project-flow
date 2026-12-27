@@ -258,7 +258,7 @@ test('a Stone-shaped run with a dependency, a red gate, a merge conflict and a c
   assert.equal(repo.git('branch', '--list', `${branch}-*`), '')
 })
 
-test('a Stone-shaped run where one item runs out of budget ends waiting / needs-you, quarantines its downstream items and skips the PR', { timeout: 120_000 }, () => {
+test('a Stone-shaped run where one item runs out of budget ends waiting / needs-you, quarantines its downstream items and runs neither the reports nor the PR', { timeout: 120_000 }, () => {
   const repo = stoneShapedRepo()
   const h = repo.home
   writeFileSync(join(h, 'break-a'), '')
@@ -276,7 +276,8 @@ test('a Stone-shaped run where one item runs out of budget ends waiting / needs-
   assert.equal(items.c.status, 'quarantined')
   assert.match(items.c.reason, /depends on quarantined a/)
   assert.equal(items.b.status, 'done')
-  assert.equal(s.nodes.pr.status, 'skipped')
+  assert.equal(s.nodes.spec_review.status, 'pending')
+  assert.equal(s.nodes.pr.status, 'pending')
   assert.equal(existsSync(join(h, 'pr')), false, 'the PR script never ran')
   assert.ok(!readLines(join(h, 'sessions')).some((l) => l.startsWith('implement c')), 'c never started')
   assert.ok(existsSync(items.a.worktree), 'a\'s work is kept')

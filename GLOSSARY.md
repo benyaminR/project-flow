@@ -237,7 +237,7 @@ One of `node`, `git`, `gh` or `claude` missing, too old (`gh` before 2.99, which
 _Avoid_: Missing dependency, setup error
 
 **Needs you**:
-What the helper says of a run only the user can move on: a run with an open question, also while the rest of it still works, a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you while the app is open.
+What the helper says of a run only the user can move on: a run with an open question or an item that gave up, also while the rest of it still works, a run that waits because something broke, or one that stopped unexpectedly. The sidebar marks it in orange, the Dock icon counts it, and the app sends one notification, which opens the run, each time a run starts to need you, or needs you for something more, while the app is open: an item that gives up is told at once, by its name, and not again when the run then waits because of it.
 _Avoid_: Attention, alert, blocked
 
 **Debug command**:
@@ -369,7 +369,7 @@ The newest commit on the run branch that is known to have passed its checks; new
 _Avoid_: Green SHA, bookmark, base
 
 **Quarantined**:
-An item that has given up: it failed with no retries left, or something it depends on can't complete. Its work is kept for a human, and the items that depend on it don't run.
+An item that has given up: it failed with no retries left, or something it depends on can't complete. Its work is kept for a human, and the items that depend on it don't run; the others still finish. Then the run waits, and no later top-level node runs, whatever its `continue_on_error`, unless the for-each itself has it. A resume runs the item again, then those that depend on it, then the later nodes.
 _Avoid_: Failed, blocked, dead
 
 **Waiting**:
