@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { flattenLockBlocks, loadFlow, parseDuration, type CheckOrGroup } from '../src/flow.ts'
 
 const SCRIPTS = join(import.meta.dirname, '..', 'guided', 'scripts', 'guided')
 
@@ -448,4 +449,17 @@ test('the tickets are not read while a session changes the map', async () => {
   assert.equal(wasRead, false)
   assert.equal(code, 0, out)
   assert.deepEqual(JSON.parse(out).tickets.map((t: { id: number }) => t.id), [2, 3, 4, 5, 6, 7])
+})
+
+test('each gate of the guided flow may take as long as its checks may, one after the other', () => {
+  const loaded = loadFlow(join(SCRIPTS, '../../flows/guided.yaml'))
+  assert.ok(loaded.ok)
+  const { flow } = loaded
+  const minutes = (duration: string | undefined): number => parseDuration(duration!)! / 60_000
+  const longest = (checks: CheckOrGroup[]): number => checks.reduce((sum, c) => sum
+    + ('parallel' in c ? Math.max(...c.parallel.map((p) => longest([p]))) : 'checks' in c ? longest(c.checks) : minutes(c.timeout ?? '0s')), 0)
+  const nodes = flow.nodes.flatMap((node) => 'for_each' in node ? flattenLockBlocks(node.nodes) : [node])
+  const gates = nodes.flatMap((node) => 'gate' in node ? [node] : [])
+  assert.ok(gates.length >= 5)
+  for (const node of gates) assert.ok(minutes(node.timeout ?? flow.defaults.timeout) >= longest(flow.gates[node.gate].checks), node.id)
 })

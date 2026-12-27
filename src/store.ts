@@ -151,6 +151,14 @@ export function buildQuestionPath(runHome: string, id: string): string {
   return join(runHome, 'questions', `${id}.json`)
 }
 
+/**
+ * The version a growing list had when the run last read it, kept in the run home for the helper. With `wait`,
+ * the helper noted it itself, in that wait: as news it continued the run for, or as no version was noted before.
+ */
+export interface ListVersion { version: string, wait?: string }
+
+export const buildListVersionPath = (runHome: string): string => join(runHome, 'list-version.json')
+
 /** Where the answer to the question `id` is saved: `answers/<id>.json`. */
 export function buildAnswerPath(runHome: string, id: string): string {
   return join(runHome, 'answers', `${id}.json`)

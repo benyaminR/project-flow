@@ -795,6 +795,34 @@ nodes:
   }
 })
 
+test('each question that opens is told, also while an earlier one is still open', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ run: 'case "$FAKE_CLAUDE_PROMPT" in b) while [ ! -f "$HOME/go" ]; do sleep 0.05; done ;; esac; printf \'<questions>\\n[{"title": "Who", "question": "Who?"}]\\n</questions>\\n\'' }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: tickets
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - { id: session, agent: "{{item.id}}", can_ask: true }
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the empty run list', (m) => m.type === 'runs')
+  const live = repo.spawnCli('start', 'hello')
+  const news = (): unknown[] => helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line)
+
+  await waitFor('the first question', () => news().length === 1)
+  writeFileSync(join(repo.home, 'go'), '')
+  await live.done
+  await waitFor('the second question', () => news().length === 2)
+
+  assert.deepEqual(news(), ['Needs you: a question, session', 'Needs you: 2 questions, session, session'])
+  await endHelper(helper)
+})
+
 test('a run that already needed you when the helper opens is flagged, but sends no needs-you message', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.writeFlow('hello', `
@@ -1622,7 +1650,7 @@ test('a run goes on with an answer without asking GitHub first, and one that is 
   await endHelper(helper)
 })
 
-test('while a run waits for you in a growing list, the helper asks for the list\'s version, and continues the run once when it changed since the wait began, never when it is unchanged or can\'t be read', { timeout: 60_000 }, async () => {
+test('while a run waits for you in a growing list, the helper asks for the list\'s version, and continues the run once when it changed since the run last read the list, never when it is unchanged or can\'t be read', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const [version, checks] = [join(repo.home, 'version'), join(repo.home, 'checks')]
   writeFileSync(version, 'v1')
@@ -1641,23 +1669,18 @@ test('while a run waits for you in a growing list, the helper asks for the list\
     return helper
   }
 
-  // The first check of a wait only notes the version: the run's own sessions changed the list before it.
-  await endHelper(await checkOnce('the first check'))
-  await endHelper(await checkOnce('an unchanged list'))
-  rmSync(version)
-  await endHelper(await checkOnce('a list that can\'t be read'))
-  assert.equal(countResumes(), 0)
-
+  // Changed after the run read the list, and before anyone looked at it: the first look finds it.
   writeFileSync(version, 'v2')
   writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name it","depends_on":["a"]},{"id":"d","title":"Colour","depends_on":["b"]}]')
   const helper = startHelper(repo)
   const grown = await showRun(helper, repo, 'map', 'the added ticket', (m) => ticketsOf(m).length === 4)
   assert.deepEqual(ticketsOf(grown)[3], { id: 'd', title: 'Colour', state: 'waiting', line: 'Waits for Which format?', questions: [], block: 'tickets' })
   await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status === 'waiting')
-  // The new wait begins with a check of its own, which finds what the run just read.
-  await waitFor('the first check of the new wait', () => countChecks() === 5)
   await endHelper(helper)
-  await endHelper(await checkOnce('the list the run read'))
+
+  await endHelper(await checkOnce('an unchanged list'))
+  rmSync(version)
+  await endHelper(await checkOnce('a list that can\'t be read'))
   assert.equal(countResumes(), 1)
 })
 

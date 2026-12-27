@@ -233,7 +233,7 @@ The project-flow engine that executes a run; it alone sequences nodes, commits, 
 _Avoid_: Runner, engine, harness
 
 **Helper**:
-The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. It continues a run as soon as an answer to it is saved, without asking GitHub first. While the run the app shows waits for the user inside a growing list, such as a map, the helper asks once a minute for the list's version (`list_version`), and continues the run, which reads the list again, only when it changed since the wait began; not while an item of that list was given up, which continuing would start again.
+The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. It continues a run as soon as an answer to it is saved, without asking GitHub first. While the run the app shows waits for the user inside a growing list, such as a map, the helper asks once a minute for the list's version (`list_version`), and continues the run, which reads the list again, only when it changed since the run last read it; not while an item of that list was given up, which continuing would start again.
 _Avoid_: Server, daemon, backend
 
 **Added repo**:
@@ -293,7 +293,7 @@ One entry of a for-each's list: an object with an `id` and an optional `depends_
 _Avoid_: Unit, task, entry
 
 **Growing list**:
-The list of a for-each with `reread: true`: the node that made it runs once more after each item ends, done or quarantined, also while others wait for an answer, and again on resume, beside the items that had already started, which go on at once: a read that fails stops none of them. With `list_version`, a cheap command that prints a version of the list, such as a hash of it, the helper finds out whether it changed while the run waits for the user; a command that fails is asked again later. An item given up before it started is looked at again whenever the list changes; the for-each ends when nothing is running and the last read added nothing to run.
+The list of a for-each with `reread: true`: the node that made it runs once more after each item ends, done or quarantined, also while others wait for an answer, and again on resume, beside the items that had already started, which go on at once: a read that fails stops none of them. An item that asks stops asking once the list says it is done. With `list_version`, a cheap command that prints a version of the list, such as a hash of it, the helper finds out whether it changed while the run waits for the user; a command that fails is asked again later. An item given up before it started is looked at again whenever the list changes; the for-each ends when nothing is running and the last read added nothing to run.
 _Avoid_: Live list, dynamic list, refresh
 
 **Discovery**:

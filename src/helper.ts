@@ -17,7 +17,7 @@ import { findFlowPath, GUIDED_NAME, isShipped } from './shipped.ts'
 import { buildRunView, describeGivenUp, describeWork, describeOpenQuestions, findWaitingList, listGivenUp, readQuestionProgress } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import { render } from './template.ts'
-import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
+import { buildAnswerPath, buildDraftPath, buildListVersionPath, readOpenQuestions, type ListVersion, type RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
 export interface RunRow { id: string, status: RunState['status'], reason: string | null, needsYou: boolean, line: string }
@@ -768,14 +768,11 @@ const LIST_CHECK_MS = 60_000
 /** Each list looked at, by its run home: in which wait, when last, and whether a look is under way. */
 const listChecks = new Map<string, { wait: string, at: number, isUnderway: boolean }>()
 
-/** The version a growing list had when the run began to wait in it, kept in the run home so that the next helper knows it. */
-interface ListVersion { wait: string, version: string }
-
-const buildListVersionPath = (runHome: string): string => join(runHome, 'list-version.json')
-
-function readListVersion(runHome: string): ListVersion | null {
+/** The version to compare a list with in this wait: from the run's last read of it, or noted by a helper in the same wait. */
+function readListVersion(runHome: string, wait: string): ListVersion | null {
   try {
-    return JSON.parse(readFileSync(buildListVersionPath(runHome), 'utf8')) as ListVersion
+    const noted = JSON.parse(readFileSync(buildListVersionPath(runHome), 'utf8')) as ListVersion
+    return noted.wait === undefined || noted.wait === wait ? noted : null
   } catch {
     return null
   }
@@ -787,8 +784,8 @@ const readWait = ({ state }: StoredRun): string => state.endedAt ?? ''
 /**
  * While a run waits for you inside a growing list, such as a map whose tickets change on GitHub, the
  * list's own cheap command says whether it changed, and only then is the run continued, which reads it
- * again. The first look of a wait only notes the version: what the run's own sessions changed before it
- * is no news. Every waiting run gets that look; the later ones are for the run the app shows.
+ * again. It is compared with the version from the run's last read; when the run couldn't note one, the
+ * first look of a wait only notes it, for every waiting run. The other looks are for the run the app shows.
  */
 function watchWaitingLists(runs: (StoredRun & { repoKey: string })[]): void {
   for (const run of runs) {
@@ -797,7 +794,7 @@ function watchWaitingLists(runs: (StoredRun & { repoKey: string })[]): void {
     if (block === null || readLiveOrchestratorPid(run.runHome, run.state) !== null) continue
     const wait = readWait(run)
     const last = listChecks.get(run.runHome)
-    const isNoted = readListVersion(run.runHome)?.wait === wait
+    const isNoted = readListVersion(run.runHome, wait) !== null
     const isShown = shown?.repo === repo && shown.run === run.state.id
     if (last?.isUnderway || (isNoted && !isShown) || (last?.wait === wait && Date.now() - last.at < LIST_CHECK_MS)) continue
     listChecks.set(run.runHome, { wait, at: Date.now(), isUnderway: true })
@@ -807,7 +804,7 @@ function watchWaitingLists(runs: (StoredRun & { repoKey: string })[]): void {
   }
 }
 
-/** Looks at a list once: notes its version, and continues the run when the wait began with another one. A version that can't be read changes nothing. */
+/** Looks at a list once: continues the run when it has another version than before. A version that can't be read changes nothing. */
 async function checkList(repo: string, run: StoredRun, command: string): Promise<void> {
   const rendered = render(command, buildTemplateScope(run.state, run.runHome))
   if (!rendered.ok) return
@@ -816,11 +813,11 @@ async function checkList(repo: string, run: StoredRun, command: string): Promise
   // Answered or continued meanwhile: the run reads the list itself.
   const now = findRun(repo, run.state.id)
   if (version === null || now?.state.status !== 'waiting' || readWait(now) !== wait) return
-  const before = readListVersion(run.runHome)
-  if (before?.wait === wait && before.version === version) return
+  const before = readListVersion(run.runHome, wait)
+  if (before?.version === version) return
   // Noted first, so that a change continues the run once, also when it can't be continued.
   writeFileAtomically(buildListVersionPath(run.runHome), JSON.stringify({ wait, version } satisfies ListVersion) + '\n')
-  if (before?.wait === wait) await continueRun(repo, run.state.id, false)
+  if (before !== null) await continueRun(repo, run.state.id, false)
 }
 
 /** What a flow's command prints, run as the run's shell nodes are; null when it fails or prints nothing. */
@@ -879,7 +876,7 @@ function listNeeds(run: StoredRun): Set<string> {
   const { questions, takingUp } = readQuestionProgress(run, readContinueFailure(run))
   if (state.status === 'stopped') return new Set(['stopped'])
   const needs = listGivenUp(state).map((g) => `item ${g.key}`)
-  if (questions.length) needs.push('question')
+  needs.push(...questions.map((q) => `question ${q.id}`))
   if (takingUp.problem !== null) needs.push('answer')
   if (state.reason === 'needs-you') needs.push(...Object.entries(state.nodes).filter(([, n]) => n.status === 'failed' && n.items === undefined).map(([id]) => `node ${id}`))
   return new Set(needs.length ? needs : ['waiting'])

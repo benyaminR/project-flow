@@ -274,6 +274,7 @@ nodes:
       - id: unit_gate
         label: Run the checks
         gate: unit
+        timeout: 2h                          # the install, and mutation testing's 90 minutes
         retry_from: implement
 
       # unit_gate was green, so a red review_gate is the review's doing: the review fixes it.
@@ -285,6 +286,7 @@ nodes:
       - id: review_gate
         label: Run the checks again
         gate: unit
+        timeout: 2h
         retry_from: review
       # What the review chose not to fix goes through the same check as the final reviews.
       - id: keep_review

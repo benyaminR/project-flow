@@ -2,7 +2,7 @@
 // by running the node that made it once more.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { RunState } from '../src/store.ts'
 import { TestRepo, waitFor } from './test-repo.ts'
@@ -325,6 +325,65 @@ test('several items ask at once, and an answer continues only its own item, in a
   assert.deepEqual([items.b.nodes.session.output, items.c.nodes.session.output], ['yes, b', 'yes, c'])
   assert.equal(repo.runFile('map', questionOf('a')), asked, 'the question of a is still the one it asked')
   assert.equal(repo.claudeSessions().length, 5, 'one session per question, and one more per answer')
+})
+
+test('while a resumed run reads its list again, a session with an answer still sees the list as last read, and a read that fails holds up no later answer', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ run: ASKS_AND_FINISHES }] })
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","asks":true},{"id":"b","asks":true},{"id":"c","asks":true}]')
+  // Slow enough that the sessions go on while it is read.
+  repo.writeFlow('map', buildMapFlow(`[ ! -f $HOME/slow ] || sleep 1; cat ${list}`, 5, 'true').replace('agent: "{{item.id}}"', 'agent: "{{item.id}} of a map that is {{read_map.status}}"'))
+  assert.equal(repo.cli('start', 'map').code, 4)
+  writeFileSync(join(repo.home, 'slow'), '')
+  const statuses = (): string[] => Object.values(itemsOf(repo)).map((item) => item.nodes.session.status)
+
+  answer(repo, 'map', 'a/session-1.1', { answers: ['yes'] })
+  assert.equal(repo.cli('resume', 'map').code, 4)
+  assert.deepEqual(statuses(), ['done', 'asking', 'asking'])
+
+  const kept = readFileSync(list)
+  rmSync(list)
+  for (const [id, expected] of [['b', ['done', 'done', 'asking']], ['c', ['done', 'done', 'done']]] as const) {
+    answer(repo, 'map', `${id}/session-1.1`, { answers: ['yes'] })
+    assert.equal(repo.cli('resume', 'map').code, 4)
+    assert.deepEqual(statuses(), expected)
+  }
+  writeFileSync(list, kept)
+  assert.equal(repo.cli('resume', 'map').code, 0)
+})
+
+test('an answered item waits for a free place, and takes it before any item that has not started', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ run: ASKS_AND_FINISHES }] })
+  const work = 'echo "+ {{item.id}}" >> $HOME/work; while [ ! -f $HOME/go-{{item.id}} ]; do sleep 0.05; done; echo "- {{item.id}}" >> $HOME/work'
+  repo.writeFlow('map', buildMapFlow(`echo '[{"id":"a","asks":true},{"id":"b","asks":false},{"id":"c","asks":false}]'`, 1, work))
+  const live = repo.spawnCli('start', 'map')
+  const worked = (): string[] => existsSync(join(repo.home, 'work')) ? readFileSync(join(repo.home, 'work'), 'utf8').trim().split('\n') : []
+  await waitFor('b at work', () => worked().includes('+ b'))
+
+  answer(repo, 'map', 'a/session-1.1', { answers: ['yes'] })
+  await new Promise((r) => setTimeout(r, 1000))
+  assert.equal(itemsOf(repo).a.nodes.session.status, 'asking', 'the one place is taken')
+  for (const id of ['a', 'b', 'c']) writeFileSync(join(repo.home, `go-${id}`), '')
+
+  assert.equal((await live.done).code, 0)
+  assert.deepEqual(worked(), ['+ b', '- b', '+ a', '- a', '+ c', '- c'])
+})
+
+test('an item that asks stops asking once the list says it is done, as when its ticket is closed on GitHub', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ run: ASKS_AND_FINISHES }] })
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","asks":true},{"id":"b","asks":false},{"id":"c","asks":false,"depends_on":["a"]}]')
+  repo.writeFlow('map', buildMapFlow(`cat ${list}`, 5, `[ {{item.id}} != b ] || { while [ ! -f ${repo.runHome('map')}/questions/a/session-1.1.json ]; do sleep 0.05; done; echo '[{"id":"a","asks":true,"done":true},{"id":"b","asks":false},{"id":"c","asks":false,"depends_on":["a"]}]' > ${list}; }`))
+
+  const r = repo.cli('start', 'map')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const items = itemsOf(repo)
+  assert.deepEqual(Object.values(items).map((item) => item.status), ['done', 'done', 'done'])
+  assert.equal(items.a.nodes.session.status, 'skipped')
 })
 
 test('a run saved while an older version asked which item comes next resumes, and starts every ready item', () => {
