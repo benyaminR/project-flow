@@ -187,7 +187,7 @@ test('an asking item gives up its place: what doesn\'t need the answer goes on, 
 
 test('a live run picks up an answer from the run home while other work still goes on, and never waits', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  repo.writeFlow('items', ITEMS.replace('"echo {{item.id}} > {{item.id}}.txt"', '"while [ {{item.id}} = c ] && [ ! -f \\"$HOME/go\\" ]; do sleep 0.05; done; echo {{item.id}} > {{item.id}}.txt"'))
+  repo.writeFlow('items', ITEMS.replace('concurrency: 1', 'concurrency: 2').replace('"echo {{item.id}} > {{item.id}}.txt"', '"while [ {{item.id}} = c ] && [ ! -f \\"$HOME/go\\" ]; do sleep 0.05; done; echo {{item.id}} > {{item.id}}.txt"'))
 
   const live = repo.spawnCli('start', 'items')
   await waitFor('the question', () => repo.runFileExists('items', 'questions/a/choose-1.json'))
