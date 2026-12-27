@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentResult } from './agent.ts'
+import { listBlockedCommands } from './blocked-commands.ts'
 import { runGit } from './git.ts'
 import { NAMES } from './names.ts'
 import type { Caller, RunContext } from './orchestrator.ts'
@@ -254,7 +255,8 @@ export async function runTester(
     mkdirSync(folder, { recursive: true })
     return sessionLauncher.run({
       prompt, cwd, env, logFolder: folder, timeoutMs: sessionTimeoutMs(), supervisor, item, node: node.id, signal: run.sessionStop.signal,
-      blockedCommands: run.flow.defaults.blocked_commands,
+      blockedCommands: listBlockedCommands(run.flow.defaults, node),
+      onCommandRefused: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
       onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
     })
   }

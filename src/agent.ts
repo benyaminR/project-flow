@@ -1,7 +1,8 @@
 // Agent sessions: one session of the user's own `claude` CLI each time an agent node runs.
 import { spawnSync } from 'node:child_process'
-import { createWriteStream, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { buildCheckSettings, listDenyRules, type BlockedCommands } from './blocked-commands.ts'
 import type { Supervisor } from './supervisor.ts'
 import { CAN_ASK_FORMAT, QUESTIONS_FORMAT } from './questions.ts'
 
@@ -11,7 +12,7 @@ export interface AgentRequest {
   cwd: string
   /** Extra environment for the session, on top of this process's. */
   env?: Record<string, string>
-  /** The log folder of this run of the node: `prompt.md`, `transcript.jsonl`, `stderr.txt` and `output.txt` go here. */
+  /** The log folder of this run of the node: `prompt.md`, `transcript.jsonl`, `stderr.txt`, `output.txt` and `refused-commands.jsonl` go here. */
   logFolder: string
   timeoutMs?: number
   /** Called with a one-line summary of each tool call the session makes, as in `Read src/x.ts`. */
@@ -29,8 +30,10 @@ export interface AgentRequest {
   canAsk?: boolean
   /** The earlier session that `prompt` is the next message of (`claude --resume`), instead of a new session. */
   continuedSessionId?: string
-  /** Bash commands the session is refused, with `*` for any text. */
-  blockedCommands?: string[]
+  /** Bash commands the session is refused. */
+  blockedCommands?: BlockedCommands[]
+  /** Called with a line on each command that was refused, or that went through because the check broke. */
+  onCommandRefused?: (text: string) => void
 }
 
 export type AgentResult = {
@@ -65,7 +68,7 @@ export function buildPreamble(worktree: string, { writesQuestions = false, canAs
     'Do not push, and do not open pull requests.',
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
     `Your worktree is ${worktree}. Work only in it.`,
-    'Other sessions and checks run on this machine at the same time. Stop only processes you started, by their process id: never with `pkill` or `killall`, which match the others\' too.',
+    'Other sessions and checks run on this machine at the same time. Stop only processes you started, by their process id: `pkill` and `killall` match the others\' too.',
     ...writesQuestions ? ['', QUESTIONS_FORMAT] : [],
     ...canAsk ? ['', CAN_ASK_FORMAT] : [],
   ].join('\n')
@@ -97,14 +100,18 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId, blockedCommands = [] }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId, blockedCommands = [], onCommandRefused }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
+    const [blockedPath, refusedPath] = [join(logFolder, 'blocked-commands.json'), join(logFolder, 'refused-commands.jsonl')]
+    if (blockedCommands.length) writeFileSync(blockedPath, JSON.stringify(blockedCommands, null, 2))
+    rmSync(refusedPath, { force: true })
+    const denyRules = listDenyRules(blockedCommands)
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
-      // Refused also under bypassPermissions, and inside a longer command.
-      ...blockedCommands.length ? ['--disallowedTools', ...blockedCommands.map((command) => `Bash(${command})`)] : [],
+      ...blockedCommands.length ? ['--settings', buildCheckSettings(blockedPath, refusedPath)] : [],
+      ...denyRules.length ? ['--disallowedTools', ...denyRules] : [],
       '--strict-mcp-config',
       '--append-system-prompt', buildPreamble(cwd, { writesQuestions, canAsk }),
       ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],
@@ -119,6 +126,18 @@ export class ClaudeCli implements SessionLauncher {
     let resultEvent: Record<string, unknown> | undefined
     let usageLimit: { resetsAt?: Date } | undefined
     let sessionId: string | undefined
+    let refusedCount = 0
+    /** The check runs in a process of its own, and leaves what it refused in the log folder. */
+    const reportRefused = (): void => {
+      if (!blockedCommands.length || !existsSync(refusedPath)) return
+      const lines = readFileSync(refusedPath, 'utf8').split('\n').slice(0, -1)
+      for (const line of lines.slice(refusedCount)) {
+        const { id, command, error } = JSON.parse(line) as { id?: string, command?: string, error?: string }
+        const text = error === undefined ? `refused · ${id} · ${command}` : `the check for blocked commands broke · the command went through · ${error}`
+        onCommandRefused?.(shorten(text, 200))
+      }
+      refusedCount = lines.length
+    }
     const onLine = (line: string): void => {
       if (!line.trim().startsWith('{')) return
       let event: Record<string, unknown>
@@ -128,6 +147,7 @@ export class ClaudeCli implements SessionLauncher {
         return
       }
       if (event.type === 'result') resultEvent = event
+      if (event.type === 'user') reportRefused()
       if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') sessionId = event.session_id
       // Only the limit itself being rejected stops a session; a rejected overage (with the
       // limit still allowed) is not a usage limit.
@@ -157,6 +177,7 @@ export class ClaudeCli implements SessionLauncher {
       },
     })
     onLine(buffer)
+    reportRefused()
     transcript.end()
     stderr.end()
     const isSuccess = child.exitCode === 0 && resultEvent !== undefined && resultEvent.is_error !== true
@@ -181,6 +202,11 @@ export function summariseToolCall(name: string, input: Record<string, unknown>, 
     .slice(0, name === 'Grep' || name === 'Glob' ? 2 : 1)
     .map((v) => v.startsWith(cwd + '/') ? v.slice(cwd.length + 1) : v)
     .join(' ')
-  const line = `${name}${target ? ` ${target}` : ''}`.replace(/\s+/g, ' ')
-  return line.length > 100 ? `${line.slice(0, 99)}…` : line
+  return shorten(`${name}${target ? ` ${target}` : ''}`, 100)
+}
+
+/** A text on one line, cut after `length` characters. */
+function shorten(text: string, length: number): string {
+  const line = text.replace(/\s+/g, ' ')
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line
 }

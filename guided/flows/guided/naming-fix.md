@@ -2,8 +2,7 @@ Fix the names that the run branch `{{run.branch}}` adds for spec #{{publish.outp
 
 Each issue's review checked its own names; you are the only one who sees those of all issues together. **Fix them
 yourself, without asking.** The rules are the repo's naming rules and glossary (such as `naming.md` and
-`GLOSSARY.md`), and those below. The orchestrator runs the full gate after you; if it is red, your whole change is
-thrown away.
+`GLOSSARY.md`), and those below. If the gate after you is red, your whole change is thrown away.
 
 ## What to check
 
@@ -20,7 +19,8 @@ lines and routes too. Read the spec with `gh issue view {{publish.output.spec}}`
 **Leave names that are hard to change after release**, and list them: JSON fields, storage and config keys, routes,
 event kinds, anything another program or stored data already reads. That is the user's decision.
 
-Rename only; never change behaviour. Run the tests of the files you changed, by name.
+Rename only; never change behaviour. Run the test files for what you renamed. The flow runs the full suite
+afterwards, and it's blocked here.
 
 ## What to return
 

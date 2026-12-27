@@ -14,8 +14,8 @@ A merge is **in progress and conflicted**, for issue #{{item.id}} — {{item.tit
   can coexist, else the one the spec asks for. Find the intents in #{{item.id}}, the spec
   (`gh issue view {{publish.output.spec}}`), the sibling issues, and `git log` of both sides.
 - Invent no new behaviour to make a conflict go away.
-- A merge can break a test that passed on both sides: run the tests of the files you resolved, by name, and fix
-  what the merge broke. The orchestrator runs the full gate.
+- A merge can break a test that passed on both sides: run the test files for what you resolved, and fix what the
+  merge broke. The flow runs the full suite afterwards, and it's blocked here.
 
 ## What to return
 

@@ -59,6 +59,11 @@ plan is shown. A change asked for at the plan, also to an earlier answer or a sm
 to the same planning session, and the plan is shown again. The run branch is `project-flow/<run id>`,
 where a long start, such as an idea, is shortened to its first words and a short hash.
 
+**What sessions may not run** is listed in the flow's `blocked_commands`: mutation testing, the gate, a whole test suite, and
+`pkill` or `killall`, which would stop another session's processes. A session that tries gets told what to do instead, and
+the refusal is in the run's `events.log`. Test files by name are fine, and the gates run everything after each session.
+Only the session that finds a repo's checks may run the gate and the whole suite, as it has to try them.
+
 **The build never asks you anything.** When an issue's agent finds that the plan can't work as written, it
 chooses what best reaches the plan's goal and goes on, without waiting for you or for another issue. It
 writes a plan correction and applies it at once with `correct-plan.mjs` (`correct_plan` applies

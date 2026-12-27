@@ -164,6 +164,10 @@ _Avoid_: Prompt node, AI step
 One run of the developer's own `claude` CLI for an agent node; its technical result (success, failure, timeout or usage limit) is all the orchestrator takes from it.
 _Avoid_: Conversation, agent run, chat
 
+**Blocked commands**:
+Bash commands the flow refuses to agent sessions, each entry with what to do instead (`blocked_commands`, in the flow's `defaults` for every session, or on a node for its own). A check before each command refuses it and tells the session what to do instead; a refusal is an event of the run and goes into the log folder. A node that needs one names it in `allowed_commands`, unless it is `never` allowed. Shells and gates are not sessions, so they may run them.
+_Avoid_: Denylist, forbidden commands, permissions
+
 **Preamble**:
 The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask (`can_ask`), or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format. Every other agent is told never to ask.
 _Avoid_: System prompt, header

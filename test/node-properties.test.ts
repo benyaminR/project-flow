@@ -237,27 +237,81 @@ nodes:
   assert.match(state.nodes.stuck.failure, /timed out after 1s/)
 })
 
-test('defaults.blocked_commands are refused to every agent session, and must be plain commands', () => {
-  const repo = new TestRepo()
-  const flow = (blocked: string): string => `
+const BLOCKED_FLOW = `
 run_branch: pf/hello
 defaults:
-  blocked_commands: ${blocked}
+  blocked_commands:
+    - { id: whole_suite, commands: ["npm test", jest], unless_files: true, instead: "Name the test files." }
+    - { id: kill_by_name, commands: [pkill, "npm run *kill*"], never: true, instead: "Use the process id." }
 nodes:
   - id: implement
     agent: Do the thing.
+  - id: careful
+    agent: Do the thing.
+    blocked_commands:
+      - { id: deploy, commands: ["npm run deploy"], instead: "Leave it to the user." }
+  - id: find_checks
+    agent: Do the thing.
+    allowed_commands: [whole_suite]
 `
-  repo.writeFlow('hello', flow('["*stryker run*", "npm run slow *"]'))
+
+test('blocked commands are refused with what to do instead, in the event log and the log folder; a node adds its own, or allows one', () => {
+  const repo = new TestRepo()
+  const tools = ['npm test', 'npm test -- src/a.test.ts', 'pkill x', 'npm run deploy'].map((command) => ({ name: 'Bash', input: { command } }))
+  repo.scriptClaude({ sessions: [{ tools }] })
+  repo.writeFlow('hello', BLOCKED_FLOW)
+
   const r = repo.cli('start', 'hello')
+
   assert.equal(r.code, 0, r.stderr + r.stdout)
+  const readRefused = (node: string): string[] => repo.runFile('hello', `logs/run/${node}-1/refused-commands.jsonl`).trim().split('\n').map((line) => JSON.parse(line).command)
+  assert.deepEqual(readRefused('implement'), ['npm test', 'pkill x'])
+  assert.deepEqual(readRefused('careful'), ['npm test', 'pkill x', 'npm run deploy'])
+  assert.deepEqual(readRefused('find_checks'), ['pkill x'])
+  const events = repo.runFile('hello', 'events.log')
+  assert.match(events, /implement#1 +tool +Bash npm test\n.*implement#1 +skip +refused · whole_suite · npm test\n.*implement#1 +tool +Bash npm test -- src\/a\.test\.ts\n/)
+  assert.match(repo.runFile('hello', 'logs/run/implement-1/transcript.jsonl'), /`npm test` is blocked here without a test file by name\. Name the test files\./)
+  // Claude Code's own rules back up only what no session may ever run, and only where a rule says exactly that.
   const { argv } = repo.claudeSessions()[0]
   const at = argv.indexOf('--disallowedTools')
-  assert.deepEqual(argv.slice(at + 1, at + 4), ['Bash(*stryker run*)', 'Bash(npm run slow *)', '--strict-mcp-config'])
+  assert.deepEqual(argv.slice(at + 1, at + 4), ['Bash(pkill)', 'Bash(pkill *)', '--strict-mcp-config'])
+  assert.ok(!argv.includes('--bare'), 'which would skip the check')
+})
 
-  repo.writeFlow('bad', flow('["a), Edit(b"]'))
-  const bad = repo.cli('start', 'bad')
-  assert.equal(bad.code, 2, bad.stderr + bad.stdout)
-  assert.match(bad.stderr, /"defaults": blocked_commands must be a list of commands, without brackets or commas/)
+test('a check of the commands that breaks lets the command through, and the event log says so', () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ tools: [{ name: 'Bash', input: {} }] }] })
+  repo.writeFlow('hello', BLOCKED_FLOW)
+
+  const r = repo.cli('start', 'hello')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.runFile('hello', 'events.log'), /implement#1 +skip +the check for blocked commands broke · the command went through · /)
+})
+
+test('blocked commands that can\'t be read are flow errors', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('bad', `
+run_branch: pf/hello
+defaults:
+  blocked_commands:
+    - "npm test"
+    - { id: a, commands: [], instead: "x" }
+    - { id: b, commands: [pkill], never: true, instead: "x" }
+    - { id: b, commands: ["Bash(x)"], instead: "", typo: 1 }
+nodes:
+  - id: one
+    agent: Do the thing.
+    allowed_commands: [b, c]
+    blocked_commands: { id: d }
+`)
+  const r = repo.cli('start', 'bad')
+  assert.equal(r.code, 2, r.stderr + r.stdout)
+  for (const error of [
+    '"defaults": blocked_commands 1: must be a map', '"defaults": blocked_commands 2: commands must be a non-empty list of commands',
+    '"defaults": blocked_commands 4: unknown key "typo"', '"defaults": blocked_commands 4: duplicate id "b"', '"defaults": blocked_commands 4: instead must say what to do instead',
+    'node "one": allowed_commands: "b" is never allowed', 'node "one": allowed_commands names no blocked commands "c"', 'node "one": blocked_commands must be a list',
+  ]) assert.ok(r.stderr.includes(error), `${error}\n${r.stderr}`)
 })
 
 test('a timeout that is not a duration is a flow error', () => {

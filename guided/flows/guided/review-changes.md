@@ -31,8 +31,8 @@ You are done when you have an answer for every decision.
 ## Step 2: fix
 
 Check each finding in the code, and **fix what is real yourself**, one after the other, with a test, and commit it.
-Take out what no decision asked for. Leave the history as it is. Run the tests of the files you changed, by name; the
-orchestrator runs the gate after you.
+Take out what no decision asked for. Leave the history as it is. Run the test files for what you changed. The
+flow runs the full suite afterwards, and it's blocked here.
 
 If this is not empty, what you did last time turned a check red. Fix that first.
 

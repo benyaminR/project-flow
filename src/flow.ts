@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, resolve } from 'node:path'
 import { parse } from 'yaml'
+import type { BlockedCommands } from './blocked-commands.ts'
 import { readReferences } from './template.ts'
 
 /** What every node and block may set: when it runs, and what happens when it fails. */
@@ -32,13 +33,21 @@ export interface NodeCommon {
   result?: 'test-report'
 }
 
+/** A node whose sessions are Claude's: what they may not run, on top of the flow's `defaults` or less of it. */
+export interface CommandLimits {
+  /** Refused to this node's sessions too. */
+  blocked_commands?: BlockedCommands[]
+  /** The ids of the flow's blocked commands that this node's sessions need, and may run. */
+  allowed_commands?: string[]
+}
+
 /** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
 export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string>, dry_run?: 'run' }
 
 export interface GateNode extends NodeCommon { gate: string }
 
 /** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
-export interface AgentNode extends NodeCommon {
+export interface AgentNode extends NodeCommon, CommandLimits {
   agent: string, prompt: string, env?: Record<string, string>
   /** The session ends its turn with a list of questions, which becomes the node's output once it reads. */
   writes_questions?: boolean
@@ -87,7 +96,7 @@ export interface AskNode extends NodeCommon {
  * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
  * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
  */
-export interface TestNode extends NodeCommon {
+export interface TestNode extends NodeCommon, CommandLimits {
   test: string, prompt: string, start_app: string, startPrompt: string
   /** The JSON file with the approved test paths: `{ test_paths: [...], no_test_paths? }`. */
   test_paths: string
@@ -137,11 +146,10 @@ export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
 
-/** What holds for every node: a `timeout` where it has none of its own, and what no agent session may run. */
+/** What holds for every node: a `timeout` where it has none of its own, and what agent sessions may not run. */
 export interface Defaults {
   timeout?: string
-  /** Bash commands that agent sessions are refused, with `*` for any text, as in `*stryker run*`. The flow's own shells and gates may run them. */
-  blocked_commands?: string[]
+  blocked_commands?: BlockedCommands[]
 }
 
 export interface Flow {
@@ -168,13 +176,14 @@ const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
 const COMMON_KEYS = [...SHOWN_KEYS, 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
+  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result', 'blocked_commands', 'allowed_commands'],
   shell: [...COMMON_KEYS, 'together', 'lock', 'shell', 'env', 'dry_run', 'result'],
   gate: [...COMMON_KEYS, 'together', 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
   ask: [...SHOWN_KEYS, 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
-  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
+  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result', 'blocked_commands', 'allowed_commands'],
 }
+const BLOCKED_COMMANDS_KEYS = ['id', 'commands', 'instead', 'unless_files', 'never']
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
@@ -248,10 +257,20 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     else {
       for (const key of Object.keys(doc.defaults)) if (!DEFAULTS_KEYS.includes(key)) errors.push(`"defaults": unknown key "${key}"`)
       checkDuration(doc.defaults.timeout, '"defaults"', errors)
-      const blocked = doc.defaults.blocked_commands
-      if (blocked !== undefined && !(Array.isArray(blocked) && blocked.every((c) => typeof c === 'string' && c.trim() && !/[(),]/.test(c)))) {
-        errors.push('"defaults": blocked_commands must be a list of commands, without brackets or commas')
-      }
+      checkBlockedCommands(doc.defaults.blocked_commands, '"defaults"', errors)
+    }
+  }
+
+  const blocked = isMap(doc.defaults) && Array.isArray(doc.defaults.blocked_commands) ? doc.defaults.blocked_commands.filter(isMap) : []
+  /** What a node's sessions are refused beyond the flow's own list, and what of that list they may run. */
+  const checkCommandLimits = (node: Raw, label: string): void => {
+    checkBlockedCommands(node.blocked_commands, label, errors, blocked.map((entry) => entry.id))
+    if (node.allowed_commands === undefined) return
+    if (!Array.isArray(node.allowed_commands)) { errors.push(`${label}: allowed_commands must be a list of ids from the flow's blocked_commands`); return }
+    for (const id of node.allowed_commands) {
+      const entry = blocked.find((entry) => entry.id === id)
+      if (entry === undefined) errors.push(`${label}: allowed_commands names no blocked commands "${String(id)}"`)
+      else if (entry.never === true) errors.push(`${label}: allowed_commands: "${String(id)}" is never allowed`)
     }
   }
 
@@ -394,6 +413,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       errors.push(`${label}: no prompt file ${file}`)
       return undefined
     }
+    if (type === 'test' || type === 'agent') checkCommandLimits(node, label)
     if (type === 'test') {
       node.prompt = readPrompt('test')
       node.startPrompt = readPrompt('start_app')
@@ -558,6 +578,29 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       nodes: doc.nodes as TopLevelNode[],
       handlers: (doc.handlers ?? []) as FlowNode[],
     },
+  }
+}
+
+/** A list of commands that agent sessions are refused; `takenIds` are those of the list it adds to. */
+function checkBlockedCommands(list: unknown, label: string, errors: string[], takenIds: unknown[] = []): void {
+  if (list === undefined) return
+  if (!Array.isArray(list)) { errors.push(`${label}: blocked_commands must be a list`); return }
+  const ids = new Set(takenIds)
+  for (const [i, entry] of list.entries()) {
+    const at = `${label}: blocked_commands ${i + 1}`
+    if (!isMap(entry)) { errors.push(`${at}: must be a map`); continue }
+    for (const key of Object.keys(entry)) if (!BLOCKED_COMMANDS_KEYS.includes(key)) errors.push(`${at}: unknown key "${key}"`)
+    if (typeof entry.id !== 'string' || !entry.id.trim()) errors.push(`${at}: id must be a non-empty string`)
+    else if (ids.has(entry.id)) errors.push(`${at}: duplicate id "${entry.id}"`)
+    ids.add(entry.id)
+    const { commands } = entry
+    // Brackets and commas would end a rule of Claude Code's own, which `never` writes.
+    if (!Array.isArray(commands) || !commands.length || !commands.every((c) => typeof c === 'string' && c.trim() === c && c !== '' && !/[(),]/.test(c))) {
+      errors.push(`${at}: commands must be a non-empty list of commands, without brackets or commas`)
+    }
+    if (typeof entry.instead !== 'string' || !entry.instead.trim()) errors.push(`${at}: instead must say what to do instead`)
+    for (const key of ['unless_files', 'never']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') errors.push(`${at}: ${key} must be true or false`)
+    if (entry.unless_files === true && entry.never === true) errors.push(`${at}: never has no exception, so it can't have unless_files`)
   }
 }
 

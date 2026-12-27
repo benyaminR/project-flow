@@ -89,7 +89,7 @@ Two commands, from the repo root:
 - `npm run gate`: typecheck, then lint (ESLint), then the tests, each over every workspace.
 
 **The first issue is the skeleton**, and every other issue waits for it, directly or through another issue: the
-workspaces above, each starting and with one real test, both commands green, and a `CLAUDE.md` with the commands and
+workspaces above, each starting and with one real test, so that both commands pass, and a `CLAUDE.md` with the commands and
 these conventions. Every later issue adds its tests to what `npm run gate` runs, and none makes a check weaker.
 
 ## Where the tests go
