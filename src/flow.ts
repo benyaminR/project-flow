@@ -111,6 +111,11 @@ export interface ForEachBlock extends NodeCommon {
   catch_up_on_failure?: string[]
   /** Read the list again after each item, by running the node that made it once more: work added while it runs is picked up. */
   reread?: boolean
+  /**
+   * With `reread`: a cheap command that prints a version of the list, such as a hash, run in the run's worktree
+   * by the helper while the run waits for the user: the run is continued, and its list read again, only when it changed.
+   */
+  list_version?: string
   /** Ask the user which of the ready items comes next, the first of them recommended. */
   choose_next?: boolean
   nodes: (FlowNode | LockBlock)[]
@@ -186,7 +191,7 @@ const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
 const CHECK_ID_PATTERN = /^(?!\.\.?$)[\w.-]+$/
-const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'choose_next', 'lock']
+const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'list_version', 'choose_next', 'lock']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'flow', 'run', 'item', 'last_failure']
@@ -462,6 +467,10 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (block.item_branch !== undefined && typeof block.item_branch !== 'string') errors.push(`${label}: item_branch must be a string`)
     if (block.catch_up !== undefined && typeof block.catch_up !== 'boolean') errors.push(`${label}: catch_up must be true or false`)
     if (block.reread !== undefined && typeof block.reread !== 'boolean') errors.push(`${label}: reread must be true or false`)
+    if (block.list_version !== undefined) {
+      if (typeof block.list_version !== 'string' || block.list_version.trim() === '') errors.push(`${label}: list_version must be a command`)
+      if (block.reread !== true) errors.push(`${label}: list_version needs reread: true`)
+    }
     if (block.choose_next !== undefined && typeof block.choose_next !== 'boolean') errors.push(`${label}: choose_next must be true or false`)
     if (block.catch_up_on_failure !== undefined) {
       if (!Array.isArray(block.catch_up_on_failure)) errors.push(`${label}: catch_up_on_failure must be a list of handler ids`)
@@ -717,6 +726,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       // A list read again comes from running its node once more, which a for-each can't do.
       const source = typeof node.for_each === 'string' ? (doc.nodes as Raw[]).find((other) => other.id === readReferences(node.for_each as string)[0]?.[0]) : undefined
       if (node.reread === true && source !== undefined && 'nodes' in source) errors.push(`${label}: reread needs for_each to name a node's output, not a for-each's`)
+      check(node.list_version, label, RUN_FIELDS, earlier)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
       for (const child of flattenLockBlocks(node.nodes as Raw[])) {

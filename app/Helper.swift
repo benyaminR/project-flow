@@ -56,6 +56,9 @@ struct UsageLimit: Decodable, Equatable { let line: String; let isContinuedAfter
 /** Why new work can't start: a tool, in one sentence, and the command that fixes it. */
 struct ToolProblem: Decodable, Equatable { let sentence: String; let command: String? }
 
+/** One question of one run, as an answer names it. */
+struct AnswerKey: Hashable { let repo, run, question: String }
+
 private struct Message: Decodable {
   let type: String; let repos: [RepoGroup]?; let text: String?
   let repo: String?; let flows: [FlowChoice]?; let run: String?; let errors: [String]?; let problem: ToolProblem?
@@ -195,6 +198,10 @@ private final class Lines: @unchecked Sendable {
   var continueErrors: (run: Picked, errors: [String])?
   /** Why the last answer was refused, by the question it was for. */
   var answerErrors: (question: String, errors: [String])?
+  /** The answers sent that the helper hasn't confirmed yet, each with its sending, so that a late timeout ends only its own. */
+  private(set) var sending: [AnswerKey: UUID] = [:]
+  /** How long the helper may take to say that an answer is saved. */
+  private static let answerTimeout = 15
   /** The run a Start opened or a clicked notification asks to show, until the window has shown it. */
   var opened: Opened?
   @ObservationIgnored private var process: Process?
@@ -222,7 +229,7 @@ private final class Lines: @unchecked Sendable {
     let lines = Lines()
     stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
-      if d.isEmpty { h.readabilityHandler = nil; Task { @MainActor in self?.isGone = true }; return }
+      if d.isEmpty { h.readabilityHandler = nil; Task { @MainActor in self?.end() }; return }
       for line in lines.take(d) {
         guard let m = try? JSONDecoder().decode(Message.self, from: line) else { continue }
         if m.type == "run" { if let r = try? JSONDecoder().decode(RunView.self, from: line) { Task { @MainActor in self?.run = r } } }
@@ -232,6 +239,16 @@ private final class Lines: @unchecked Sendable {
     do { try process.run() } catch { isGone = true; return }
     self.process = process; self.input = stdin.fileHandleForWriting
   }
+
+  /** The helper ended: no answer that is still being sent will be confirmed. */
+  private func end() {
+    isGone = true; input = nil
+    for key in sending.keys { refuse(key, "The helper stopped before it saved your answer. Open project-flow again and send it again.") }
+  }
+
+  private func refuse(_ key: AnswerKey, _ reason: String) { sending[key] = nil; answerErrors = (key.question, [reason]) }
+
+  func isSending(repo: String, run: String, question: String) -> Bool { sending[AnswerKey(repo: repo, run: run, question: question)] != nil }
 
   private func receive(_ m: Message) {
     if m.type == "runs", let repos = m.repos {
@@ -253,6 +270,7 @@ private final class Lines: @unchecked Sendable {
     if m.type == "flow-changed", let repo = m.repo, let run = m.run { flowChanged = Picked(repo: repo, run: run) }
     if m.type == "continue-refused", let repo = m.repo, let run = m.run { continueErrors = (Picked(repo: repo, run: run), m.errors ?? []) }
     if m.type == "opened", let repo = m.repo, let run = m.run { opened = Opened(repo: repo, run: run); isStartingRun = false }
+    if m.type == "answer-saved" || m.type == "answer-refused", let repo = m.repo, let run = m.run, let question = m.question { sending[AnswerKey(repo: repo, run: run, question: question)] = nil }
     if m.type == "answer-refused" || m.type == "draft-refused", let question = m.question { answerErrors = (question, m.errors ?? []) }
   }
 
@@ -268,9 +286,10 @@ private final class Lines: @unchecked Sendable {
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil))
   }
 
-  func send(_ message: [String: Any]) {
-    guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-    try? input.write(contentsOf: data + Data([10]))
+  /** Whether the message went out to the helper; what comes of it, the helper says. */
+  @discardableResult func send(_ message: [String: Any]) -> Bool {
+    guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return false }
+    do { try input.write(contentsOf: data + Data([10])); return true } catch { return false }
   }
 
   /** Asks for one run's view; the helper sends it again whenever it changes. */
@@ -304,7 +323,8 @@ private final class Lines: @unchecked Sendable {
     continueErrors = nil; flowChanged = nil; continued = Picked(repo: repo, run: run)
     send(["type": "continue", "repo": repo, "run": run, "acceptFlowChanges": acceptFlowChanges])
   }
-  /** Sends the answers to one open question; the helper saves them in the run home, where the run picks them up. */
+  /** Sends the answers to one open question; the helper saves them in the run home, where the run picks them up, and says so. */
+  /** Until then the answer is `sending`; one that can't be sent, or isn't confirmed in time, is refused here. */
   /** `decided`: the small things an agent decided by itself, kept or changed; `attachments`: files the helper copies into the run home. */
   /** `decisions`: at the merge approval, every gap's decision with one decided or changed there, null for one without. */
   /** `testPaths`: at the plan approval, the test paths as they were changed, added or removed there. */
@@ -318,7 +338,13 @@ private final class Lines: @unchecked Sendable {
     if let decided { message["decided"] = decided }
     if !attachments.isEmpty { message["attachments"] = attachments }
     if !changed.isEmpty { message["changed"] = changed }
-    send(message)
+    let key = AnswerKey(repo: repo, run: run, question: question), token = UUID()
+    guard send(message) else { refuse(key, "Your answer couldn't be sent: the helper isn't running. Open project-flow again."); return }
+    sending[key] = token
+    Task {
+      try? await Task.sleep(for: .seconds(Self.answerTimeout))
+      if sending[key] == token { refuse(key, "The helper didn't say within \(Self.answerTimeout) seconds that your answer is saved. Send it again.") }
+    }
   }
   /** Keeps half-made answers in the run home, so that they survive quitting the app; nothing is sent on to the run. */
   func draft(repo: String, run: String, question: String, draft: [Any]) {

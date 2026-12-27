@@ -51,8 +51,9 @@ only if it fails.
 A map is an issue labelled `wayfinder:map`, as the `wayfinder` skill charts it: its tickets are its
 sub-issues, one decision each, blocked by others with GitHub's own blocking. Starting from a map's link
 or number goes on at its next open ticket; a closed ticket is done, with what the map's `## Decisions
-so far` says was decided. While the app shows a run waiting on its map, it reads the map again once a
-minute. When no ticket is open, the plan writes the spec from the map.
+so far` says was decided. While the app shows a run waiting on its map, it asks GitHub once a minute,
+in one request, whether the map changed ([`map-version.mjs`](scripts/guided/map-version.mjs), as `list_version`),
+and reads the map again only then. When no ticket is open, the plan writes the spec from the map.
 
 Nothing is built before the plan is approved, but the spec and its issues are on GitHub before the
 plan is shown. A change asked for at the plan, also to an earlier answer or a small thing decided, goes back

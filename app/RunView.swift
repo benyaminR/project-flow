@@ -12,6 +12,16 @@ struct RunView: Decodable, Equatable {
   let phases: [Phase]; let currentPhase: Int
   /** The questions the run asks you that you haven't answered yet. */
   let questions: [OpenQuestion]
+  /** Why the run couldn't go on with an answer you sent. */
+  let continueProblem: String?
+  /** The tickets of the map the run is in, or the items of another list that grows; each is answered on its own. */
+  let tickets: [Ticket]
+}
+
+/** One line of the ticket list: `ready` for you, `working`, `stuck` with an answer the run couldn't go on with, `waiting`, `gaveUp`, `stopped` or `done`. */
+struct Ticket: Decodable, Equatable, Identifiable {
+  let id, title, state, line, block: String; let questions: [String]
+  var mark: String { ["ready": "asking", "working": "running", "stuck": "gaveUp", "waiting": "pending", "stopped": "interrupted"][state] ?? state }
 }
 
 /** A top-level node: a box of its phase. A for-each counts its items, which are boxes of their own. */
@@ -121,6 +131,10 @@ struct RunViewScreen: View {
   /** The questions are open by themselves when you come to a run that asks; later ones wait behind a button. */
   @State private var isAsking = false; @State private var hasOpened = false
   @State private var rounds: [String: RoundDraft] = [:]
+  /** The ticket whose own questions are open. */
+  @State private var askingTicket: String?
+  /** You closed the ticket list; the button on the tickets ready for you brings it back. */
+  @State private var isListClosed = false
 
   var body: some View {
     Group {
@@ -128,6 +142,8 @@ struct RunViewScreen: View {
         content(r)
           .onAppear { if !hasOpened { hasOpened = true; isAsking = !asked(r).isEmpty } }
           .onChange(of: asked(r).isEmpty) { if asked(r).isEmpty { isAsking = false } }
+          // Answered, or taken up: a later round of the ticket waits for you to open it.
+          .onChange(of: ticketAsks(r).isEmpty) { if ticketAsks(r).isEmpty { askingTicket = nil } }
           .onChange(of: r.currentPhase) { enlarged = nil }
       } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
@@ -135,11 +151,22 @@ struct RunViewScreen: View {
     .onDisappear { helper.hideRun(repo: repo, run: run) }
   }
 
-  /** The questions the sheet asks: all but those with a screen of their own. */
-  private func asked(_ r: RunView) -> [OpenQuestion] { r.questions.filter { !["gaps", "changes", "plan"].contains($0.kind) } }
+  /** The questions the sheet asks together: all but those with a screen of their own, and those of a ticket. */
+  private func asked(_ r: RunView) -> [OpenQuestion] {
+    let own = Set(r.tickets.flatMap(\.questions))
+    return r.questions.filter { !["gaps", "changes", "plan"].contains($0.kind) && !own.contains($0.id) }
+  }
+
+  /** The questions of the ticket you opened, and only those. */
+  private func ticketAsks(_ r: RunView) -> [OpenQuestion] {
+    let own = r.tickets.first { $0.id == askingTicket }?.questions ?? []
+    return r.questions.filter { own.contains($0.id) }
+  }
+
+  private func tryAgain() { helper.continueRun(repo: repo, run: run) }
 
   @ViewBuilder func content(_ r: RunView) -> some View {
-    let asked = asked(r)
+    let asked = asked(r), ticketAsks = ticketAsks(r), ready = r.tickets.count { $0.state == "ready" }
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 3) {
@@ -152,6 +179,11 @@ struct RunViewScreen: View {
           if status != "running", helper.continued == Picked(repo: repo, run: run), let problem = helper.toolProblem { ToolProblemView(problem: problem, isChecking: helper.isCheckingTools) { helper.checkTools() }.padding(.top, 8) }
         }
         Spacer()
+        if r.continueProblem != nil { Button("Try again", systemImage: "arrow.clockwise", action: tryAgain).buttonStyle(.borderedProminent).controlSize(.large) }
+        if ready > 0 {
+          Button(ready == 1 ? "1 ticket is ready for you" : "\(ready) tickets are ready for you", systemImage: "questionmark.circle.fill") { picked = nil; isListClosed = false }
+            .buttonStyle(.borderedProminent).tint(.orange).controlSize(.large)
+        }
         if !asked.isEmpty {
           let count = asked.reduce(0) { $0 + $1.questions.count }
           Button(count == 1 ? "1 question" : "\(count) questions", systemImage: "questionmark.circle.fill") { isAsking = true }.buttonStyle(.borderedProminent).tint(.orange).controlSize(.large)
@@ -178,9 +210,12 @@ struct RunViewScreen: View {
     // has the window lay itself out over and over, until macOS ends the app.
     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .overlay {
-      if isAsking && !asked.isEmpty { QuestionSheet(helper: helper, repo: repo, run: run, open: asked, parts: parts(of: asked, in: r), rounds: $rounds) { isAsking = false } }
+      if !ticketAsks.isEmpty {
+        QuestionSheet(helper: helper, repo: repo, run: run, open: ticketAsks, parts: parts(of: ticketAsks, in: r), rounds: $rounds) { askingTicket = nil }.id(askingTicket)
+      } else if isAsking && !asked.isEmpty { QuestionSheet(helper: helper, repo: repo, run: run, open: asked, parts: parts(of: asked, in: r), rounds: $rounds) { isAsking = false } }
     }
-    .inspector(isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } })) {
+    // The panel of what you picked, else the ticket list while the run is in one.
+    .inspector(isPresented: Binding(get: { picked != nil || (!r.tickets.isEmpty && !isListClosed) }, set: { if !$0 { if picked == nil { isListClosed = true } else { picked = nil } } })) {
       Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 360)
     }
     .toolbar {
@@ -306,13 +341,18 @@ struct RunViewScreen: View {
     switch picked {
     case .item(let key):
       if let i = r.phases.flatMap(\.items).first(where: { $0.key == key }) {
-        ItemPanel(item: i, about: r.nodes.first { $0.id == i.block }?.description, answer: i.status == "asking" ? { isAsking = true } : nil)
+        let ticket = r.tickets.first { $0.block == i.block && $0.id == i.id }
+        if ticket != nil { Button("All tickets", systemImage: "chevron.left") { picked = nil; isListClosed = false }.buttonStyle(.link).padding([.horizontal, .top], 20).frame(maxWidth: .infinity, alignment: .leading) }
+        ItemPanel(item: i, about: r.nodes.first { $0.id == i.block }?.description,
+                  problem: r.questions.contains { $0.item == i.id } ? nil : i.status == "asking" ? r.continueProblem : nil, tryAgain: tryAgain,
+                  answer: r.questions.contains { $0.item == i.id } ? { if let ticket { askingTicket = ticket.id } else { isAsking = true } } : nil)
       }
     case .node(let id):
       if let n = r.nodes.first(where: { $0.id == id }) {
-        NodePanel(node: n, answer: n.status == "asking" ? { isAsking = true } : nil, showReport: n.testReport == nil || report == id ? nil : { report = id })
+        NodePanel(node: n, answer: n.status == "asking" && !asked(r).isEmpty ? { isAsking = true } : nil, showReport: n.testReport == nil || report == id ? nil : { report = id })
       }
-    case nil: EmptyView()
+    case nil:
+      if !r.tickets.isEmpty { TicketList(tickets: r.tickets, tryAgain: tryAgain) { t in if t.state == "ready" { askingTicket = t.id } else { pick(.item("\(t.block)/\(t.id)")) } } }
     }
   }
 
@@ -385,9 +425,40 @@ struct MiniGraph: View {
 /** Opens a log folder in Finder. */
 func openLogs(_ folder: String) { NSWorkspace.shared.open(URL(filePath: folder, directoryHint: .isDirectory)) }
 
+/** Every ticket of the map and how it is doing; one that is ready opens its own questions, any other its panel. */
+struct TicketList: View {
+  let tickets: [Ticket]; let tryAgain: () -> Void; let open: (Ticket) -> Void
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Tickets").font(.title3.weight(.semibold)).padding(.bottom, 8)
+        ForEach(tickets) { t in
+          let isLoud = ["ready", "stuck", "gaveUp"].contains(t.state)
+          VStack(alignment: .leading, spacing: 6) {
+            Button { open(t) } label: {
+              HStack(alignment: .top, spacing: 9) {
+                StatusMark(status: t.mark)
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(t.title).foregroundStyle(["waiting", "done"].contains(t.state) ? .secondary : .primary)
+                  Text(t.line).font(.callout).foregroundStyle(isLoud ? Color.orange : Color.secondary)
+                }.multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+              }.padding(.vertical, 7).contentShape(.rect)
+            }.buttonStyle(.plain).help(t.state == "ready" ? "Answer this ticket's questions" : "Show this ticket")
+            if t.state == "stuck" { Button("Try again", action: tryAgain).padding(.leading, 27) }
+          }
+          Divider()
+        }
+      }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 /** An item's nodes, how often and how long each ran, what it waits for and what comes after it. */
 struct ItemPanel: View {
-  let item: GraphItem; let about: String?; let answer: (() -> Void)?
+  let item: GraphItem; let about: String?
+  /** Why the run couldn't go on with the answer it has. */
+  let problem: String?; let tryAgain: () -> Void; let answer: (() -> Void)?
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
@@ -398,6 +469,10 @@ struct ItemPanel: View {
         }
         if let about { Text(about).foregroundStyle(.secondary) }
         if let answer { Button("Answer", action: answer).buttonStyle(.borderedProminent) }
+        if let problem {
+          Text("Your answer is saved. \(problem)").foregroundStyle(.orange)
+          Button("Try again", action: tryAgain).buttonStyle(.borderedProminent)
+        }
         VStack(spacing: 8) {
           ForEach(item.nodes) { n in
             HStack(spacing: 8) {

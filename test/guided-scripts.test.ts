@@ -236,3 +236,32 @@ test('walked again are the test paths the review names, those a changed gap was 
     assert.equal(pick().length, 5, `all are walked when the review wrote ${unreadable}`)
   }
 })
+
+/** Runs map-version.mjs with a fake `gh` that answers with these tickets, and keeps its calls. */
+function readMapVersion(home: string, issue: unknown, args = ['7', join(home, 'map.json')]): { version: string, calls: string[] } {
+  const calls = join(home, 'calls')
+  rmSync(calls, { force: true })
+  writeFileSync(join(home, 'reply.json'), JSON.stringify({ data: { repository: { issue } } }))
+  writeFileSync(join(home, 'gh'), `#!/bin/sh\necho "$1 $2 $*" | tr '\\n' ' ' >> '${calls}'; echo >> '${calls}'\ncat '${join(home, 'reply.json')}'\n`, { mode: 0o755 })
+  const version = runScript('map-version.mjs', args, { cwd: home, env: { PATH: `${home}:${process.env.PATH}` } }).trim()
+  return { version, calls: readFileSync(calls, 'utf8').trim().split('\n') }
+}
+
+test('the version of a map takes one request, and changes with the map, a ticket\'s state or what blocks it, not with the order GitHub lists them in', () => {
+  const home = mkdtempSync(join(tmpdir(), 'pf-map-'))
+  const ticket = (number: number, state = 'OPEN', blockers: number[] = []): object => ({ number, state, updatedAt: '2026-12-27T10:00:00Z', blockedBy: { nodes: blockers.map((n) => ({ number: n })) } })
+  const map = (nodes: object[], updatedAt = '2026-12-27T09:00:00Z'): object => ({ updatedAt, subIssues: { nodes } })
+
+  const first = readMapVersion(home, map([ticket(8), ticket(9, 'OPEN', [8, 7])]))
+
+  assert.equal(first.calls.length, 1)
+  assert.match(first.calls[0], /^api graphql .*map=7/)
+  assert.match(first.version, /^\S+$/)
+  assert.equal(readMapVersion(home, map([ticket(9, 'OPEN', [7, 8]), ticket(8)])).version, first.version)
+  const others = [map([ticket(8, 'CLOSED'), ticket(9, 'OPEN', [8, 7])]), map([ticket(8), ticket(9, 'OPEN', [7])]), map([ticket(8), ticket(9, 'OPEN', [8, 7]), ticket(10)]), map([ticket(8), ticket(9, 'OPEN', [8, 7])], '2026-12-27T11:00:00Z')]
+  assert.equal(new Set([first.version, ...others.map((o) => readMapVersion(home, o).version)]).size, 5)
+
+  // A map the run charted itself is the one its charting session wrote down.
+  writeFileSync(join(home, 'map.json'), '{"map": 12}')
+  assert.match(readMapVersion(home, map([]), ['null', join(home, 'map.json')]).calls[0], /map=12/)
+})

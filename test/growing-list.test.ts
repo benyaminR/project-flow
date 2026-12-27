@@ -396,3 +396,41 @@ nodes:
   assert.deepEqual(again.questions[0].options.map((o: { label: string }) => o.label), ['a', 'b'])
   assert.equal(readState(repo, 'pick').nodes.units.items!.c.status, 'pending')
 })
+
+test('on resume, an item with an answer goes on straight away while the list is still read again, and a failed read doesn\'t cancel it', () => {
+  const repo = new TestRepo()
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a"},{"id":"b"},{"id":"c","depends_on":["a"]}]')
+  const asks = { text: '<questions>\n[{"title": "One", "question": "First?"}]\n</questions>' }
+  repo.scriptClaude({ sessions: [asks, asks, { run: 'echo worked >> "$HOME/order"; echo "<finished/>"' }] })
+  repo.writeFlow('grow', `
+run_branch: pf/grow
+nodes:
+  - id: discover
+    shell: |
+      # Read again, it lasts until the answered session worked, and then can't be read.
+      if [ -f ${repo.home}/again ]; then
+        i=0; while [ ! -f ${repo.home}/order ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+        [ ! -f ${repo.home}/offline ] || { rm ${repo.home}/offline; echo read >> ${repo.home}/order; exit 1; }
+      fi
+      cat ${list}
+  - id: units
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    reread: true
+    nodes:
+      - { id: session, agent: "Settle {{item.id}}.", can_ask: true }
+`)
+  assert.equal(repo.cli('start', 'grow').code, 4)
+  writeFileSync(join(repo.home, 'again'), '')
+  writeFileSync(join(repo.home, 'offline'), '')
+  answer(repo, 'grow', 'a/session-1.1', { answers: ['Yes'] })
+
+  const r = repo.cli('resume', 'grow')
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const s = readState(repo, 'grow')
+  assert.equal(readFileSync(join(repo.home, 'order'), 'utf8').split('\n')[0], 'worked')
+  assert.deepEqual(Object.entries(s.nodes.units.items!).map(([id, item]) => [id, item.status === 'done', item.nodes.session.status]), [['a', true, 'done'], ['b', false, 'asking'], ['c', true, 'done']])
+  assert.equal(s.reason, 'question')
+})
