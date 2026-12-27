@@ -360,13 +360,13 @@ function listLogFolders(runHome: string, item: string, node: string, runs: numbe
 }
 
 /**
- * Whether the run waits for you inside a growing list whose next item you choose, such as a map of
+ * Whether the run waits for you inside a growing list, such as a map of
  * planning sessions: then what changed in the list since it was last read shows only once it is read
  * again. Not while an item of it was given up: continuing the run would start that item again.
  */
 export function isWaitingInGrowingList({ runHome, state }: StoredRun): boolean {
   if (state.status !== 'waiting' || state.reason !== 'question') return false
-  return readFlowNodes(runHome).some((n) => 'for_each' in n && n.reread === true && n.choose_next === true && state.nodes[n.id]?.status === 'asking'
+  return readFlowNodes(runHome).some((n) => 'for_each' in n && n.reread === true && state.nodes[n.id]?.status === 'asking'
     && !Object.values(state.nodes[n.id].items ?? {}).some((item) => item.status === 'quarantined'))
 }
 

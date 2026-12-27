@@ -713,7 +713,7 @@ const LIST_REREAD_MS = 60_000
 const listsReadAgain = new Map<string, number>()
 
 /**
- * While the run the app shows waits for you inside a growing list whose next item you choose, such as a
+ * While the run the app shows waits for you inside a growing list, such as a
  * map of planning sessions whose tickets change on GitHub, it is continued every so often: the list is read again, what
  * changed shows up, and the run waits for you again.
  */

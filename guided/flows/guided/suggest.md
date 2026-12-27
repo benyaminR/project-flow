@@ -23,7 +23,7 @@ repo without code gets the stack in `{{flow.dir}}/guided/stack.md`, so choosing 
 
 - **On a map**: for an idea too big for one session, or wrapped in fog. A map issue on GitHub gets one ticket per
   decision, as the `wayfinder` skill charts it: questions, something to try, something the AI looks up, or something
-  only the user can do. Each gets its own session, and the user chooses which comes next.
+  only the user can do. Each gets its own session, and those that wait for no other ticket are settled at the same time.
 - **Plain grilling**: for an idea one session can settle, asking until nothing that changes the product is open.
 
 ## The question

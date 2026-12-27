@@ -558,7 +558,7 @@ function guidedRepo({ hasCode = true, plan = GUIDED_PLAN as typeof GUIDED_PLAN &
     prs: [], comments: [], nextComment: 1001,
   }))
   writeFileSync(join(h, 'agent.mjs'), `
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 const h = ${JSON.stringify(h)}
 const prompt = process.env.FAKE_CLAUDE_PROMPT
@@ -618,13 +618,17 @@ if (/^Find the commands/.test(kind)) {
 } else if (/^Work on ticket #(\\d+)/.test(kind)) {
   // A session resolves its ticket: it closes it, notes the decision on the map, and may add a ticket.
   const n = Number(kind.match(/#(\\d+)/)[1])
+  // Tickets are settled at the same time: one session at a time changes the fake GitHub, whole.
+  for (;;) try { mkdirSync(h + '/github.lock'); break } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10) }
   const github = JSON.parse(readFileSync(h + '/github.json', 'utf8'))
   const ticket = github.issues.find((i) => i.number === n)
   const map = github.issues.find((i) => i.number === ticket.parent)
   ticket.state = 'CLOSED'
   map.body += '- [' + ticket.title + '](https://github.com/example/stone/issues/' + n + '): decided ' + n + '\\n'
   if (existsSync(h + '/adds-' + n)) github.issues.push({ ...JSON.parse(readFileSync(h + '/adds-' + n, 'utf8')), state: 'OPEN', parent: map.number })
-  writeFileSync(h + '/github.json', JSON.stringify(github, null, 2))
+  writeFileSync(h + '/github.json.tmp', JSON.stringify(github, null, 2))
+  renameSync(h + '/github.json.tmp', h + '/github.json')
+  rmSync(h + '/github.lock', { recursive: true })
   console.log('decided ' + n + '\\n<finished/>')
 } else if (/^Grill the user/.test(kind) && existsSync(h + '/grill-suggests-map')) {
   // The idea turns out bigger than one session: the grilling suggests a map, with a button.
@@ -1293,7 +1297,7 @@ test('plain grilling: one session asks until nothing is open, and the plan is wr
   assert.equal(repo.runFileExists(runId, 'questions/run/approve_plan-1.json'), true)
 })
 
-test('on a map: the run charts it, each open ticket gets a new session, the next is suggested and any ready one can be chosen, and the spec is written when none is open', { timeout: 180_000 }, () => {
+test('on a map: the run charts it, each open ticket gets a new session as soon as nothing blocks it, with no question which comes next, and the spec is written when none is open', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   // The grilling ticket adds a ticket the map didn't have.
   writeFileSync(join(repo.home, 'adds-42'), JSON.stringify({ number: 45, title: 'Name the file', body: '## Question\n\nWhat is the file called?', labels: [{ name: 'wayfinder:grilling' }] }))
@@ -1307,24 +1311,10 @@ test('on a map: the run charts it, each open ticket gets a new session, the next
   const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
   assert.match(chart.prompt, /`wayfinder`/)
   assert.match(chart.prompt, /Customers can export their orders/)
-  const first = JSON.parse(repo.runFile(runId, 'questions/run/tickets-1.json'))
-  assert.deepEqual(first.questions[0].options, [{ label: '42', explanation: 'Who can export?' }, { label: '43', explanation: 'Which file format?' }])
-  assert.equal(first.questions[0].recommended, '42', 'the next one is suggested')
-
-  answerRun(repo, runId, 'tickets-1', { answers: ['43'] })
-  const worked = repo.cli('resume', runId)
-
-  assert.equal(worked.code, 4, worked.stderr + worked.stdout)
-  const tickets = (): string[] => sessionsOf(repo).filter((s) => /^Work on ticket/.test(s)).map((s) => s.match(/#(\d+)/)![1])
-  assert.deepEqual(tickets(), ['43', '42'], 'the chosen ticket first, then the only one ready')
-  const second = JSON.parse(repo.runFile(runId, 'questions/run/tickets-2.json'))
-  assert.deepEqual(second.questions[0].options.map((o: { label: string }) => o.label), ['44', '45'], 'the ticket added on GitHub shows up after the session')
-
-  answerRun(repo, runId, 'tickets-2', { answers: ['45'] })
-  const planned = repo.cli('resume', runId)
-
-  assert.equal(planned.code, 4, planned.stderr + planned.stdout)
-  assert.deepEqual(tickets(), ['43', '42', '45', '44'])
+  const tickets = sessionsOf(repo).filter((s) => /^Work on ticket/.test(s)).map((s) => s.match(/#(\d+)/)![1])
+  assert.deepEqual(tickets.slice(0, 2).sort(), ['42', '43'], 'both tickets nothing blocks start first')
+  assert.deepEqual(tickets.slice(2).sort(), ['44', '45'], 'then the one 42 blocked, and the one it added on GitHub')
+  assert.equal(repo.runFileExists(runId, 'questions/run/tickets-1.json'), false)
   const sessions = repo.claudeSessions().filter((s) => /^Work on ticket/.test(s.prompt))
   assert.ok(sessions.every((s) => !s.argv.includes('--resume')), 'each ticket gets a new session')
   assert.match(sessions.find((s) => /#44/.test(s.prompt))!.prompt, /task/)
@@ -1349,11 +1339,12 @@ test('plain grilling can end by suggesting a map: told yes, the run charts it an
   assert.equal(r.code, 4, r.stderr + r.stdout)
   const chart = repo.claudeSessions().find((s) => /^Chart the map/.test(s.prompt))!
   assert.match(chart.prompt, /Settled so far: customers get a CSV file\./, 'the map is charted from what the grilling settled')
-  assert.equal(repo.runFileExists(runId, 'questions/run/tickets-1.json'), true)
-  assert.ok(!sessionsOf(repo).some((s) => /^Make the plan/.test(s)), 'no plan before the map is worked through')
+  const kinds = sessionsOf(repo).map((s) => s.split(' ').slice(0, 3).join(' '))
+  assert.equal(kinds.filter((k) => k === 'Work on ticket').length, 3)
+  assert.ok(kinds.indexOf('Make the plan') > kinds.lastIndexOf('Work on ticket'), 'no plan before the map is worked through')
 })
 
-test('a link to an existing map continues at its next open ticket, with what was decided on it before', { timeout: 120_000 }, () => {
+test('a link to an existing map continues with its open tickets, with what was decided on it before', { timeout: 120_000 }, () => {
   const repo = guidedRepo()
   const github0 = github(repo)
   const ticket = (number: number, title: string, state: string, blockedBy: number[]) => ({ number, title, body: `## Question\n\n${title}`, state, labels: [{ name: 'wayfinder:grilling' }], parent: 50, blockedBy })

@@ -553,7 +553,7 @@ nodes:
 `, /node "units": catch_up must be true or false[\s\S]*node "units": catch_up_on_failure names no handler "nope"/)
 })
 
-test('reread and choose_next must be true or false, and only a for-each has them', () => {
+test('reread must be true or false, and only a for-each has it', () => {
   assertRefused(`
 run_branch: pf/bad
 nodes:
@@ -561,15 +561,13 @@ nodes:
   - id: units
     for_each: "{{discover.output}}"
     reread: always
-    choose_next: maybe
     nodes:
       - id: merging
         lock: run-branch
         reread: true
-        choose_next: true
         nodes:
           - { id: implement, shell: "true" }
-`, /node "units": reread must be true or false[\s\S]*node "units": choose_next must be true or false[\s\S]*node "merging": a lock block can't have reread[\s\S]*node "merging": a lock block can't have choose_next/)
+`, /node "units": reread must be true or false[\s\S]*node "merging": a lock block can't have reread/)
 })
 
 test('reread is refused when the list is another for-each\'s output, which can\'t run once more', () => {

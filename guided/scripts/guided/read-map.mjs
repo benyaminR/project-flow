@@ -6,8 +6,9 @@
 // <map.json> as {"map": <number>}. Prints {"map": <number>, "tickets": [{"id", "title", "kind", "body",
 // "depends_on", "done"}]}: `kind` is the ticket's `wayfinder:` label (grilling, research, prototype or
 // task), a closed ticket is done, and one the map's "Decisions so far" names has what was decided as `decided`.
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { lockMap } from './map-lock.mjs'
 
 const [mapArg, mapFile] = process.argv.slice(2)
 if (!mapArg || !mapFile) {
@@ -20,7 +21,9 @@ if (!Number.isInteger(map)) {
   process.exit(1)
 }
 
-const gh = (...args) => JSON.parse(execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+// Not read while a session changes the map: a ticket half added would start before what blocks it.
+const lockedGh = lockMap(dirname(mapFile))
+const gh = (...args) => lockedGh(args)
 
 /** What was decided on each closed ticket, by its number: the map's `- [title](…/issues/<n>): gist` lines. */
 function readDecided(body) {

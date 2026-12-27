@@ -1467,10 +1467,11 @@ nodes:
   await endHelper(helper)
 })
 
-test('while a run waits for you in a list it reads again and whose next item you choose, such as a map of planning sessions, the helper reads the list again every so often, so that what changed shows up', { timeout: 60_000 }, async () => {
+test('while a run waits for your answer in a list it reads again, such as a map of planning sessions, the helper reads the list again every so often, so that what was added starts, and the question stays open', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   const list = join(repo.home, 'list.json')
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"}]')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?","asks":true}]')
+  repo.scriptClaude({ sessions: [{ text: '<questions>\n[{"title": "Joining", "question": "Who can join?"}]\n</questions>' }] })
   repo.writeFlow('map', `
 run_branch: pf/map
 nodes:
@@ -1479,52 +1480,20 @@ nodes:
   - id: tickets
     for_each: "{{read_map.output}}"
     reread: true
-    choose_next: true
+    concurrency: 5
     nodes:
-      - { id: session, shell: "true" }
+      - { id: session, agent: "Ask.", can_ask: true, when: "{{item.asks}}" }
 `)
   assert.equal(repo.cli('start', 'map').code, 4)
-  // A ticket added on GitHub while the run waits for you to choose the next one.
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name the file"}]')
+  // A ticket added on GitHub while the run waits for your answer.
+  writeFileSync(list, '[{"id":"a","title":"Who can join?","asks":true},{"id":"b","title":"Which format?","asks":false}]')
 
   const helper = startHelper(repo)
-  const view = await showRun(helper, repo, 'map', 'the map with the added ticket', (m) => graphOf(m).items.length === 3)
+  const view = await showRun(helper, repo, 'map', 'the added ticket settled', (m) => graphOf(m).items.some((i) => i.id === 'b' && i.status === 'done'))
 
-  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
-  const asked = await helper.waitForMessage('the question with every ready ticket', (m) => m.type === 'run' && m.id === 'map' && (m.questions as { questions: { options: unknown[] }[] }[])[0]?.questions[0].options.length === 3)
-  assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/tickets-2'])
-  await endHelper(helper)
-})
-
-test('a for-each that lets you choose the next item needs you, shows which item comes next as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  repo.writeFlow('pick', `
-run_branch: pf/pick
-nodes:
-  - id: discover
-    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes"}]'
-  - id: build
-    label: Build
-    for_each: "{{discover.output}}"
-    choose_next: true
-    nodes:
-      - { id: work, shell: "echo {{item.id}} >> $HOME/order" }
-`)
-  assert.equal(repo.cli('start', 'pick').code, 4)
-  const helper = startHelper(repo)
-  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
-
-  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'pick', status: 'waiting', reason: 'question', needsYou: true, line: 'Needs you: a question, Build' }])
-  const view = await showRun(helper, repo, 'pick', 'the run view')
-  const [question] = view.questions as { id: string, questions: { options: { label: string }[], recommended: string }[] }[]
-  assert.equal(question.id, 'run/build-1')
-  assert.deepEqual(question.questions[0].options.map((o) => o.label), ['a', 'b'])
-  assert.equal(question.questions[0].recommended, 'a')
-
-  helper.send({ type: 'answer', repo: repo.dir, run: 'pick', question: 'run/build-1', answers: ['b'] })
-  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
-
-  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['b', 'a'])
+  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.title, i.status]), [['a', 'Who can join?', 'asking'], ['b', 'Which format?', 'done']])
+  assert.deepEqual((view.questions as { id: string }[]).map((q) => q.id), ['a/session-1.1'])
+  assert.equal(repo.claudeSessions().length, 1, 'the open question is not asked again')
   await endHelper(helper)
 })
 
