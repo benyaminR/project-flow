@@ -29,6 +29,8 @@ export interface AgentRequest {
   canAsk?: boolean
   /** The earlier session that `prompt` is the next message of (`claude --resume`), instead of a new session. */
   continuedSessionId?: string
+  /** Bash commands the session is refused, with `*` for any text. */
+  blockedCommands?: string[]
 }
 
 export type AgentResult = {
@@ -63,6 +65,7 @@ export function buildPreamble(worktree: string, { writesQuestions = false, canAs
     'Do not push, and do not open pull requests.',
     'Do not defer work to the background: finish all of it before you end, because nothing runs after you exit.',
     `Your worktree is ${worktree}. Work only in it.`,
+    'Other sessions and checks run on this machine at the same time. Stop only processes you started, by their process id: never with `pkill` or `killall`, which match the others\' too.',
     ...writesQuestions ? ['', QUESTIONS_FORMAT] : [],
     ...canAsk ? ['', CAN_ASK_FORMAT] : [],
   ].join('\n')
@@ -94,12 +97,14 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId, blockedCommands = [] }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
+      // Refused also under bypassPermissions, and inside a longer command.
+      ...blockedCommands.length ? ['--disallowedTools', ...blockedCommands.map((command) => `Bash(${command})`)] : [],
       '--strict-mcp-config',
       '--append-system-prompt', buildPreamble(cwd, { writesQuestions, canAsk }),
       ...continuedSessionId === undefined ? [] : ['--resume', continuedSessionId],

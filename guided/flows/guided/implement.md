@@ -84,8 +84,10 @@ weaker**, not in that file and not in what its commands run, such as the scripts
 the gate after you, and **only its result counts**: do not report success you have not seen.
 
 - If the repo has no code yet, your issue is the skeleton: build it as `{{flow.dir}}/guided/stack.md` says.
-- Where the repo has Stryker, the gate also puts small mistakes into the files you changed, and your tests have to notice
-  enough of them. Assert what comes out, for the ordinary case and for each edge the issue names. Don't run it yourself.
+- Where the repo has Stryker, the gate also puts small mistakes into the lines you changed, and your tests have to notice
+  enough of them. Assert what comes out, for the ordinary case and for each edge the issue names. **Don't run it
+  yourself**, also not after it failed: it takes up to half an hour, so the command is refused. Its list, `weak-tests.md`, says what to test; without
+  a list it ran out of time, so make slow tests of the changed files faster, and end.
 - Give each command a Bash `timeout` of three times its time. One that reaches it is hung, not slow: read what it printed
   and find the cause.
 - Other issues build at the same time, each in its own worktree: never wait for one. A failure your change cannot explain

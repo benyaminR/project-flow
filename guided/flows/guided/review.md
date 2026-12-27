@@ -30,7 +30,8 @@ what is on it. Go through it from top to bottom, and find each part, with its wo
 A finding you don't fix is fine: say why. Never fix a nitpick that makes the code worse.
 
 If this is not empty, your last run's edits, which are still here, turned the gate red. Fix that first, then finish
-the review.
+the review. When it names a `weak-tests.md`, read that list and write the tests it asks for. **Don't run the mutation
+testing (Stryker) yourself**: it takes up to half an hour, so the command is refused, and the gate does it after you.
 
 ```
 {{last_failure}}

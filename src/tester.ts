@@ -74,6 +74,8 @@ export type TestReportSoFar = TestReport & { to_come?: TestPathToCome[] }
 interface StartApp {
   copy?: string[], backend?: string | null, ready?: string | null, seed?: string | null
   build: string, app: string, bundle: string, missing?: string | null
+  /** What some test paths need and this build doesn't have, though the app starts. */
+  limits?: string | null
 }
 
 /** How long the backend may take to answer its `ready` command. */
@@ -108,8 +110,12 @@ ${repo}. Write ${dir}/start.json (also in $${TEST_DIR_ENV}), as JSON:
   "build": "the command that makes a Release build of the app for the iOS simulator",
   "app": "where the build puts the .app, relative to the repo root",
   "bundle": "the app's bundle id",
-  "missing": "what the test setup lacks to start the app, in one sentence, or null"
+  "missing": "what the test setup lacks to start the app, in one sentence, or null",
+  "limits": "what only some test paths need and this build doesn't have, in one sentence, or null"
 }
+
+\`missing\` is only for what keeps the app from starting at all: **with it, no test path is tested**. When the app
+starts and only some paths can't be finished, such as those that need a microphone, say so in \`limits\`.
 
 The commands run from the repo root in this order: \`build\`, \`backend\`, \`ready\`, \`seed\`. So \`build\`
 installs the dependencies for all of them, and test data that has to be there before the backend starts
@@ -135,7 +141,7 @@ const AGENT_DEVICE_MS = 180_000
 const SIGNING_OFF = /\s+CODE_SIGN(?:ING_ALLOWED|ING_REQUIRED)=(["']?)NO\1(?=\s|$)|\s+CODE_SIGN_IDENTITY=(?:""|'')?(?=\s|$)/g
 
 /** Told to each test path's session after its own prompt: its device, its path and its report. */
-function buildWalkFacts(path: TestPath, dir: string, udid: string, bundle: string, designs: string[]): string {
+function buildWalkFacts(path: TestPath, dir: string, udid: string, { bundle, limits }: StartApp, designs: string[]): string {
   return `## Your device and your test path
 
 The app ${bundle} is open on the booted simulator ${udid}, and the video is recording. Drive it with
@@ -149,7 +155,9 @@ path did is left. Bring the app to what the path needs first, such as by logging
 
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
+${limits?.trim() ? `This build has a limit: ${limits.trim()}
+Walk every step you can. A step that can't be done because of this limit is "not-tested", with the limit as the
+reason, and no mismatch.\n\n` : ''}${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
 whatever the design or a step says, and it is not a mismatch. Where it is not as they decided, it is one,
 and names the gap's number as its \`gap\`:\n${path.decided.map((d) => `- ${d.number}: ${d.text}`).join('\n')}\n\n` : ''}${designs.length ? `The designs to compare the screens with, by layout and words:\n${designs.map((d) => `- ${d}`).join('\n')}` : 'There is no design: check only whether things work.'}
 
@@ -246,6 +254,7 @@ export async function runTester(
     mkdirSync(folder, { recursive: true })
     return sessionLauncher.run({
       prompt, cwd, env, logFolder: folder, timeoutMs: sessionTimeoutMs(), supervisor, item, node: node.id, signal: run.sessionStop.signal,
+      blockedCommands: run.flow.defaults.blocked_commands,
       onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
     })
   }
@@ -476,7 +485,7 @@ export async function runTester(
           })
           if (run.stopSignal.aborted) return interrupt()
           if (notRecording !== null) notStarted = `the video could not be started: ${notRecording}`
-          else session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, udid, start.app.bundle, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
+          else session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, udid, start.app, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
         }
       } finally {
         // Also after a killed session: the video is finished, and nothing of the tool keeps running.

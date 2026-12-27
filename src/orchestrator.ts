@@ -648,7 +648,7 @@ async function runNode(
       const result = await sessionLauncher.run({ prompt: text, cwd: caller.worktree, env, logFolder: folder, timeoutMs,
         onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
         signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
-        supervisor, item, node: node.id, writesQuestions: node.writes_questions, canAsk: node.can_ask, continuedSessionId,
+        supervisor, item, node: node.id, writesQuestions: node.writes_questions, canAsk: node.can_ask, continuedSessionId, blockedCommands: flow.defaults.blocked_commands,
       })
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
       return result

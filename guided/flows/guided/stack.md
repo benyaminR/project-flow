@@ -17,6 +17,8 @@ One repo, with npm workspaces, on Node 22 (`.nvmrc`), in strict TypeScript every
 - Leave out `apps/api` and `packages/shared` when nothing in the plan needs a backend, such as an account,
   data shared between devices, or a service whose key must stay secret.
 - Use the current stable versions. Take the Expo ones from `npx expo install`, so that they fit together.
+  That goes for `react-native-reanimated` and `react-native-worklets` too: Expo Router brings them, and npm would pick
+  versions the iPhone build fails with. Install them yourself, also when no code uses them.
 - `apps/mobile/app.json` has an `ios.bundleIdentifier`, so that the tester can build the app unattended.
 - The app finds the backend through `EXPO_PUBLIC_API_URL`, by default `http://localhost:3000`.
 - A secret, such as the key of an outside service, is only ever read by the backend, from a git-ignored
@@ -102,7 +104,7 @@ these conventions. Every later issue adds its tests to what `npm run gate` runs,
 ## Testing the tests
 
 Mutation testing (Stryker) puts small mistakes into the code and looks whether a test notices. The run does it
-beside `npm run gate`, **only for the files an issue changed, never for the whole app**: the root has no script for
+beside `npm run gate`, **only for the lines an issue changed, never for the whole app**: the root has no script for
 it. The skeleton sets it up, and at least **80 %** of the mistakes have to be noticed, in each workspace.
 
 - Each workspace's `mutation` script is `stryker run`.

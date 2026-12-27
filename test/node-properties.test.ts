@@ -237,6 +237,29 @@ nodes:
   assert.match(state.nodes.stuck.failure, /timed out after 1s/)
 })
 
+test('defaults.blocked_commands are refused to every agent session, and must be plain commands', () => {
+  const repo = new TestRepo()
+  const flow = (blocked: string): string => `
+run_branch: pf/hello
+defaults:
+  blocked_commands: ${blocked}
+nodes:
+  - id: implement
+    agent: Do the thing.
+`
+  repo.writeFlow('hello', flow('["*stryker run*", "npm run slow *"]'))
+  const r = repo.cli('start', 'hello')
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const { argv } = repo.claudeSessions()[0]
+  const at = argv.indexOf('--disallowedTools')
+  assert.deepEqual(argv.slice(at + 1, at + 4), ['Bash(*stryker run*)', 'Bash(npm run slow *)', '--strict-mcp-config'])
+
+  repo.writeFlow('bad', flow('["a), Edit(b"]'))
+  const bad = repo.cli('start', 'bad')
+  assert.equal(bad.code, 2, bad.stderr + bad.stdout)
+  assert.match(bad.stderr, /"defaults": blocked_commands must be a list of commands, without brackets or commas/)
+})
+
 test('a timeout that is not a duration is a flow error', () => {
   const repo = new TestRepo()
   repo.writeFlow('bad', `

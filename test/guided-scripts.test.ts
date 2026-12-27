@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const SCRIPTS = join(import.meta.dirname, '..', 'guided', 'scripts', 'guided')
@@ -27,12 +27,14 @@ function project(): string {
 const FAKE_STRYKER = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 const arg = (name) => process.argv[process.argv.indexOf(name) + 1]
 const known = arg('--incrementalFile')
-const files = arg('--mutate').split(',').map((f) => f.replace(/\\[(.)\\]/g, '$1'))
-appendFileSync(process.env.CALLS, JSON.stringify({ files, isKnown: existsSync(known), cwd: process.cwd() }) + '\\n')
+const targets = arg('--mutate').split(',').map((f) => f.replace(/\\[(.)\\]/g, '$1'))
+const files = [...new Set(targets.map((f) => f.replace(/:\\d+-\\d+$/, '')))]
+for (let i = 0; i < Number(process.env.NOISE ?? 0); i++) console.log('[Survived] ' + 'x'.repeat(90))
+appendFileSync(process.env.CALLS, JSON.stringify({ files: targets, isKnown: existsSync(known), cwd: process.cwd(), concurrency: Number(arg('--concurrency')), isStaticIgnored: process.argv.includes('--ignoreStatic') }) + '\\n')
 if (files.some((f) => readFileSync(f, 'utf8').includes('broken'))) { console.log('There were failed tests in the initial test run.'); process.exit(1) }
 const report = { files: Object.fromEntries(files.map((f) => {
   const source = readFileSync(f, 'utf8')
-  const mutants = source.split('\\n').flatMap((line, i) => line.includes('return') ? [{ mutatorName: 'BlockStatement', replacement: '{}', location: { start: { line: i + 1 } },
+  const mutants = source.split('\\n').flatMap((line, i) => line.includes('return') ? [{ mutatorName: 'BlockStatement', replacement: '{}', location: { start: { line: i + 1 }, end: { line: i + 1 } },
     status: line.includes('weak') || (line.includes('stale') && existsSync(known)) ? 'Survived' : 'Killed' }] : [])
   return [f, { source, mutants }]
 })) }
@@ -69,7 +71,7 @@ function mutationRepo() {
     const r = spawnSync(process.execPath, [join(SCRIPTS, 'check-mutation.mjs')], { cwd: dir, encoding: 'utf8', env: {
       ...process.env, CALLS: calls, PROJECT_FLOW_CHANGED_SINCE: since, PROJECT_FLOW_RUN_HOME: home, PROJECT_FLOW_LOG_FOLDER: home, ...env,
     } })
-    const ran = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { files: string[], isKnown: boolean, cwd: string }) : []
+    const ran = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { files: string[], isKnown: boolean, cwd: string, concurrency: number, isStaticIgnored: boolean }) : []
     return { code: r.status, out: r.stdout + r.stderr, ran }
   }
   return { dir, home, git, write, check }
@@ -100,6 +102,8 @@ test('mutation testing tries only the files that changed, in a copy, and leaves 
   assert.equal(code, 0, out)
   assert.match(out, /apps\/api: the tests notice 13 of 13 mistakes \(100\.0 %, the bar is 80 %\)/)
   assert.deepEqual(ran.map((r) => r.files.sort()), [['src/orders/[id].ts', 'src/total.ts']])
+  assert.equal(ran[0].concurrency, Math.max(4, Math.floor(availableParallelism() / 2)))
+  assert.equal(ran[0].isStaticIgnored, true, 'a mistake runs only the tests that touch it')
   assert.ok(!ran[0].cwd.startsWith(realpathSync(repo.dir)), 'it ran in a copy')
   assert.equal(existsSync(ran[0].cwd), false, 'the copy is gone')
   assert.equal(repo.git('status', '--short', '--ignored'), status)
@@ -121,6 +125,42 @@ test('tests that notice too few mistakes fail the check, with each mistake, its 
   assert.match(list, /## apps\/api: the tests notice 7 of 10[^]*- `src\/total\.ts:8` `return weak`: BlockStatement → `\{\}`/)
   assert.doesNotMatch(list, /## packages\/shared/)
   assert.match(list, /Write the tests that are missing/)
+})
+
+test('a file that was there before is held to its changed lines only, whatever the rest of it does', () => {
+  const repo = mutationRepo()
+  // 20 lines nobody notices were there before; two good ones are added, in two places.
+  repo.write('apps/api/src/old.ts', `return 1\n${'return weak\n'.repeat(20)}return 2\n`)
+  const good = repo.check()
+  assert.equal(good.code, 0, good.out)
+  assert.deepEqual(good.ran.map((r) => r.files), [['src/old.ts:1-1', 'src/old.ts:22-22']])
+  assert.match(good.out, /the tests notice 2 of 2 mistakes/)
+
+  repo.write('apps/api/src/old.ts', `return weak + 1\nreturn weak + 2\n${'return weak\n'.repeat(18)}`)
+  const bad = repo.check()
+  assert.equal(bad.code, 1, bad.out)
+  assert.match(bad.out, /the tests notice 0 of 2 mistakes/)
+
+  repo.write('apps/api/src/old.ts', 'return weak\n'.repeat(5))
+  assert.match(repo.check().out, /no changed file is one that mutation testing covers/)
+})
+
+test('a long result still ends with the score and where the list is, read through a pipe', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/src/total.ts', 'return weak\n'.repeat(3))
+  const { code, out } = repo.check({ NOISE: '3000' })
+  assert.equal(code, 1)
+  assert.ok(out.length > 250_000, `${out.length} characters arrived`)
+  assert.match(out.trimEnd().split('\n').slice(-2).join('\n'), /the tests notice 0 of 3 mistakes[^]*Read .*weak-tests\.md first/)
+})
+
+test('a workspace that does not say which test touches what still runs, as Stryker refuses the shortcut there', () => {
+  const repo = mutationRepo()
+  repo.write('apps/api/stryker.config.json', JSON.stringify({ mutate: ['src/**/*.ts'], coverageAnalysis: 'off', thresholds: { break: 80 } }))
+  repo.write('apps/api/src/total.ts', 'return 1\n')
+  const { code, out, ran } = repo.check()
+  assert.equal(code, 0, out)
+  assert.equal(ran[0].isStaticIgnored, false)
 })
 
 test('of only a few mistakes one may go unnoticed, and not two', () => {

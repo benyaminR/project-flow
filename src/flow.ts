@@ -137,6 +137,13 @@ export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
 
+/** What holds for every node: a `timeout` where it has none of its own, and what no agent session may run. */
+export interface Defaults {
+  timeout?: string
+  /** Bash commands that agent sessions are refused, with `*` for any text, as in `*stryker run*`. The flow's own shells and gates may run them. */
+  blocked_commands?: string[]
+}
+
 export interface Flow {
   name: string
   path: string
@@ -146,7 +153,7 @@ export interface Flow {
   runBranch?: string
   gates: Record<string, Gate>
   inputs: Input[]
-  defaults: { timeout?: string }
+  defaults: Defaults
   nodes: TopLevelNode[]
   /** Nodes that run only when an on_failure names them. */
   handlers: FlowNode[]
@@ -155,6 +162,7 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
+const DEFAULTS_KEYS = ['timeout', 'blocked_commands']
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 /** What the app shows of a node, and where it draws it. */
 const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
@@ -238,8 +246,12 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   if (doc.defaults !== undefined) {
     if (!isMap(doc.defaults)) errors.push('"defaults" must be a map')
     else {
-      for (const key of Object.keys(doc.defaults)) if (key !== 'timeout') errors.push(`"defaults": unknown key "${key}"`)
+      for (const key of Object.keys(doc.defaults)) if (!DEFAULTS_KEYS.includes(key)) errors.push(`"defaults": unknown key "${key}"`)
       checkDuration(doc.defaults.timeout, '"defaults"', errors)
+      const blocked = doc.defaults.blocked_commands
+      if (blocked !== undefined && !(Array.isArray(blocked) && blocked.every((c) => typeof c === 'string' && c.trim() && !/[(),]/.test(c)))) {
+        errors.push('"defaults": blocked_commands must be a list of commands, without brackets or commas')
+      }
     }
   }
 
@@ -542,7 +554,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       runBranch: doc.run_branch as string | undefined,
       gates: (doc.gates ?? {}) as Record<string, Gate>,
       inputs,
-      defaults: (doc.defaults ?? {}) as { timeout?: string },
+      defaults: (doc.defaults ?? {}) as Defaults,
       nodes: doc.nodes as TopLevelNode[],
       handlers: (doc.handlers ?? []) as FlowNode[],
     },

@@ -231,6 +231,19 @@ test('a path that can\'t be finished is not tested, with the reason, and the nex
   assert.ok(repo.simulatorCalls('agent-device').includes(`${first} record stop`))
 })
 
+test('a limit of the build that only some paths meet is told to each path\'s session, and every path is walked', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = { ...JSON.parse(startApp(repo)), missing: null, limits: 'No guitar can be heard in a Release build.' }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+  assert.match(repo.claudeSessions()[1].prompt, /This build has a limit: No guitar can be heard in a Release build\./)
+})
+
 test('the backend the test setup names runs while the paths are walked, with its test data, and nothing is left running after', () => {
   const repo = newTesterRepo()
   const d = repo.claudeDir

@@ -25,6 +25,9 @@ inputs:
 
 defaults:
   timeout: 45m
+  # Mutation testing takes up to half an hour, and the `unit` gate does it after each session. One that ran it
+  # itself used up its time, also when its prompt said not to.
+  blocked_commands: ["*stryker run*", "*npm run *mutation*", "*node *check-mutation.mjs*"]
 
 # ---------------------------------------------------------------------------------------------
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
@@ -41,13 +44,13 @@ gates:
       # The orchestrator commits everything git does not ignore.
       - &node_modules_ignored { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
       - &install { id: install, run: "npm ci", timeout: 15m }
-      # Mutation testing: small mistakes are put into the files that changed, and the tests have to notice
+      # Mutation testing: small mistakes are put into the lines that changed, and the tests have to notice
       # enough of them. It works in a copy, so it runs beside the gate; the first to fail stops the other.
       # Skipped in a repo without Stryker, which a new app has (guided/stack.md).
       - id: gate_and_mutation
         parallel:
           - &gate { id: gate, run: "npm run gate", timeout: 30m }
-          - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 40m }
+          - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 90m }
   full:
     checks_file: *checks_file
     checks: [*node_modules_ignored, *install, *gate]
@@ -239,7 +242,7 @@ nodes:
         label: Write the code
         agent: guided/implement.md
         max_runs: 4
-        timeout: 90m
+        timeout: 3h
       # What the agent decided where the plan was wrong goes to the spec and its issues on GitHub, where the
       # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
       - id: correct_plan
