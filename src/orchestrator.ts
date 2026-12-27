@@ -1057,6 +1057,9 @@ async function awaitAnswer(run: RunContext, caller: Caller, id: string, question
       if (answer !== null) return answer
       if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return null
       await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
+      // An answer that comes just as the run decides to wait is left to the resume: taken here, this item
+      // would work alone, with every other answer and every ready item held back until it ended.
+      if (caller.runWaits.aborted) return null
     }
   } finally {
     caller.onAsking?.(false)
@@ -1729,8 +1732,6 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const isResuming = run.resumingForEaches.delete(block.id)
   const items: Record<string, ItemState> = isResuming ? blockState.items! : {}
   blockState.items = items
-  // A question which item comes next belongs to the list it was asked about.
-  if (!isResuming) delete blockState.isAskingNext
   if (isResuming) {
     for (const item of Object.values(items)) {
       for (const node of flattenLockBlocks(block.nodes)) item.nodes[node.id] ??= { status: 'pending', runs: 0 }
@@ -1903,55 +1904,10 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const holder = awaited === undefined ? undefined : run.locks.get(awaited)?.holder
     return holder !== undefined && asking.has(holder)
   }
-  /**
-   * The item to start next, if any can start now: one that already started goes first, then the first
-   * ready one in the list. With choose_next, the user chooses among two or more ready items in a
-   * question; until it is answered, no other item starts.
-   */
+  /** The item to start next, if any can start now: one that already started goes first, then the first ready one in the list. */
   const pickNext = (): string | undefined => {
     const ready = listInOrder().filter(([, item]) => item.status === 'pending' && item.dependsOn.every((d) => items[d].status === 'done')).map(([id]) => id)
-    const resumed = ready.find((id) => items[id].startSha !== undefined)
-    if (resumed !== undefined || !block.choose_next) return resumed ?? ready[0]
-    if (blockState.isAskingNext) {
-      const asked = `${RUN_ITEM}/${block.id}-${blockState.nextAsked}`
-      const { questions } = JSON.parse(readFileSync(buildQuestionPath(runHome, asked), 'utf8')) as { questions: Question[] }
-      const answer = readAnswer(runHome, asked, questions)
-      if (answer === null) {
-        const offered = ((questions[0].options ?? []) as { label: string }[]).map((o) => o.label)
-        if (JSON.stringify([...offered].sort()) === JSON.stringify([...ready].sort())) return undefined
-        // Unanswered while the list changed what is ready: it is asked again, with what is ready now.
-        delete blockState.isAskingNext
-      } else {
-        delete blockState.isAskingNext
-        const [first] = answer.ok ? answer.answers : []
-        const named = (Array.isArray(first) ? first : [first]).filter((id): id is string => typeof id === 'string' && items[id] !== undefined)
-        const chosen = named.find((id) => ready.includes(id))
-        if (chosen === undefined && named.length > 0) {
-          // The item chosen is no longer ready, as when the list changed since: it is asked again.
-          store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `${named.join(', ')} no longer ready · asking again` })
-        } else {
-          // An answer that names no item, in the user's own words, takes the recommended one.
-          const next = chosen ?? ready[0]
-          if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
-          store.writeState(state)
-          return next
-        }
-      }
-    }
-    if (ready.length < 2) return ready[0]
-    const options = ready.map((id) => ({ label: id, ...typeof items[id].fields.title === 'string' && { explanation: items[id].fields.title as string } }))
-    const label = block.label ?? block.id
-    const question = { title: label, question: 'Which of these comes next?', options, recommended: ready[0], why: 'It comes first in the list.' }
-    if (run.isDryRun) {
-      run.printTrace(formatTraceLine('STUBBED', RUN_ITEM, block.id, `ask: ${question.question} ${ready.join(', ')} · taken as recommended ${ready[0]}`))
-      return ready[0]
-    }
-    blockState.nextAsked = (blockState.nextAsked ?? 0) + 1
-    writeQuestion(run, `${RUN_ITEM}/${block.id}-${blockState.nextAsked}`, { item: RUN_ITEM, node: block.id, label, isApproval: false, questions: [question] })
-    blockState.isAskingNext = true
-    store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'wait', text: `asking · which comes next · ${ready.join(', ')}` })
-    store.writeState(state)
-    return undefined
+    return ready.find((id) => items[id].startSha !== undefined) ?? ready[0]
   }
   /** Why the list couldn't be read again: no more items start, and the for-each fails. */
   let rereadFailure: string | undefined
@@ -1969,6 +1925,8 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
       if (isReread && reading === undefined && endedSinceRead > 0 && !isStopping(run) && !deadline.signal.aborted && rereadFailure === undefined) {
         rereadFailure = await rereadList()
         isListRead = rereadFailure === undefined
+        // One that ended meanwhile may have added to the list after it was read: before anything waits, it is read once more.
+        continue
       }
       while (rereadFailure === undefined && running.size - [...running.keys()].filter(isAwaitingAnswer).length < concurrency && !isStopping(run) && !deadline.signal.aborted) {
         const id = isListRead ? pickNext() : pickStarted()
@@ -1979,7 +1937,7 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
           if (item.status === 'done' || item.status === 'quarantined') endedSinceRead += 1
         }))
       }
-      if (reading === undefined && !running.size && !blockState.isAskingNext) {
+      if (reading === undefined && !running.size) {
         if (isListRead || rereadFailure !== undefined || isStopping(run) || deadline.signal.aborted) break
         // The read beside them failed, and what is left needs the list: it is read once more.
         endedSinceRead += 1

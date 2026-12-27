@@ -2,8 +2,8 @@
 # and stops only where you have to decide something.
 #
 # Plan: without a spec, you choose to plan on a map or in plain grilling, with the AI's suggestion. On a
-# map, each ticket gets its own session, and you choose which comes next. Then the planning session asks you until nothing that changes the product is open, and fills in
-# what is missing: the spec, when you start without one, and its issues, with their dependencies. The
+# map, each ticket gets its own session, and every ticket that nothing blocks is settled at the same time.
+# Then the planning session asks you until nothing that changes the product is open, and fills in what is missing: the spec, when you start without one, and its issues, with their dependencies. The
 # spec and its issues are put on GitHub, and you approve the plan: start now, start later, or ask for
 # a change, also to an earlier answer. Nothing is built before that. Build: the latest main is brought in and the gates run, then each issue is
 # built test-first, checked, reviewed and merged into the run branch, one at a time. Then the names
@@ -135,9 +135,10 @@ nodes:
     can_ask: true
     when: "{{is_grilling.output}}"
 
-  # On a map: one ticket per decision on GitHub, each with a new session. The tickets are read again
-  # after each session, the next one is suggested, and any open, unblocked one can be chosen. When no
-  # ticket is open, the plan writes the spec.
+  # On a map: one ticket per decision on GitHub, each with a new session. Every open ticket
+  # that nothing blocks starts at once. The tickets are read again whenever a session ends, so the ones it
+  # unblocked or added start by themselves, also while others wait for your answer. When no ticket is open,
+  # the plan writes the spec.
   - id: on_map
     shell: 'node "{{flow.dir}}/../scripts/guided/planning.mjs" map'
     env: &planning
@@ -160,13 +161,13 @@ nodes:
   - id: tickets
     path: map
     label: Map tickets
-    description: "Settles one ticket at a time, each in its own session. You choose which comes next."
+    description: "Settles the tickets, each in its own session. All that wait for no other ticket are worked on at the same time, and each asks you its own questions."
     for_each: "{{read_map.output.tickets}}"
     when: "{{on_map.output}}"
     reread: true
     # While the run waits for your answers, the map is read again only when this changed.
     list_version: 'node "{{flow.dir}}/../scripts/guided/map-version.mjs" {{read_start.output.map}} {{run.home}}/map.json'
-    choose_next: true
+    concurrency: 5                           # a session that waits for your answer doesn't count
     item_branch: "{{run.branch}}-ticket-{{item.id}}"
     nodes:
       - id: session

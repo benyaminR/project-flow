@@ -126,8 +126,6 @@ export interface ForEachBlock extends NodeCommon {
    * by the helper while the run waits for the user: the run is continued, and its list read again, only when it changed.
    */
   list_version?: string
-  /** Ask the user which of the ready items comes next, the first of them recommended. */
-  choose_next?: boolean
   nodes: (FlowNode | LockBlock)[]
 }
 
@@ -201,7 +199,7 @@ const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
 const CHECK_ID_PATTERN = /^(?!\.\.?$)[\w.-]+$/
-const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'list_version', 'choose_next', 'lock']
+const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'list_version', 'lock']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'flow', 'run', 'item', 'last_failure']
@@ -492,7 +490,6 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (typeof block.list_version !== 'string' || block.list_version.trim() === '') errors.push(`${label}: list_version must be a command`)
       if (block.reread !== true) errors.push(`${label}: list_version needs reread: true`)
     }
-    if (block.choose_next !== undefined && typeof block.choose_next !== 'boolean') errors.push(`${label}: choose_next must be true or false`)
     if (block.catch_up_on_failure !== undefined) {
       if (!Array.isArray(block.catch_up_on_failure)) errors.push(`${label}: catch_up_on_failure must be a list of handler ids`)
       else for (const id of block.catch_up_on_failure) {
