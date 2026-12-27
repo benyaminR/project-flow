@@ -164,6 +164,8 @@ nodes:
     for_each: "{{read_map.output.tickets}}"
     when: "{{on_map.output}}"
     reread: true
+    # While the run waits for your answers, the map is read again only when this changed.
+    list_version: 'node "{{flow.dir}}/../scripts/guided/map-version.mjs" {{read_start.output.map}} {{run.home}}/map.json'
     choose_next: true
     item_branch: "{{run.branch}}-ticket-{{item.id}}"
     nodes:

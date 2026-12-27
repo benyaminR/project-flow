@@ -69,7 +69,7 @@ Something a run asks the user, either fixed in the flow by an `ask` node, writte
 _Avoid_: Prompt, dialog, request
 
 **Answer**:
-What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, may change an answer of an earlier round or a small thing decided there (`changed`: `[{ title, answer }]`, by the question's title or the decided sentence), and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
+What the user says to a question, one per question: their own words, the options they picked, or `null` for a question that can be skipped (`can_skip`) and was. The app sends it to the helper, which saves it in the run home as `answers/<item>/<node>-<n>.json`; a live run picks it up there, and a run waiting for it is continued. Until its session has taken it up, what asked shows "Continuing…"; if the run can't be continued, the answer stays saved and the app says why, with "Try again". It is the ask node's output; a round's answer goes to the agent's own session instead. An answer to a round also says what the user kept or changed of what the agent decided, may change an answer of an earlier round or a small thing decided there (`changed`: `[{ title, answer }]`, by the question's title or the decided sentence), and lists the files attached to it (only a round's answer takes files), which the helper copies into the run home under `attachments/<item>/<node>-<n>.<round>/`. Until it is sent, the app keeps the half-made answers in the run home as `drafts/<item>/<node>-<n>.json`, so that they survive quitting the app; a draft sends nothing on. A dry run takes a stub as the answer.
 _Avoid_: Response, reply, decision
 
 **Approval**:
@@ -148,8 +148,12 @@ _Avoid_: Branch, lane, route
 What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, and the flow as a graph, one row per phase, the phase the run is in large and the others small until they are clicked. The items of a for-each are boxes in their for-each's place, each saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says. Any box opens a panel at the side, with its description, its result and, folded, its output and logs. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
+**Ticket list**:
+What the app shows at the side of a run that is in a growing list, such as a map: every ticket, each working, ready for the user, waiting or done, or with why it is stuck. A ticket that is ready opens its own questions. The helper sends it with the run view.
+_Avoid_: Task list, queue
+
 **Question sheet**:
-Where the user answers a run's open questions: one at a time, centred over the graph, those of several items together, each saying which item it is about. It opens by itself when the user comes to a run that asks; for a question that comes up while they are there, a button says how many are open. The plan approval, the gaps and the merge approval have screens of their own.
+Where the user answers a run's open questions: one at a time, centred over the graph, those of several items together, each saying which item it is about; a ticket's questions are opened from the ticket list, and shown and sent on their own. Once sent, the sheet stays until the helper says the answer is saved, and an answer that is refused stays in it with the reason. It opens by itself when the user comes to a run that asks something outside of a ticket; for a question that comes up while they are there, a button says how many are open. The plan approval, the gaps and the merge approval have screens of their own.
 _Avoid_: Dialog, form, question panel
 
 **Held back**:
@@ -225,7 +229,7 @@ The project-flow engine that executes a run; it alone sequences nodes, commits, 
 _Avoid_: Runner, engine, harness
 
 **Helper**:
-The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. While the run the app shows waits for the user inside a growing list whose next item they choose, such as a map, the helper continues it once a minute, so that the list is read again and what changed on GitHub shows up; not while an item of that list was given up, which continuing would start again.
+The process beside the app that starts and stops runs for it and tells it what they are doing; it closes with the app, while the runs go on. It continues a run as soon as an answer to it is saved, without asking GitHub first. While the run the app shows waits for the user inside a growing list, such as a map, the helper asks once a minute for the list's version (`list_version`), and continues the run, which reads the list again, only when it changed since the wait began; not while an item of that list was given up, which continuing would start again.
 _Avoid_: Server, daemon, backend
 
 **Added repo**:
@@ -285,7 +289,7 @@ One entry of a for-each's list: an object with an `id` and an optional `depends_
 _Avoid_: Unit, task, entry
 
 **Growing list**:
-The list of a for-each with `reread: true`: the node that made it runs once more after each item ends, done or quarantined, and again on resume. An item given up before it started is looked at again whenever the list changes; the for-each ends when nothing is running and the last read added nothing to run.
+The list of a for-each with `reread: true`: the node that made it runs once more after each item ends, done or quarantined, and again on resume, beside the items that had already started, which go on at once: a read that fails stops none of them. With `list_version`, a cheap command that prints a version of the list, such as a hash of it, the helper finds out whether it changed while the run waits for the user; a command that fails is asked again later. An item given up before it started is looked at again whenever the list changes; the for-each ends when nothing is running and the last read added nothing to run.
 _Avoid_: Live list, dynamic list, refresh
 
 **Discovery**:

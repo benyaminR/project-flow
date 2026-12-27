@@ -589,6 +589,36 @@ nodes:
 `, /node "again": reread needs for_each to name a node's output, not a for-each's/)
 })
 
+test('list_version must be a command of a for-each that reads its list again, and its templates are checked', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: number
+    for_each: "{{discover.output}}"
+    reread: true
+    list_version: 3
+    nodes:
+      - { id: one, shell: "true" }
+  - id: once
+    for_each: "{{discover.output}}"
+    list_version: cat version
+    nodes:
+      - { id: two, shell: "true" }
+`, /node "number": list_version must be a command[\s\S]*node "once": list_version needs reread: true/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    list_version: cat {{nowhere.output}}
+    nodes:
+      - { id: one, shell: "true" }
+`, /node "units": \{\{nowhere.output\}\} refers to nothing named "nowhere"/)
+})
+
 test('a handler\'s templates are checked', () => {
   assertRefused(`
 run_branch: pf/bad

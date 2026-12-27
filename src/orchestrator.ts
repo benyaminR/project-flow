@@ -1953,16 +1953,25 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     store.writeState(state)
     return undefined
   }
-  /** Why the list couldn't be read again: no more items start, and the for-each fails. A resumed run reads it again first. */
-  let rereadFailure = isResuming && isReread ? await rereadList() : undefined
+  /** Why the list couldn't be read again: no more items start, and the for-each fails. */
+  let rereadFailure: string | undefined
+  // A resumed run reads it again beside the items that had started, which the list keeps whatever it says: a
+  // session with an answer goes on at once, and a read that fails doesn't stop it. New items wait for the list.
+  let isListRead = !(isResuming && isReread)
+  let reading: Promise<void> | undefined = isListRead ? undefined : rereadList().then((failure) => {
+    isListRead = failure === undefined
+    reading = undefined
+  })
+  const pickStarted = (): string | undefined => listInOrder().find(([, item]) => item.status === 'pending' && item.startSha !== undefined && item.dependsOn.every((d) => items[d].status === 'done'))?.[0]
   try {
     for (;;) {
       // Each item that ends reads the list again before another starts, which may give the for-each more to run.
-      if (isReread && endedSinceRead > 0 && !isStopping(run) && !deadline.signal.aborted && rereadFailure === undefined) {
+      if (isReread && reading === undefined && endedSinceRead > 0 && !isStopping(run) && !deadline.signal.aborted && rereadFailure === undefined) {
         rereadFailure = await rereadList()
+        isListRead = rereadFailure === undefined
       }
       while (rereadFailure === undefined && running.size - [...running.keys()].filter(isAwaitingAnswer).length < concurrency && !isStopping(run) && !deadline.signal.aborted) {
-        const id = pickNext()
+        const id = isListRead ? pickNext() : pickStarted()
         if (id === undefined) break
         const item = items[id]
         running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, runWaits.signal, (isAsking) => onAsking(id, isAsking)).finally(() => {
@@ -1970,14 +1979,19 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
           if (item.status === 'done' || item.status === 'quarantined') endedSinceRead += 1
         }))
       }
-      if (!running.size && !blockState.isAskingNext) break
-      if ([...running.keys()].every(isAwaitingAnswer)) {
+      if (reading === undefined && !running.size && !blockState.isAskingNext) {
+        if (isListRead || rereadFailure !== undefined || isStopping(run) || deadline.signal.aborted) break
+        // The read beside them failed, and what is left needs the list: it is read once more.
+        endedSinceRead += 1
+        continue
+      }
+      if (reading === undefined && [...running.keys()].every(isAwaitingAnswer)) {
         runWaits.abort()
         await Promise.all(running.values())
         break
       }
       // Looked at again now and then: an item that starts or stops asking moves nothing that is awaited here.
-      await Promise.race([...running.values(), new Promise((r) => setTimeout(r, ANSWER_POLL_MS))])
+      await Promise.race([...running.values(), ...reading === undefined ? [] : [reading], new Promise((r) => setTimeout(r, ANSWER_POLL_MS))])
     }
   } finally {
     clearTimeout(timer)
@@ -2305,7 +2319,7 @@ function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknow
 }
 
 /** What templates can see: inputs, the run, and the status and output of every node that has run. */
-function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
+export function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
   const scope = buildNodeScope(state.nodes)
   scope.inputs = state.inputs
   scope.flow = { dir: dirname(state.flowPath ?? '') }

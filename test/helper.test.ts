@@ -1513,33 +1513,151 @@ nodes:
   await endHelper(helper)
 })
 
-test('while a run waits for you in a list it reads again and whose next item you choose, such as a map of planning sessions, the helper reads the list again every so often, so that what changed shows up', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  const list = join(repo.home, 'list.json')
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"}]')
-  repo.writeFlow('map', `
+/** A map in small: two tickets whose sessions ask at the same time, each in a round of its own. */
+const TICKETS = (list: string, extra = ''): string => `
 run_branch: pf/map
 nodes:
   - id: read_map
     shell: cat ${list}
   - id: tickets
+    label: Map tickets
     for_each: "{{read_map.output}}"
-    reread: true
-    choose_next: true
+    concurrency: 2
+    reread: true${extra}
     nodes:
-      - { id: session, shell: "true" }
-`)
-  assert.equal(repo.cli('start', 'map').code, 4)
-  // A ticket added on GitHub while the run waits for you to choose the next one.
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name the file"}]')
+      - { id: session, label: Settle the ticket, agent: "Settle {{item.id}}.", can_ask: true }
+`
 
+interface Ticket { id: string, title: string, state: string, line: string, questions: string[] }
+const ticketsOf = (view: Record<string, unknown>): Ticket[] => view.tickets as Ticket[]
+
+/** A run of \`TICKETS\` that waits with a question open for each of its two tickets; a third waits for the first. */
+function startTickets(repo: TestRepo, extra = ''): string {
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name it","depends_on":["a"]}]')
+  repo.scriptClaude({ sessions: [
+    { text: '<questions>\n[{"title": "One", "question": "First?"}]\n</questions>' },
+    { text: '<questions>\n[{"title": "One", "question": "First?"}]\n</questions>' },
+    { run: 'while [ ! -f "$HOME/go" ]; do sleep 0.05; done; echo "<finished/>"' },
+  ] })
+  repo.writeFlow('map', TICKETS(list, extra))
+  const started = repo.cli('start', 'map')
+  assert.equal(started.code, 4, started.stderr + started.stdout)
+  return list
+}
+
+test('a ticket is answered on its own: the helper says once its answer is saved, the ticket is continuing until its session works again, and the others stay ready for you', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTickets(repo)
   const helper = startHelper(repo)
-  const view = await showRun(helper, repo, 'map', 'the map with the added ticket', (m) => graphOf(m).items.length === 3)
+  const before = await showRun(helper, repo, 'map', 'the map')
+  assert.deepEqual(ticketsOf(before).map((t) => [t.id, t.state, t.line, t.questions]), [
+    ['a', 'ready', 'Ready for you · 1 question', ['a/session-1.1']], ['b', 'ready', 'Ready for you · 1 question', ['b/session-1.1']], ['c', 'waiting', 'Waits for Who can join?', []],
+  ])
 
-  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
-  const asked = await helper.waitForMessage('the question with every ready ticket', (m) => m.type === 'run' && m.id === 'map' && (m.questions as { questions: { options: unknown[] }[] }[])[0]?.questions[0].options.length === 3)
-  assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/tickets-2'])
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  assert.deepEqual(await helper.waitForMessage('the confirmation', (m) => m.type === 'answer-saved'), { type: 'answer-saved', repo: repo.dir, run: 'map', question: 'a/session-1.1' })
+  assert.deepEqual(JSON.parse(repo.runFile('map', 'answers/a/session-1.1.json')), { answers: ['Everyone'] })
+  const continuing = await helper.waitForMessage('the continuing ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Continuing…')
+  assert.deepEqual(ticketsOf(continuing).map((t) => t.state), ['working', 'ready', 'waiting'])
+  assert.deepEqual((continuing.questions as { id: string }[]).map((q) => q.id), ['b/session-1.1'])
+  assert.equal(continuing.needsYou, true)
+  await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+
+  writeFileSync(join(repo.home, 'go'), '')
+  await helper.waitForMessage('the settled ticket', (m) => m.type === 'run' && ticketsOf(m)[0]?.state === 'done')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
   await endHelper(helper)
+})
+
+test('an answer the run can\'t go on with stays saved: the ticket says why, and Try again continues it with that answer', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTickets(repo)
+  const script = join(repo.claudeDir, 'script.json')
+  const loggedIn = JSON.parse(readFileSync(script, 'utf8')) as object
+  writeFileSync(script, JSON.stringify({ ...loggedIn, isLoggedOut: true }))
+  const helper = startHelper(repo)
+  await showRun(helper, repo, 'map', 'the map')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  const stuck = await helper.waitForMessage('the reason', (m) => m.type === 'run' && ticketsOf(m)[0].state === 'stuck')
+  assert.match(stuck.continueProblem as string, /claude.*log/i)
+  assert.equal(ticketsOf(stuck)[0].line, stuck.continueProblem)
+  assert.deepEqual([stuck.sentence, ticketsOf(stuck)[1].state], ['Needs you: the run couldn\'t go on with your answer.', 'ready'])
+  assert.equal(helper.messages().some((m) => m.type === 'continue-refused'), false, 'the ticket says it, not an alert')
+  assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line), ['Needs you: the run couldn\'t go on with your answer'])
+
+  writeFileSync(script, JSON.stringify(loggedIn))
+  helper.send({ type: 'continue', repo: repo.dir, run: 'map' })
+  const again = await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+  assert.equal(again.continueProblem, null)
+
+  writeFileSync(join(repo.home, 'go'), '')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
+  await endHelper(helper)
+})
+
+test('a run goes on with an answer without asking GitHub first, and one that is refused or can\'t be saved says why', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTickets(repo)
+  writeFileSync(join(repo.claudeDir, 'gh-logged-out'), '')
+  // A file where the answers of b go: they can't be saved.
+  mkdirSync(join(repo.runHome('map'), 'answers'), { recursive: true })
+  writeFileSync(join(repo.runHome('map'), 'answers', 'b'), '')
+  const helper = startHelper(repo)
+  await showRun(helper, repo, 'map', 'the map')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'b/session-1.1', answers: ['Text'] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+  assert.equal(refused.question, 'b/session-1.1')
+  assert.match((refused.errors as string[])[0], /^Your answer couldn't be saved: /)
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+  assert.equal(repo.ghCalls().some((call) => call.startsWith('auth')), false)
+
+  writeFileSync(join(repo.home, 'go'), '')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
+  await endHelper(helper)
+})
+
+test('while a run waits for you in a growing list, the helper asks for the list\'s version, and continues the run once when it changed since the wait began, never when it is unchanged or can\'t be read', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const [version, checks] = [join(repo.home, 'version'), join(repo.home, 'checks')]
+  writeFileSync(version, 'v1')
+  const list = startTickets(repo, `\n    list_version: 'echo {{run.id}} >> ${checks}; cat ${version}'`)
+  const countResumes = (): number => repo.runFile('map', 'events.log').split('run map resumed').length - 1
+  const countChecks = (): number => existsSync(checks) ? readFileSync(checks, 'utf8').split('\n').filter(Boolean).length : 0
+  /** Opens a helper that shows the run, which looks at the list once at its start. */
+  const checkOnce = async (what: string): Promise<LiveHelper> => {
+    const before = countChecks()
+    const helper = startHelper(repo)
+    await showRun(helper, repo, 'map', 'the map')
+    await waitFor(what, () => countChecks() > before)
+    // Two more reads of the run homes: what the check found has been acted on.
+    await new Promise((r) => setTimeout(r, 700))
+    assert.equal(countChecks(), before + 1, 'the next check comes later')
+    return helper
+  }
+
+  // The first check of a wait only notes the version: the run's own sessions changed the list before it.
+  await endHelper(await checkOnce('the first check'))
+  await endHelper(await checkOnce('an unchanged list'))
+  rmSync(version)
+  await endHelper(await checkOnce('a list that can\'t be read'))
+  assert.equal(countResumes(), 0)
+
+  writeFileSync(version, 'v2')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name it","depends_on":["a"]},{"id":"d","title":"Colour","depends_on":["b"]}]')
+  const helper = startHelper(repo)
+  const grown = await showRun(helper, repo, 'map', 'the added ticket', (m) => ticketsOf(m).length === 4)
+  assert.deepEqual(ticketsOf(grown)[3], { id: 'd', title: 'Colour', state: 'waiting', line: 'Waits for Which format?', questions: [], block: 'tickets' })
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status === 'waiting')
+  // The new wait begins with a check of its own, which finds what the run just read.
+  await waitFor('the first check of the new wait', () => countChecks() === 5)
+  await endHelper(helper)
+  await endHelper(await checkOnce('the list the run read'))
+  assert.equal(countResumes(), 1)
 })
 
 test('a for-each that lets you choose the next item needs you, shows which item comes next as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
