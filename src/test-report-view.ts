@@ -51,7 +51,7 @@ export interface ViewStep {
 }
 
 export interface ViewPath {
-  /** `testing` and `next` while the tester works: the path it walks now, and those after it. */
+  /** `testing` and `next` while the tester works: the paths it walks now, one per lane, and those after them. */
   id: string, title: string, result: PathReport['result'] | 'testing' | 'next', notTestedBecause: string | null, video: string | null
   steps: ViewStep[]
   /** The seconds of the video at which a mismatch is, as dots on its video's bar. */
@@ -114,24 +114,30 @@ function toViewPath(path: PathReport, findGap: FindGap): ViewPath {
 }
 
 /** How far the tester is, and how many of the test paths it walked so far work, have a mismatch or weren't tested. */
-function describeProgress(walked: PathReport[], total: number): string {
+function describeProgress(walked: PathReport[], walking: number, total: number): string {
   const passed = walked.filter((p) => p.result === 'passed').length
   const parts = [...passed ? [count(passed, 'works', 'work')] : [], ...describeProblems(walked, 0)]
-  return `Walking test path ${walked.length + 1} of ${total}${parts.length ? `; so far ${listInWords(parts)}` : ''}.`
+  const now = walking > 1 ? `Walking ${walking} test paths at once, ${walked.length} of ${total} done` : `Walking test path ${walked.length + 1} of ${total}`
+  return `${now}${parts.length ? `; so far ${listInWords(parts)}` : ''}.`
 }
 
 /**
- * The report ready to draw. While the tester works, `toCome` names the test paths it hasn't finished: the
- * first is the one it walks now. When it stopped before them, they weren't tested.
+ * The report ready to draw. While the tester works, `toCome` names the test paths it hasn't finished, each at
+ * its place among the others: those it walks now say so, else it is the first. When it stopped before them,
+ * they weren't tested.
  */
 export function buildTestReportView(report: TestReport, findGap: FindGap, toCome: TestPathToCome[] = [], isWorking = false): ViewTestReport {
-  const coming = toCome.map(({ id, title }, k): ViewPath => ({
-    id, title, result: !isWorking ? 'not-tested' : k === 0 ? 'testing' : 'next',
-    notTestedBecause: isWorking ? null : 'The tester stopped before this test path.', video: null, steps: [], dots: [],
-  }))
-  const paths = [...report.paths.map((p) => toViewPath(p, findGap)), ...coming]
+  const walking = toCome.filter((path) => path.is_walking).length
+  const paths = report.paths.map((p) => toViewPath(p, findGap))
+  for (const [k, { id, title, place, is_walking }] of toCome.entries()) {
+    const isWalked = walking ? is_walking === true : k === 0
+    paths.splice(place ?? paths.length, 0, {
+      id, title, result: !isWorking ? 'not-tested' : isWalked ? 'testing' : 'next',
+      notTestedBecause: isWorking ? null : 'The tester stopped before this test path.', video: null, steps: [], dots: [],
+    })
+  }
   const first = paths.findIndex((p) => p.steps.some((s) => s.mismatches.length))
   const open = first === -1 ? { path: 0, at: 0 } : { path: first, at: paths[first].steps.find((s) => s.mismatches.length)!.at ?? 0 }
-  const sentence = isWorking && toCome.length ? describeProgress(report.paths, paths.length) : describeReport(report.paths, toCome.length)
+  const sentence = isWorking && toCome.length ? describeProgress(report.paths, walking, paths.length) : describeReport(report.paths, toCome.length)
   return { sentence, paths, open }
 }

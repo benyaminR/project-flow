@@ -139,7 +139,8 @@ exit 0
   /**
    * Fake `xcrun` and `agent-device`, first on PATH: each logs its calls, one line each, to
    * `xcrun-calls.log` and `agent-device-calls.log`, the second with its state folder first. The
-   * simulator has iOS 26.5 and 27.3, and the newest runtime of all is a watchOS one. `record start`
+   * simulator has iOS 26.5 and 27.3, and the newest runtime of all is a watchOS one. The first lane's
+   * simulator is `FAKE-UDID`, lane 2's `FAKE-UDID-2`, and so on. `record start`
    * writes the video and the second it started, to `record-started`; a tap fails while `taps-lost` is there.
    * A fake video command, `project-flow-video`, logs its calls to `video-calls.log` and writes the copy as
    * `copy of <original>`; it fails while `video-fails` is there.
@@ -162,7 +163,7 @@ exit 0
 echo "$*" >> '${join(d, 'xcrun-calls.log')}'
 case "$1 $2 $3" in
   "simctl list runtimes") cat '${join(d, 'runtimes.json')}' ;;
-  "simctl create "*) echo FAKE-UDID ;;
+  "simctl create "*) case "$3" in *" lane 1") echo FAKE-UDID ;; *) echo "FAKE-UDID-\${3##* }" ;; esac ;;
 esac
 exit 0
 `)

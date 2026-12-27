@@ -296,6 +296,7 @@ test('the guided flow is offered first, as the default, and is project-flow\'s o
   assert.deepEqual(listed.flows, [{ name: 'guided', errors: [], inputs: [
     { name: 'start', type: 'string', description: 'What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number', default: null },
     { name: 'design', type: 'files', description: 'How it should look: pictures, PDFs, web pages or links, one per line', default: '' },
+    { name: 'lanes', type: 'number', description: 'How many test paths are walked in the app at the same time, each on its own simulator: 1 to 5. Choose 4 or 5 only when the Mac is otherwise idle', default: 3 },
   ] }])
   await endHelper(helper)
 })
@@ -2120,7 +2121,7 @@ test('the sentence of a test report counts in words: one test path that works, a
   }
 })
 
-test('while the tester works, the test paths it finished can be watched, and the one it walks and those still to come are named', { timeout: 60_000 }, async () => {
+test('while the tester works, the test paths it finished can be watched, and those its lanes walk are named, each in its approved place', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.fakeSimulator()
   const step = (title: string): { do: string, see: string } => ({ do: title, see: 'It works' })
@@ -2143,24 +2144,25 @@ nodes:
     test: Walk the test path.
     start_app: Read the test setup.
     test_paths: "{{run.home}}/test-paths.json"
+    lanes: 2
 `)
   const inTestFolder = (file: string, content: unknown): { run: string } => ({ run: `printf '%s' '${JSON.stringify(content)}' > "$PROJECT_FLOW_TEST_DIR/${file}"` })
   repo.scriptClaude({ sessions: [
     inTestFolder('start.json', { build: 'mkdir -p build/Potluck.app', app: 'build/Potluck.app', bundle: 'com.example.potluck' }),
-    inTestFolder('report.json', { steps: [{ step: 1, result: 'passed' }], mismatches: [] }),
-    { isHanging: true },
+    // The second path is finished first; the others are still walked.
+    { run: `case "$FAKE_CLAUDE_PROMPT" in *'Test path "Change your dish"'*) ${inTestFolder('report.json', { steps: [{ step: 1, result: 'passed' }], mismatches: [] }).run} ;; *) echo $$ >> '${join(repo.claudeDir, 'walking')}'; exec sleep 600 ;; esac` },
   ] })
   const live = repo.spawnCli('start', 'tests')
   try {
-    await waitFor('the second path to be walked', () => existsSync(join(repo.claudeDir, 'hang-2.pid')))
+    await waitFor('two paths to be walked', () => existsSync(join(repo.claudeDir, 'walking')) && readFileSync(join(repo.claudeDir, 'walking'), 'utf8').trim().split('\n').length === 2)
 
     const helper = startHelper(repo)
     const view = await showRun(helper, repo, 'tests', 'the run view with the test report', (m) => (m.nodes as { testReport: unknown }[])[1].testReport !== null)
 
     const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[1].testReport
-    assert.equal(report.sentence, 'Walking test path 2 of 3; so far 1 works.')
-    assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'passed'], ['Change your dish', 'testing'], ['Bring a dish without internet', 'next']])
-    assert.match(report.paths[0].video!, /path-1\/video\.mp4$/)
+    assert.equal(report.sentence, 'Walking 2 test paths at once, 1 of 3 done; so far 1 works.')
+    assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'testing'], ['Change your dish', 'passed'], ['Bring a dish without internet', 'testing']])
+    assert.match(report.paths[1].video!, /path-2\/video\.mp4$/)
     assert.deepEqual(report.open, { path: 0, at: 0 })
     await endHelper(helper)
   } finally {

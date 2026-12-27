@@ -895,6 +895,20 @@ nodes:
 `, /node "test": a handler can't be a test node/)
 })
 
+test('the lanes of a test node are a whole number from 1 to 5, or an input that holds one', () => {
+  const withLanes = (lanes: string, input = '{ type: number, default: 3 }'): string => `
+run_branch: pf/bad
+inputs:
+  lanes: ${input}
+nodes:
+  - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json, lanes: ${lanes} }
+`
+  const wrong = /node "test": lanes must be a whole number from 1 to 5, or one number input, as in "\{\{inputs\.lanes\}\}"/
+  for (const lanes of ['0', '6', '2.5', 'many', '"{{run.id}}"']) assertRefused(withLanes(lanes), wrong)
+  assertRefused(withLanes('"{{inputs.lanes}}"', '{ type: string, default: "3" }'), wrong)
+  assertRefused(withLanes('"{{inputs.lanes}}"', '{ type: number, default: 9 }'), wrong)
+})
+
 test('a node says what kind of result it has only as a test report, and an ask never does', () => {
   assertRefused(`
 run_branch: pf/bad

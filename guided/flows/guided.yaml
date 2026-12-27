@@ -22,6 +22,7 @@
 inputs:
   start: { type: string, description: "What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number" }
   design: { type: files, default: "", description: "How it should look: pictures, PDFs, web pages or links, one per line" }
+  lanes: { type: number, default: 3, description: "How many test paths are walked in the app at the same time, each on its own simulator: 1 to 5. Choose 4 or 5 only when the Mac is otherwise idle" }
 
 defaults:
   timeout: 45m
@@ -325,7 +326,8 @@ nodes:
     continue_on_error: true
 
   # The tester walks every approved test path in the real app on an iPhone simulator, on video, and
-  # fixes nothing. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
+  # fixes nothing. Several paths are walked at the same time, each in its own lane, where the app can take its
+  # backend's address when it opens. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
   # Its result is a test report: the app shows each path's video with its steps beside it.
   - id: test
     together: reviews
@@ -336,6 +338,7 @@ nodes:
     start_app: guided/start-app.md
     test_paths: "{{run.home}}/test-paths.json"
     design: "{{run.home}}/design.json"
+    lanes: "{{inputs.lanes}}"
     continue_on_error: true
 
   # One session tries to disprove every finding: the gaps as a list of questions, and the minor
@@ -424,6 +427,7 @@ nodes:
     start_app: guided/start-app.md
     test_paths: "{{run.home}}/retest.json"
     design: "{{run.home}}/design.json"
+    lanes: "{{inputs.lanes}}"
     when: "{{decide.needs_work}}"
     continue_on_error: true
   - id: push_changes                         # push; the PR leaves draft and says how it stands now

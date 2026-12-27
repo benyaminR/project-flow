@@ -93,7 +93,12 @@ export interface TestNode extends NodeCommon {
   test_paths: string
   /** The design file, `{ screens: [{ id, title, file }] }`, that the screens are compared with. */
   design?: string
+  /** How many test paths are walked at the same time, 1 to `MAX_LANES` (default `DEFAULT_LANES`), or a template naming a number input. */
+  lanes?: number | string
 }
+
+export const MAX_LANES = 5
+export const DEFAULT_LANES = 3
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode | TestNode
 
@@ -173,7 +178,7 @@ const NODE_KEYS: Record<string, string[]> = {
   gate: [...COMMON_KEYS, 'together', 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
   ask: [...SHOWN_KEYS, 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
-  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
+  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'lanes', 'result'],
 }
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
@@ -399,6 +404,7 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       node.startPrompt = readPrompt('start_app')
       if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
       if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
+      if (node.lanes !== undefined && !isLanes(node.lanes)) errors.push(`${label}: lanes must be a whole number from 1 to ${MAX_LANES}, or one number input, as in "{{inputs.lanes}}"`)
       if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
     }
     if (type === 'agent') {
@@ -421,6 +427,15 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (node.env !== undefined && (!isMap(node.env) || !Object.values(node.env).every((v) => typeof v === 'string'))) {
       errors.push(`${label}: env must be a map of strings`)
     }
+  }
+
+  /** A number of lanes, or one template naming a number input whose default is one. */
+  const isLanes = (lanes: unknown): boolean => {
+    const isInRange = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MAX_LANES
+    if (typeof lanes !== 'string') return isInRange(lanes)
+    const name = /^\s*\{\{\s*inputs\.([^{}\s]+)\s*\}\}\s*$/.exec(lanes)?.[1]
+    const input = inputs.find((i) => i.name === name)
+    return input?.type === 'number' && (input.default === undefined || isInRange(input.default))
   }
 
   /** A question fixed in the flow, or one template naming an earlier node's output: a list of questions. */
