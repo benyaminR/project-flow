@@ -25,9 +25,25 @@ inputs:
 
 defaults:
   timeout: 45m
-  # Mutation testing takes up to half an hour, and the `unit` gate does it after each session. One that ran it
-  # itself used up its time, also when its prompt said not to.
-  blocked_commands: ["*stryker run*", "*npm run *mutation*", "*node *check-mutation.mjs*"]
+  # What agent sessions are refused, with what to do instead. Each command is how it begins, and is also found
+  # behind `npx`, `yarn` or `pnpm`, or inside a longer shell line. Several sessions work at the same time, so one that
+  # runs everything slows down all of them, and the gates do it after each session anyway. They run outside of it.
+  blocked_commands:
+    - id: mutation_testing
+      commands: ["stryker run", "npx stryker run", "npx @stryker-mutator/core run", "npm run *mutation*", "npm run mutation", "npm run *stryker*", "node check-mutation.mjs"]
+      instead: "Write tests for what the change does, for the ordinary case and each edge. When a gate left a weak-tests.md, it lists what to test."
+      never: true
+    - id: gate
+      commands: ["npm run gate"]
+      instead: "Run the type check, the lint and the test files for your change. The flow runs the gate after you."
+    - id: whole_suite
+      commands: ["npm test", "npm run test:*", jest, vitest, "node --test"]
+      unless_files: true
+      instead: "Name the test files for your change, such as `npx jest src/a.test.ts`. The flow runs the full suite after you."
+    - id: kill_by_name
+      commands: [pkill, killall]
+      instead: "Other sessions and checks run on this machine. Stop only processes you started, by their process id."
+      never: true
 
 # ---------------------------------------------------------------------------------------------
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
@@ -86,6 +102,7 @@ nodes:
     description: "Finds the commands that check the code of your project, and lets you confirm them. Asked once per project."
     agent: guided/checks.md
     can_ask: true
+    allowed_commands: [gate, whole_suite]     # it tries every check it finds
     max_runs: 3
     when: "{{needs_checks.output}}"
   - id: read_checks

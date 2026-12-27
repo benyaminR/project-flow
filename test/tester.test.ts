@@ -244,6 +244,23 @@ test('a limit of the build that only some paths meet is told to each path\'s ses
   assert.match(repo.claudeSessions()[1].prompt, /This build has a limit: No guitar can be heard in a Release build\./)
 })
 
+test('the tester\'s sessions are refused the flow\'s blocked commands and the node\'s own', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] }, `    blocked_commands:
+      - { id: device_reset, commands: ["xcrun simctl erase"], instead: "Go on with the next step." }
+defaults:
+  blocked_commands:
+    - { id: kill_by_name, commands: [pkill], never: true, instead: "Use the process id." }
+`)
+  const tools = ['pkill Simulator', 'xcrun simctl erase all'].map((command) => ({ name: 'Bash', input: { command } }))
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), { ...passesEveryStep(2), tools }] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.runFile('tests', 'events.log'), /test#1 +skip +refused · kill_by_name · pkill Simulator\n[^]*test#1 +skip +refused · device_reset · xcrun simctl erase all\n/)
+})
+
 test('the backend the test setup names runs while the paths are walked, with its test data, and nothing is left running after', () => {
   const repo = newTesterRepo()
   const d = repo.claudeDir

@@ -182,7 +182,7 @@ below went unnoticed: the tests would let them through. Write the tests that are
 - **The bar, and what is left out of the count, stay as they are**: change no setting of the mutation testing.
 - A test that finds a real bug stays, and you fix the bug.
 
-Don't run the mutation testing yourself: it takes long, and the gate does it again after you.
+Run the test files you changed. The gate looks again after you.
 `
 
 if (!since) skip('nothing says where the changes began')

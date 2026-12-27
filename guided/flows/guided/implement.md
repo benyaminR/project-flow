@@ -14,9 +14,9 @@ that best fits the spec, and say so in your report. If either names a skill to u
 `{{run.home}}/design.json` lists each screen the plan changes, with the page or picture that shows it (`file`). For each screen
 your issue touches:
 
-1. **Look at it as a picture**: a page, taken in a headless browser at the iPhone's size (393 × 852), as a script may draw
-   what is on it. Look at the pictures of its other `states` too. The page's source, or the prototype's file in `source`,
-   has the exact colours, sizes and words: read it, but write the screen anew.
+1. **Look at it as a picture.** Open the design's picture. If the design is a web page, take a picture of it in a browser
+   first, at the iPhone's size (393 × 852). Look at the pictures of its other `states` too. The page's source, or the
+   prototype's file in `source`, has the exact colours, sizes and words: read it, but write the screen anew.
 2. **Write down every part on it, from top to bottom**, and build each one: **the design decides what is on a screen,
    where, and in which words; the spec and the issue decide how it behaves.** Where the issue describes another layout,
    build the design's.
@@ -78,16 +78,17 @@ node "{{flow.dir}}/../scripts/guided/correct-plan.mjs" {{publish.output.spec}} "
 
 ## The gate you must pass
 
-The checks are in `.project-flow/checks.json`; a repo without that file has `npm ci` and `npm run gate`. Run those for
-the areas you changed until they are green, with your tests among what they run. **Never take a check out, or make one
-weaker**, not in that file and not in what its commands run, such as the scripts of `package.json`. The orchestrator runs
-the gate after you, and **only its result counts**: do not report success you have not seen.
+The checks are in `.project-flow/checks.json`; a repo without that file has `npm ci` and `npm run gate`. Run what they are
+made of until it is green: the install, the type check, the lint, and the test files for your change. The flow runs the
+full suite afterwards, and it's blocked here. **Only the gate's result counts**: report only the success you have seen.
+**Never take a check out, or make one weaker**, not in that file and not in what its commands run, such as the scripts of
+`package.json`. Your tests are among what they run.
 
 - If the repo has no code yet, your issue is the skeleton: build it as `{{flow.dir}}/guided/stack.md` says.
 - Where the repo has Stryker, the gate also puts small mistakes into the lines you changed, and your tests have to notice
-  enough of them. Assert what comes out, for the ordinary case and for each edge the issue names. **Don't run it
-  yourself**, also not after it failed: it takes up to half an hour, so the command is refused. Its list, `weak-tests.md`, says what to test; without
-  a list it ran out of time, so make slow tests of the changed files faster, and end.
+  enough of them. Assert what comes out, for the ordinary case and for each edge the issue names. After it failed, its
+  list, `weak-tests.md`, says what to test; without a list it ran out of time, so make slow tests of the changed files
+  faster, and end.
 - Give each command a Bash `timeout` of three times its time. One that reaches it is hung, not slow: read what it printed
   and find the cause.
 - Other issues build at the same time, each in its own worktree: never wait for one. A failure your change cannot explain
@@ -113,6 +114,6 @@ the text on GitHub counts.
 
 ## What to return
 
-A short report: what you built, which acceptance criteria are met, any assumption you made, and the gate result you last
+A short report: what you built, which acceptance criteria are met, any assumption you made, and the results you last
 saw. End with `## Known gaps`: each criterion, rule or **part of the design** you did not build or could not match, and
 why, with the issue that builds it, if one does. Write `None.` if there is none.
