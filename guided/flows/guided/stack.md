@@ -20,7 +20,9 @@ One repo, with npm workspaces, on Node 22 (`.nvmrc`), in strict TypeScript every
   That goes for `react-native-reanimated` and `react-native-worklets` too: Expo Router brings them, and npm would pick
   versions the iPhone build fails with. Install them yourself, also when no code uses them.
 - `apps/mobile/app.json` has an `ios.bundleIdentifier`, so that the tester can build the app unattended.
-- The app finds the backend through `EXPO_PUBLIC_API_URL`, by default `http://localhost:3000`.
+- The app finds the backend through the launch argument `apiUrl` (`Settings.get("apiUrl")` from `react-native`), else
+  `EXPO_PUBLIC_API_URL`, else `http://localhost:3000`. The backend takes its port from `PORT` and its database file from
+  `DATABASE_FILE`. So the tester can run the app several times side by side.
 - A secret, such as the key of an outside service, is only ever read by the backend, from a git-ignored
   `.env`. `.env.example` is committed, and names each one without its value.
 - `.gitignore` has at least `node_modules`, `.env`, `.expo`, `dist`, `coverage`, `reports`, `stryker-tmp`, the database file, and
