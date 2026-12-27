@@ -12,9 +12,9 @@ Invoke the `mattpocock-skills:code-review` skill, with:
 - **The spec source**: issue #{{item.id}}, below. Read the spec with `gh issue view {{publish.output.spec}}`.
 
 **Then check that every part of each screen the issue touches exists in the code**, with its words and what tapping it
-does. `{{run.home}}/design.json` names each screen's design; read the parts from its page's source, or the prototype's file
-in `source`, from top to bottom, and otherwise from the issue and the spec. How it looks is not yours to check:
-the tester compares the real screens with the design.
+does. `{{run.home}}/design.json` names each screen's design; list the parts, from top to bottom, from its page's source or the
+prototype's file in `source`. When the design is only a picture, open it to list them. How it looks is not yours to
+check: the tester compares the real screens with the design.
 
 ## Step 2: fix
 
