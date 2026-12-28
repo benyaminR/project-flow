@@ -296,6 +296,7 @@ test('the guided flow is offered first, as the default, and is project-flow\'s o
   assert.deepEqual(listed.flows, [{ name: 'guided', errors: [], inputs: [
     { name: 'start', type: 'string', description: 'What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number', default: null },
     { name: 'design', type: 'files', description: 'How it should look: pictures, PDFs, web pages or links, one per line', default: '' },
+    { name: 'lanes', type: 'number', description: 'How many test paths are walked in the app at the same time, each on its own simulator: 1 to 5. Choose 4 or 5 only when the Mac is otherwise idle', default: 3 },
   ] }])
   await endHelper(helper)
 })
@@ -745,6 +746,80 @@ nodes:
   await helper.waitForMessage('the later run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs.length === 2)
 
   assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you'), [{ type: 'needs-you', repo: repo.dir, id: 'hello', line: 'Needs you: broken failed' }])
+  await endHelper(helper)
+})
+
+test('a live run needs you as soon as an item gives up: one message per item that failed, which names it and says the rest is still being built', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Sign in","depends_on":["a"]},{"id":"c","title":"Export"},{"id":"d","title":"Import"}]'
+  - id: build
+    for_each: "{{discover.output}}"
+    concurrency: 3
+    nodes:
+      - id: work
+        shell: 'while [ ! -f "$HOME/go-{{item.id}}" ]; do sleep 0.05; done; [ {{item.id}} = d ]'
+`)
+  const live = repo.spawnCli('start', 'hello')
+  const helper = startHelper(repo)
+  const news = (): unknown[] => helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line)
+  const rowSays = (text: string) => (m: Record<string, unknown>): boolean => m.type === 'runs' && (findGroup(m, repo.dir)?.runs[0]?.line.includes(text) ?? false)
+
+  try {
+    await helper.waitForMessage('the running run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'running')
+    repo.write('../home/go-a', '')
+    const first = await helper.waitForMessage('the first failure', rowSays('Sign up gave up'))
+    assert.deepEqual(findGroup(first, repo.dir)!.runs, [{ id: 'hello', status: 'running', reason: null, needsYou: true, line: 'Needs you: Sign up gave up, other parts are still being built' }])
+    const view = await showRun(helper, repo, 'hello', 'the live view')
+    assert.equal(view.needsYou, true)
+    assert.equal(view.sentence, 'Needs you: Sign up gave up.')
+    assert.equal(view.detail, '0 of 4 done. 1 more is held back by it. The rest is still being built. Once the run waits, Continue tries again.')
+
+    repo.write('../home/go-c', '')
+    await helper.waitForMessage('the second failure', rowSays('Export gave up'))
+    repo.write('../home/go-d', '')
+    await live.done
+    await helper.waitForMessage('the waiting run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'waiting')
+
+    assert.deepEqual(news(), [
+      'Needs you: Sign up gave up, other parts are still being built',
+      'Needs you: Export gave up, other parts are still being built',
+    ])
+  } finally {
+    for (const id of ['a', 'c', 'd']) writeFileSync(join(repo.home, `go-${id}`), '')
+    await live.done
+    await endHelper(helper)
+  }
+})
+
+test('each question that opens is told, also while an earlier one is still open', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.scriptClaude({ sessions: [{ run: 'case "$FAKE_CLAUDE_PROMPT" in b) while [ ! -f "$HOME/go" ]; do sleep 0.05; done ;; esac; printf \'<questions>\\n[{"title": "Who", "question": "Who?"}]\\n</questions>\\n\'' }] })
+  repo.writeFlow('hello', `
+run_branch: pf/hello
+nodes:
+  - id: discover
+    shell: echo '[{"id":"a"},{"id":"b"}]'
+  - id: tickets
+    for_each: "{{discover.output}}"
+    concurrency: 2
+    nodes:
+      - { id: session, agent: "{{item.id}}", can_ask: true }
+`)
+  const helper = startHelper(repo)
+  await helper.waitForMessage('the empty run list', (m) => m.type === 'runs')
+  const live = repo.spawnCli('start', 'hello')
+  const news = (): unknown[] => helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line)
+
+  await waitFor('the first question', () => news().length === 1)
+  writeFileSync(join(repo.home, 'go'), '')
+  await live.done
+  await waitFor('the second question', () => news().length === 2)
+
+  assert.deepEqual(news(), ['Needs you: a question, session', 'Needs you: 2 questions, session, session'])
   await endHelper(helper)
 })
 
@@ -1467,65 +1542,146 @@ nodes:
   await endHelper(helper)
 })
 
-test('while a run waits for you in a list it reads again and whose next item you choose, such as a map of planning sessions, the helper reads the list again every so often, so that what changed shows up', { timeout: 60_000 }, async () => {
-  const repo = new TestRepo()
-  const list = join(repo.home, 'list.json')
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"}]')
-  repo.writeFlow('map', `
+/** A map in small: two tickets whose sessions ask at the same time, each in a round of its own. */
+const TICKETS = (list: string, extra = ''): string => `
 run_branch: pf/map
 nodes:
   - id: read_map
     shell: cat ${list}
   - id: tickets
+    label: Map tickets
     for_each: "{{read_map.output}}"
-    reread: true
-    choose_next: true
+    concurrency: 2
+    reread: true${extra}
     nodes:
-      - { id: session, shell: "true" }
-`)
-  assert.equal(repo.cli('start', 'map').code, 4)
-  // A ticket added on GitHub while the run waits for you to choose the next one.
-  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name the file"}]')
+      - { id: session, label: Settle the ticket, agent: "Settle {{item.id}}.", can_ask: true }
+`
 
+interface Ticket { id: string, title: string, state: string, line: string, questions: string[] }
+const ticketsOf = (view: Record<string, unknown>): Ticket[] => view.tickets as Ticket[]
+
+/** A run of \`TICKETS\` that waits with a question open for each of its two tickets; a third waits for the first. */
+function startTickets(repo: TestRepo, extra = ''): string {
+  const list = join(repo.home, 'list.json')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name it","depends_on":["a"]}]')
+  repo.scriptClaude({ sessions: [
+    { text: '<questions>\n[{"title": "One", "question": "First?"}]\n</questions>' },
+    { text: '<questions>\n[{"title": "One", "question": "First?"}]\n</questions>' },
+    { run: 'while [ ! -f "$HOME/go" ]; do sleep 0.05; done; echo "<finished/>"' },
+  ] })
+  repo.writeFlow('map', TICKETS(list, extra))
+  const started = repo.cli('start', 'map')
+  assert.equal(started.code, 4, started.stderr + started.stdout)
+  return list
+}
+
+test('a ticket is answered on its own: the helper says once its answer is saved, the ticket is continuing until its session works again, and the others stay ready for you', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTickets(repo)
   const helper = startHelper(repo)
-  const view = await showRun(helper, repo, 'map', 'the map with the added ticket', (m) => graphOf(m).items.length === 3)
+  const before = await showRun(helper, repo, 'map', 'the map')
+  assert.deepEqual(ticketsOf(before).map((t) => [t.id, t.state, t.line, t.questions]), [
+    ['a', 'ready', 'Ready for you · 1 question', ['a/session-1.1']], ['b', 'ready', 'Ready for you · 1 question', ['b/session-1.1']], ['c', 'waiting', 'Waits for Who can join?', []],
+  ])
 
-  assert.deepEqual(graphOf(view).items.map((i) => [i.id, i.title]), [['a', 'Who can join?'], ['b', 'Which format?'], ['c', 'Name the file']])
-  const asked = await helper.waitForMessage('the question with every ready ticket', (m) => m.type === 'run' && m.id === 'map' && (m.questions as { questions: { options: unknown[] }[] }[])[0]?.questions[0].options.length === 3)
-  assert.deepEqual((asked.questions as { id: string }[]).map((q) => q.id), ['run/tickets-2'])
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  assert.deepEqual(await helper.waitForMessage('the confirmation', (m) => m.type === 'answer-saved'), { type: 'answer-saved', repo: repo.dir, run: 'map', question: 'a/session-1.1' })
+  assert.deepEqual(JSON.parse(repo.runFile('map', 'answers/a/session-1.1.json')), { answers: ['Everyone'] })
+  const continuing = await helper.waitForMessage('the continuing ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Continuing…')
+  assert.deepEqual(ticketsOf(continuing).map((t) => t.state), ['working', 'ready', 'waiting'])
+  assert.deepEqual((continuing.questions as { id: string }[]).map((q) => q.id), ['b/session-1.1'])
+  assert.equal(continuing.needsYou, true)
+  await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+
+  writeFileSync(join(repo.home, 'go'), '')
+  await helper.waitForMessage('the settled ticket', (m) => m.type === 'run' && ticketsOf(m)[0]?.state === 'done')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
   await endHelper(helper)
 })
 
-test('a for-each that lets you choose the next item needs you, shows which item comes next as a question, and an answer from the app goes on with the chosen item', { timeout: 60_000 }, async () => {
+test('an answer the run can\'t go on with stays saved: the ticket says why, and Try again continues it with that answer', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
-  repo.writeFlow('pick', `
-run_branch: pf/pick
-nodes:
-  - id: discover
-    shell: echo '[{"id":"a","title":"Sign up"},{"id":"b","title":"Recipes"}]'
-  - id: build
-    label: Build
-    for_each: "{{discover.output}}"
-    choose_next: true
-    nodes:
-      - { id: work, shell: "echo {{item.id}} >> $HOME/order" }
-`)
-  assert.equal(repo.cli('start', 'pick').code, 4)
+  startTickets(repo)
+  const script = join(repo.claudeDir, 'script.json')
+  const loggedIn = JSON.parse(readFileSync(script, 'utf8')) as object
+  writeFileSync(script, JSON.stringify({ ...loggedIn, isLoggedOut: true }))
   const helper = startHelper(repo)
-  const runs = await helper.waitForMessage('the run list', (m) => m.type === 'runs')
+  await showRun(helper, repo, 'map', 'the map')
 
-  assert.deepEqual(findGroup(runs, repo.dir)!.runs, [{ id: 'pick', status: 'waiting', reason: 'question', needsYou: true, line: 'Needs you: a question, Build' }])
-  const view = await showRun(helper, repo, 'pick', 'the run view')
-  const [question] = view.questions as { id: string, questions: { options: { label: string }[], recommended: string }[] }[]
-  assert.equal(question.id, 'run/build-1')
-  assert.deepEqual(question.questions[0].options.map((o) => o.label), ['a', 'b'])
-  assert.equal(question.questions[0].recommended, 'a')
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  const stuck = await helper.waitForMessage('the reason', (m) => m.type === 'run' && ticketsOf(m)[0].state === 'stuck')
+  assert.match(stuck.continueProblem as string, /claude.*log/i)
+  assert.equal(ticketsOf(stuck)[0].line, stuck.continueProblem)
+  assert.deepEqual([stuck.sentence, ticketsOf(stuck)[1].state], ['Needs you: the run couldn\'t go on with your answer.', 'ready'])
+  assert.equal(helper.messages().some((m) => m.type === 'continue-refused'), false, 'the ticket says it, not an alert')
+  assert.deepEqual(helper.messages().filter((m) => m.type === 'needs-you').map((m) => m.line), ['Needs you: the run couldn\'t go on with your answer'])
 
-  helper.send({ type: 'answer', repo: repo.dir, run: 'pick', question: 'run/build-1', answers: ['b'] })
-  await helper.waitForMessage('the finished run', (m) => m.type === 'runs' && findGroup(m, repo.dir)?.runs[0]?.status === 'finished')
+  writeFileSync(script, JSON.stringify(loggedIn))
+  helper.send({ type: 'continue', repo: repo.dir, run: 'map' })
+  const again = await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+  assert.equal(again.continueProblem, null)
 
-  assert.deepEqual(readFileSync(join(repo.home, 'order'), 'utf8').trim().split('\n'), ['b', 'a'])
+  writeFileSync(join(repo.home, 'go'), '')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
   await endHelper(helper)
+})
+
+test('a run goes on with an answer without asking GitHub first, and one that is refused or can\'t be saved says why', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  startTickets(repo)
+  writeFileSync(join(repo.claudeDir, 'gh-logged-out'), '')
+  // A file where the answers of b go: they can't be saved.
+  mkdirSync(join(repo.runHome('map'), 'answers'), { recursive: true })
+  writeFileSync(join(repo.runHome('map'), 'answers', 'b'), '')
+  const helper = startHelper(repo)
+  await showRun(helper, repo, 'map', 'the map')
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'b/session-1.1', answers: ['Text'] })
+  const refused = await helper.waitForMessage('the refusal', (m) => m.type === 'answer-refused')
+  assert.equal(refused.question, 'b/session-1.1')
+  assert.match((refused.errors as string[])[0], /^Your answer couldn't be saved: /)
+
+  helper.send({ type: 'answer', repo: repo.dir, run: 'map', question: 'a/session-1.1', answers: ['Everyone'] })
+  await helper.waitForMessage('the working ticket', (m) => m.type === 'run' && ticketsOf(m)[0].line === 'Working')
+  assert.equal(repo.ghCalls().some((call) => call.startsWith('auth')), false)
+
+  writeFileSync(join(repo.home, 'go'), '')
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status !== 'running')
+  await endHelper(helper)
+})
+
+test('while a run waits for you in a growing list, the helper asks for the list\'s version, and continues the run once when it changed since the run last read the list, never when it is unchanged or can\'t be read', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  const [version, checks] = [join(repo.home, 'version'), join(repo.home, 'checks')]
+  writeFileSync(version, 'v1')
+  const list = startTickets(repo, `\n    list_version: 'echo {{run.id}} >> ${checks}; cat ${version}'`)
+  const countResumes = (): number => repo.runFile('map', 'events.log').split('run map resumed').length - 1
+  const countChecks = (): number => existsSync(checks) ? readFileSync(checks, 'utf8').split('\n').filter(Boolean).length : 0
+  /** Opens a helper that shows the run, which looks at the list once at its start. */
+  const checkOnce = async (what: string): Promise<LiveHelper> => {
+    const before = countChecks()
+    const helper = startHelper(repo)
+    await showRun(helper, repo, 'map', 'the map')
+    await waitFor(what, () => countChecks() > before)
+    // Two more reads of the run homes: what the check found has been acted on.
+    await new Promise((r) => setTimeout(r, 700))
+    assert.equal(countChecks(), before + 1, 'the next check comes later')
+    return helper
+  }
+
+  // Changed after the run read the list, and before anyone looked at it: the first look finds it.
+  writeFileSync(version, 'v2')
+  writeFileSync(list, '[{"id":"a","title":"Who can join?"},{"id":"b","title":"Which format?"},{"id":"c","title":"Name it","depends_on":["a"]},{"id":"d","title":"Colour","depends_on":["b"]}]')
+  const helper = startHelper(repo)
+  const grown = await showRun(helper, repo, 'map', 'the added ticket', (m) => ticketsOf(m).length === 4)
+  assert.deepEqual(ticketsOf(grown)[3], { id: 'd', title: 'Colour', state: 'waiting', line: 'Waits for Which format?', questions: [], block: 'tickets' })
+  await waitFor('the run to wait again', () => JSON.parse(repo.runFile('map', 'state.json')).status === 'waiting')
+  await endHelper(helper)
+
+  await endHelper(await checkOnce('an unchanged list'))
+  rmSync(version)
+  await endHelper(await checkOnce('a list that can\'t be read'))
+  assert.equal(countResumes(), 1)
 })
 
 test('an agent\'s round shows its questions and the small things it decided; an answer that changes what it decided and attaches files is saved, the files copied into the run home, and the session goes on', { timeout: 60_000 }, async () => {
@@ -2120,7 +2276,7 @@ test('the sentence of a test report counts in words: one test path that works, a
   }
 })
 
-test('while the tester works, the test paths it finished can be watched, and the one it walks and those still to come are named', { timeout: 60_000 }, async () => {
+test('while the tester works, the test paths it finished can be watched, and those its lanes walk are named, each in its approved place', { timeout: 60_000 }, async () => {
   const repo = new TestRepo()
   repo.fakeSimulator()
   const step = (title: string): { do: string, see: string } => ({ do: title, see: 'It works' })
@@ -2143,24 +2299,25 @@ nodes:
     test: Walk the test path.
     start_app: Read the test setup.
     test_paths: "{{run.home}}/test-paths.json"
+    lanes: 2
 `)
   const inTestFolder = (file: string, content: unknown): { run: string } => ({ run: `printf '%s' '${JSON.stringify(content)}' > "$PROJECT_FLOW_TEST_DIR/${file}"` })
   repo.scriptClaude({ sessions: [
     inTestFolder('start.json', { build: 'mkdir -p build/Potluck.app', app: 'build/Potluck.app', bundle: 'com.example.potluck' }),
-    inTestFolder('report.json', { steps: [{ step: 1, result: 'passed' }], mismatches: [] }),
-    { isHanging: true },
+    // The second path is finished first; the others are still walked.
+    { run: `case "$FAKE_CLAUDE_PROMPT" in *'Test path "Change your dish"'*) ${inTestFolder('report.json', { steps: [{ step: 1, result: 'passed' }], mismatches: [] }).run} ;; *) echo $$ >> '${join(repo.claudeDir, 'walking')}'; exec sleep 600 ;; esac` },
   ] })
   const live = repo.spawnCli('start', 'tests')
   try {
-    await waitFor('the second path to be walked', () => existsSync(join(repo.claudeDir, 'hang-2.pid')))
+    await waitFor('two paths to be walked', () => existsSync(join(repo.claudeDir, 'walking')) && readFileSync(join(repo.claudeDir, 'walking'), 'utf8').trim().split('\n').length === 2)
 
     const helper = startHelper(repo)
     const view = await showRun(helper, repo, 'tests', 'the run view with the test report', (m) => (m.nodes as { testReport: unknown }[])[1].testReport !== null)
 
     const report = (view.nodes as (ViewNode & { testReport: ViewTestReport })[])[1].testReport
-    assert.equal(report.sentence, 'Walking test path 2 of 3; so far 1 works.')
-    assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'passed'], ['Change your dish', 'testing'], ['Bring a dish without internet', 'next']])
-    assert.match(report.paths[0].video!, /path-1\/video\.mp4$/)
+    assert.equal(report.sentence, 'Walking 2 test paths at once, 1 of 3 done; so far 1 works.')
+    assert.deepEqual(report.paths.map((p) => [p.title, p.result]), [['Bring a dish', 'testing'], ['Change your dish', 'passed'], ['Bring a dish without internet', 'testing']])
+    assert.match(report.paths[1].video!, /path-2\/video\.mp4$/)
     assert.deepEqual(report.open, { path: 0, at: 0 })
     await endHelper(helper)
   } finally {

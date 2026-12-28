@@ -1,6 +1,6 @@
 // What a run of the guided flow starts from, as the start field took it: a spec issue or a map (its
 // number or its link), a file (its path), a link to anything else, or an idea in the user's own words.
-// A map is an issue labelled `wayfinder:map`; planning goes on at its next open ticket. A spec issue
+// A map is an issue labelled `wayfinder:map`; planning goes on with its open tickets. A spec issue
 // comes with its open issues, each with the issues of the spec it is blocked by. An issue of the spec
 // is an open issue whose `## Parent` section names the spec; its depends_on are the issues of the spec
 // its `## Blocked by` section names.

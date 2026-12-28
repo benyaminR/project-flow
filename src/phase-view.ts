@@ -154,8 +154,7 @@ export function buildPhases(flow: TopLevelNode[], viewNodes: ViewNode[], graphs:
     const loud = boxes.filter((b) => LOUD.includes(b.status))
     const [x, y] = [Math.min(...loud.map((b) => b.x)), Math.min(...loud.map((b) => b.y))]
     return {
-      // A for-each that asks which item comes next says so itself: none of its items does.
-      name, status: summarise([...boxes.map((b) => b.status), ...flow.map((n) => nodes.get(n.id)!.status).filter((s) => s === 'asking')]),
+      name, status: summarise(boxes.map((b) => b.status)),
       done: boxes.filter((b) => b.status === 'done').length, total: boxes.filter((b) => b.status !== 'skipped').length,
       width, height, nodes: places, items, edges,
       focus: loud.length ? { x, y, width: Math.max(...loud.map((b) => b.x)) + BOX.width - x, height: Math.max(...loud.map((b) => b.y)) + BOX.height - y } : null,

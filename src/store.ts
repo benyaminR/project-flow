@@ -49,9 +49,6 @@ export interface NodeState {
   mergedSha?: string
   /** A for-each's items, by id. */
   items?: Record<string, ItemState>
-  /** A for-each with choose_next: how often it asked which item comes next, and whether the latest question is still open. */
-  nextAsked?: number
-  isAskingNext?: boolean
 }
 
 /** One round of questions a can_ask agent asked, and the user's answers, one per question: null for one skipped. */
@@ -154,6 +151,14 @@ export function buildQuestionPath(runHome: string, id: string): string {
   return join(runHome, 'questions', `${id}.json`)
 }
 
+/**
+ * The version a growing list had when the run last read it, kept in the run home for the helper. With `wait`,
+ * the helper noted it itself, in that wait: as news it continued the run for, or as no version was noted before.
+ */
+export interface ListVersion { version: string, wait?: string }
+
+export const buildListVersionPath = (runHome: string): string => join(runHome, 'list-version.json')
+
 /** Where the answer to the question `id` is saved: `answers/<id>.json`. */
 export function buildAnswerPath(runHome: string, id: string): string {
   return join(runHome, 'answers', `${id}.json`)
@@ -172,7 +177,6 @@ export function listOpenQuestions(state: RunState): string[] {
   const open: string[] = []
   for (const [id, node] of Object.entries(state.nodes)) {
     if (node.status === 'asking' && node.items === undefined) open.push(`${RUN_ITEM}/${id}-${node.runs}${roundSuffix(node)}`)
-    if (node.isAskingNext) open.push(`${RUN_ITEM}/${id}-${node.nextAsked}`)
     for (const [itemId, item] of Object.entries(node.items ?? {})) {
       for (const [nodeId, inner] of Object.entries(item.nodes)) if (inner.status === 'asking') open.push(`${itemId}/${nodeId}-${inner.runs}${roundSuffix(inner)}`)
     }

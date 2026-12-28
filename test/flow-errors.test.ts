@@ -553,7 +553,7 @@ nodes:
 `, /node "units": catch_up must be true or false[\s\S]*node "units": catch_up_on_failure names no handler "nope"/)
 })
 
-test('reread and choose_next must be true or false, and only a for-each has them', () => {
+test('reread must be true or false, and only a for-each has it', () => {
   assertRefused(`
 run_branch: pf/bad
 nodes:
@@ -561,15 +561,13 @@ nodes:
   - id: units
     for_each: "{{discover.output}}"
     reread: always
-    choose_next: maybe
     nodes:
       - id: merging
         lock: run-branch
         reread: true
-        choose_next: true
         nodes:
           - { id: implement, shell: "true" }
-`, /node "units": reread must be true or false[\s\S]*node "units": choose_next must be true or false[\s\S]*node "merging": a lock block can't have reread[\s\S]*node "merging": a lock block can't have choose_next/)
+`, /node "units": reread must be true or false[\s\S]*node "merging": a lock block can't have reread/)
 })
 
 test('reread is refused when the list is another for-each\'s output, which can\'t run once more', () => {
@@ -587,6 +585,36 @@ nodes:
     nodes:
       - { id: review, shell: "true" }
 `, /node "again": reread needs for_each to name a node's output, not a for-each's/)
+})
+
+test('list_version must be a command of a for-each that reads its list again, and its templates are checked', () => {
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: number
+    for_each: "{{discover.output}}"
+    reread: true
+    list_version: 3
+    nodes:
+      - { id: one, shell: "true" }
+  - id: once
+    for_each: "{{discover.output}}"
+    list_version: cat version
+    nodes:
+      - { id: two, shell: "true" }
+`, /node "number": list_version must be a command[\s\S]*node "once": list_version needs reread: true/)
+  assertRefused(`
+run_branch: pf/bad
+nodes:
+  - { id: discover, shell: "echo []" }
+  - id: units
+    for_each: "{{discover.output}}"
+    reread: true
+    list_version: cat {{nowhere.output}}
+    nodes:
+      - { id: one, shell: "true" }
+`, /node "units": \{\{nowhere.output\}\} refers to nothing named "nowhere"/)
 })
 
 test('a handler\'s templates are checked', () => {
@@ -893,6 +921,20 @@ handlers:
 nodes:
   - { id: a, shell: "touch ran" }
 `, /node "test": a handler can't be a test node/)
+})
+
+test('the lanes of a test node are a whole number from 1 to 5, or an input that holds one', () => {
+  const withLanes = (lanes: string, input = '{ type: number, default: 3 }'): string => `
+run_branch: pf/bad
+inputs:
+  lanes: ${input}
+nodes:
+  - { id: test, test: Walk it., start_app: Start it., test_paths: paths.json, lanes: ${lanes} }
+`
+  const wrong = /node "test": lanes must be a whole number from 1 to 5, or one number input, as in "\{\{inputs\.lanes\}\}"/
+  for (const lanes of ['0', '6', '2.5', 'many', '"{{run.id}}"']) assertRefused(withLanes(lanes), wrong)
+  assertRefused(withLanes('"{{inputs.lanes}}"', '{ type: string, default: "3" }'), wrong)
+  assertRefused(withLanes('"{{inputs.lanes}}"', '{ type: number, default: 9 }'), wrong)
 })
 
 test('a node says what kind of result it has only as a test report, and an ask never does', () => {

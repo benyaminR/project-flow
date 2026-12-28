@@ -21,8 +21,12 @@ Run `agent-device --help` and `agent-device help workflow` first.
 
 ## What to compare
 
+**Compare every screen you come to with its design, in each state the path shows**, also when its step works. Nobody
+else has compared the built app with the design, so a difference you leave out reaches the user.
+
 - **A screen with a design**: compare a screenshot of the app with it **by layout and words**: the same parts in the
-  same places, with the same words. Small differences in colour and spacing are fine, and so are other pictures, fonts
+  same places, with the same words. A part that is missing, added, moved or worded differently is a
+  `differs-from-design` mismatch. Small differences in colour and spacing are fine, and so are other pictures, fonts
   and icon drawings.
 - Look at a design as a picture, in the state the step shows: its picture (`file`, or the one in `states`), or for a page a
   screenshot at the iPhone's size, such as with a headless browser. Save it beside the app's. **Give it as the `design` of

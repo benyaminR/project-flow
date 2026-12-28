@@ -11,12 +11,13 @@ import { buildChecklistGaps, keepChecklist, listUnwrittenChecklists, writeCheckl
 import { loadFlow, type Input, type InputType, type InputValue } from './flow.ts'
 import { readRepoRoot } from './git.ts'
 import { NAMES } from './names.ts'
-import { buildRunId, buildRunsRoot, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
+import { buildRunId, buildRunsRoot, buildTemplateScope, listAllRuns, listRuns, readLiveOrchestratorPid, type StoredRun } from './orchestrator.ts'
 import { createRepo, listOwners, makeProjectFolder, readProjectState, startHistory, type NewRepo } from './projects.ts'
 import { findFlowPath, GUIDED_NAME, isShipped } from './shipped.ts'
-import { buildRunView, describeWork, describeOpenQuestions, isWaitingInGrowingList } from './run-view.ts'
+import { buildRunView, describeGivenUp, describeWork, describeOpenQuestions, findWaitingList, listGivenUp, readQuestionProgress } from './run-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
-import { buildAnswerPath, buildDraftPath, readOpenQuestions, type RunState } from './store.ts'
+import { render } from './template.ts'
+import { buildAnswerPath, buildDraftPath, buildListVersionPath, readOpenQuestions, type ListVersion, type RunState } from './store.ts'
 
 /** One run in the sidebar: its state and one line on what is happening. */
 export interface RunRow { id: string, status: RunState['status'], reason: string | null, needsYou: boolean, line: string }
@@ -32,23 +33,31 @@ function buildRunRow(run: StoredRun): RunRow {
   return { id: state.id, status: state.status, reason: state.reason ?? null, needsYou: isNeedingYou(run), line: describeRun(run) }
 }
 
-/** A run with an open question, also while the rest of it still works; one that waits because something
- * broke, or that stopped unexpectedly: only the user can move it on. This is the one place that decides it. */
-function isNeedingYou({ state, runHome }: StoredRun): boolean {
-  if ((state.status === 'running' || state.status === 'waiting') && readOpenQuestions(runHome, state).length) return true
+/** A run with an open question or an item that gave up, also while the rest of it still works; one that
+ * waits because something broke, or that stopped unexpectedly: only the user can move it on. This is the one place that decides it. */
+function isNeedingYou(run: StoredRun): boolean {
+  const { state } = run
+  const { questions, takingUp } = readQuestionProgress(run, readContinueFailure(run))
+  if (takingUp.problem !== null) return true
+  if ((state.status === 'running' || state.status === 'waiting') && questions.length) return true
+  if (state.status === 'running' && listGivenUp(state).length) return true
   return (state.status === 'waiting' && state.reason === 'needs-you') || (state.status === 'stopped' && state.reason === 'crashed')
 }
 
 /** One line on what the run is doing, or why it isn't. */
 function describeRun(run: StoredRun): string {
-  const { state, runHome } = run
-  const questions = state.status === 'running' || state.status === 'waiting' ? readOpenQuestions(runHome, state) : []
+  const { state } = run
+  const { questions: open, takingUp } = readQuestionProgress(run, readContinueFailure(run))
+  if (takingUp.problem !== null) return 'Needs you: the run couldn\'t go on with your answer'
+  const questions = state.status === 'running' || state.status === 'waiting' ? open : []
   if (questions.length) return describeOpenQuestions(questions)
-  if (state.status === 'running') return describeWork(run)
+  const givenUp = listGivenUp(state)
+  if (state.status === 'running') return givenUp.length ? describeGivenUp(state, givenUp) : describeWork(run)
+  if (state.status === 'waiting' && state.reason === 'question' && takingUp.nodes.size) return 'Continuing with your answer'
   if (state.status === 'waiting') {
-    const failed = Object.entries(state.nodes).filter(([, node]) => node.status === 'failed').map(([id]) => `${id} failed`)
-    const gaveUp = Object.values(state.nodes).flatMap((node) => Object.entries(node.items ?? {}))
-      .filter(([, item]) => item.status === 'quarantined').map(([id]) => `${id} gave up`)
+    // A for-each failed because its items did: naming them says it.
+    const failed = Object.entries(state.nodes).filter(([id, node]) => node.status === 'failed' && !givenUp.some((g) => g.key.startsWith(`${id}/`))).map(([id]) => `${id} failed`)
+    const gaveUp = givenUp.map((g) => `${g.title} gave up`)
     return `Needs you: ${[...failed, ...gaveUp].join(', ') || 'the run is waiting'}`
   }
   if (state.status === 'stopped' && state.reason === 'crashed') return 'Stopped unexpectedly'
@@ -359,10 +368,27 @@ async function checkTools(env: Record<string, string>): Promise<ToolProblem | nu
 /** The shell's environment, or null when a tool problem keeps new runs from starting. Either way the
  * app is sent the tool problem, or none, so that a problem fixed since it was shown goes away. */
 async function readCheckedEnvironment(): Promise<Record<string, string> | null> {
+  const checked = await checkEnvironment()
+  return 'env' in checked ? checked.env : null
+}
+
+async function checkEnvironment(): Promise<{ env: Record<string, string> } | { problem: ToolProblem }> {
   const env = await readShellEnvironment()
+  if (env) ghEnvironment = Promise.resolve(env)
   const problem = env ? await checkTools(env) : { sentence: `Your shell ${SHELL} didn't answer within ${SHELL_TIMEOUT_MS / 1000} seconds.`, command: null }
   send({ type: 'tools', problem })
-  return problem ? null : env
+  return problem || !env ? { problem: problem! } : { env }
+}
+
+/**
+ * The environment a run goes on in with an answer: the shell's as it was last read, so that the session
+ * starts within a moment and nothing asks GitHub first; `resume` itself checks the Claude login. Only when
+ * a tool is missing in it is the shell read again and everything checked, as for a Continue.
+ */
+async function readAnswerEnvironment(): Promise<{ env: Record<string, string> } | { problem: ToolProblem }> {
+  ghEnvironment ??= readShellEnvironment()
+  const env = await ghEnvironment
+  return env && ['node', 'git', 'gh', 'claude'].every((tool) => findTool(tool, env)) ? { env } : checkEnvironment()
 }
 
 /** A flow's inputs as the debug command's flags. */
@@ -513,6 +539,13 @@ function isFlowChanged(repo: string, { runHome, state }: StoredRun): boolean {
   return existsSync(flowPath) && existsSync(snapshotPath) && readFileSync(flowPath, 'utf8') !== readFileSync(snapshotPath, 'utf8')
 }
 
+/** Why each run couldn't be continued with an answer it has, by its run home, until it is continued again. */
+const continueFailures = new Map<string, string>()
+
+function readContinueFailure({ runHome }: StoredRun): string | null {
+  return continueFailures.get(runHome) ?? null
+}
+
 /** The runs a Continue is under way for, by repo and id, so that a second click starts nothing. */
 const continuing = new Set<string>()
 
@@ -521,23 +554,39 @@ const continuing = new Set<string>()
  * checked. A run that is live already, or being continued, is left as it is. A flow file that changed
  * since the run started is said first, and Continue goes on with it only once told to.
  */
-async function continueRun(repo: string, id: string, isFlowChangeAccepted: boolean): Promise<void> {
+async function continueRun(repo: string, id: string, isFlowChangeAccepted: boolean, isWithAnswer = false): Promise<void> {
   const key = JSON.stringify([repo, id])
   if (continuing.has(key)) return
   const run = findRun(repo, id)
   if (!run) return send({ type: 'error', text: `There is no run ${id}.` })
   if (readLiveOrchestratorPid(run.runHome, run.state) !== null) return
+  // Where an answer waits to be taken up, why the run couldn't go on is said at that answer, which stays saved.
+  const isAnswerWaiting = readQuestionProgress(run, null).takingUp.nodes.size > 0
+  const refuse = (errors: string[]): void => {
+    if (isAnswerWaiting) continueFailures.set(run.runHome, errors.join(' '))
+    if (!isWithAnswer) send({ type: 'continue-refused', repo, run: id, errors })
+  }
   const path = run.state.repo
-  if (!path) return send({ type: 'continue-refused', repo, run: id, errors: ['This run doesn\'t say which repo it is from; continue it with resume in the terminal.'] })
-  if (!isFlowChangeAccepted && isFlowChanged(path, run)) return send({ type: 'flow-changed', repo, run: id })
+  if (!path) return refuse(['This run doesn\'t say which repo it is from; continue it with resume in the terminal.'])
+  if (!isFlowChangeAccepted && isFlowChanged(path, run)) {
+    if (isAnswerWaiting) continueFailures.set(run.runHome, 'The flow changed since this run started.')
+    return send({ type: 'flow-changed', repo, run: id })
+  }
   continuing.add(key)
+  continueFailures.delete(run.runHome)
   try {
-    const env = await readCheckedEnvironment()
-    if (!env) return
+    const checked = isWithAnswer ? await readAnswerEnvironment() : await checkEnvironment()
+    if ('problem' in checked) {
+      // The app shows a tool problem of a Continue by itself; an answer that waits says it too.
+      if (isAnswerWaiting) continueFailures.set(run.runHome, `${checked.problem.sentence}${checked.problem.command ? ` Run: ${checked.problem.command}` : ''}`)
+      return
+    }
     // Under way once `resume` wrote the run as running: its claim alone comes before its refusals.
     const isUnderway = (): boolean => findRun(repo, id)?.state.status === 'running'
-    const spawned = await spawnOrchestrator(path, env, ['resume', id, ...(isFlowChangeAccepted ? ['--accept-flow-changes'] : [])], isUnderway)
-    if (!spawned.ok) send({ type: 'continue-refused', repo, run: id, errors: spawned.errors })
+    const spawned = await spawnOrchestrator(path, checked.env, ['resume', id, ...(isFlowChangeAccepted ? ['--accept-flow-changes'] : [])], isUnderway)
+    if (!spawned.ok) refuse(spawned.errors.map((e) => e.replace(`${NAMES.cli}: `, '')))
+  } catch (err) {
+    refuse([(err as Error).message])
   } finally {
     continuing.delete(key)
   }
@@ -548,7 +597,8 @@ const isAnswer = (a: unknown): boolean => (typeof a === 'string' && a.trim() !==
 
 /**
  * An answer from the app: saved in the run home, where a live run picks it up; a run that waits is
- * continued. A question that isn't open, or an answer that doesn't fit it, is refused and saves nothing.
+ * continued. `answer-saved` says so once it is saved, before the run goes on. A question that isn't
+ * open, or an answer that doesn't fit it, is refused and saves nothing.
  */
 async function saveAnswer(
   repo: string, id: string, questionId: string,
@@ -600,11 +650,17 @@ async function saveAnswer(
   // Copied into the run home, where the session can read them however long the answer waits.
   const folder = join(run.runHome, 'attachments', questionId)
   const copies = files.map((file, i) => join(folder, files.findIndex((f) => basename(f) === basename(file)) === i ? basename(file) : `${i + 1}-${basename(file)}`))
-  if (files.length) mkdirSync(folder, { recursive: true })
-  files.forEach((file, i) => copyFileSync(file, copies[i]))
   const body = { answers, ...typeof comment === 'string' && { comment }, ...decided !== undefined && { decided }, ...copies.length && { attachments: copies }, ...decisions !== undefined && { decisions }, ...testPaths !== undefined && { test_paths: testPaths }, ...hasChanges && { changed } }
-  writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
+  try {
+    if (files.length) mkdirSync(folder, { recursive: true })
+    files.forEach((file, i) => copyFileSync(file, copies[i]))
+    writeFileAtomically(buildAnswerPath(run.runHome, questionId), JSON.stringify(body, null, 2) + '\n')
+  } catch (err) {
+    return refuse(`Your answer couldn't be saved: ${(err as Error).message}`)
+  }
+  send({ type: 'answer-saved', repo, run: id, question: questionId })
   continueAnswered(repo, run, true)
+  sendRuns()
 }
 
 /**
@@ -706,24 +762,70 @@ async function readPrState(repo: string, branch: string): Promise<string | null>
   })
 }
 
-/** How often the list of the run the app shows is read again while the run waits for you in it. */
-const LIST_REREAD_MS = 60_000
+/** How often the list of the run the app shows is looked at while the run waits for you in it. */
+const LIST_CHECK_MS = 60_000
 
-/** When each shown run's list was last read again, by repo and id. */
-const listsReadAgain = new Map<string, number>()
+/** Each list looked at, by its run home: in which wait, when last, and whether a look is under way. */
+const listChecks = new Map<string, { wait: string, at: number, isUnderway: boolean }>()
+
+/** The version to compare a list with in this wait: from the run's last read of it, or noted by a helper in the same wait. */
+function readListVersion(runHome: string, wait: string): ListVersion | null {
+  try {
+    const noted = JSON.parse(readFileSync(buildListVersionPath(runHome), 'utf8')) as ListVersion
+    return noted.wait === undefined || noted.wait === wait ? noted : null
+  } catch {
+    return null
+  }
+}
+
+/** The wait a run is in, by when its orchestrator let go of it: a run continued since waits anew. */
+const readWait = ({ state }: StoredRun): string => state.endedAt ?? ''
 
 /**
- * While the run the app shows waits for you inside a growing list whose next item you choose, such as a
- * map of planning sessions whose tickets change on GitHub, it is continued every so often: the list is read again, what
- * changed shows up, and the run waits for you again.
+ * While a run waits for you inside a growing list, such as a map whose tickets change on GitHub, the
+ * list's own cheap command says whether it changed, and only then is the run continued, which reads it
+ * again. It is compared with the version from the run's last read; when the run couldn't note one, the
+ * first look of a wait only notes it, for every waiting run. The other looks are for the run the app shows.
  */
-function readShownListAgain(runs: (StoredRun & { repoKey: string })[]): void {
-  const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
-  if (run === undefined || !isWaitingInGrowingList(run) || readLiveOrchestratorPid(run.runHome, run.state) !== null) return
-  const key = JSON.stringify([shown!.repo, run.state.id])
-  if (Date.now() - (listsReadAgain.get(key) ?? 0) < LIST_REREAD_MS) return
-  listsReadAgain.set(key, Date.now())
-  void continueRun(shown!.repo, run.state.id, false)
+function watchWaitingLists(runs: (StoredRun & { repoKey: string })[]): void {
+  for (const run of runs) {
+    const repo = run.state.repo ?? run.repoKey
+    const block = findWaitingList(run)
+    if (block === null || readLiveOrchestratorPid(run.runHome, run.state) !== null) continue
+    const wait = readWait(run)
+    const last = listChecks.get(run.runHome)
+    const isNoted = readListVersion(run.runHome, wait) !== null
+    const isShown = shown?.repo === repo && shown.run === run.state.id
+    if (last?.isUnderway || (isNoted && !isShown) || (last?.wait === wait && Date.now() - last.at < LIST_CHECK_MS)) continue
+    listChecks.set(run.runHome, { wait, at: Date.now(), isUnderway: true })
+    void checkList(repo, run, block.list_version).catch(() => { /* looked at again later */ }).finally(() => {
+      listChecks.set(run.runHome, { wait, at: Date.now(), isUnderway: false })
+    })
+  }
+}
+
+/** Looks at a list once: continues the run when it has another version than before. A version that can't be read changes nothing. */
+async function checkList(repo: string, run: StoredRun, command: string): Promise<void> {
+  const rendered = render(command, buildTemplateScope(run.state, run.runHome))
+  if (!rendered.ok) return
+  const version = await readCommandOutput(rendered.text, run.state.worktree)
+  const wait = readWait(run)
+  // Answered or continued meanwhile: the run reads the list itself.
+  const now = findRun(repo, run.state.id)
+  if (version === null || now?.state.status !== 'waiting' || readWait(now) !== wait) return
+  const before = readListVersion(run.runHome, wait)
+  if (before?.version === version) return
+  // Noted first, so that a change continues the run once, also when it can't be continued.
+  writeFileAtomically(buildListVersionPath(run.runHome), JSON.stringify({ wait, version } satisfies ListVersion) + '\n')
+  if (before !== null) await continueRun(repo, run.state.id, false)
+}
+
+/** What a flow's command prints, run as the run's shell nodes are; null when it fails or prints nothing. */
+async function readCommandOutput(command: string, cwd: string): Promise<string | null> {
+  const env = await readGhEnvironment()
+  return new Promise((resolve) => {
+    execFile('sh', ['-c', command], { cwd, env, timeout: 30_000, encoding: 'utf8' }, (err, stdout) => resolve(err ? null : stdout.trim() || null))
+  })
 }
 
 /** Writes a file whole, as it is read at any moment. */
@@ -742,10 +844,15 @@ const continuedWithAnswers = new Set<string>()
 function continueAnswered(repo: string, { runHome, state }: StoredRun, isAsked = false): void {
   if (state.status !== 'waiting' || state.reason !== 'question' || readLiveOrchestratorPid(runHome, state) !== null) return
   const answered = readOpenQuestions(runHome, state).filter((q) => existsSync(buildAnswerPath(runHome, q.id))).map((q) => q.id)
+  if (!answered.length || continuing.has(JSON.stringify([repo, state.id]))) return
   const key = JSON.stringify([repo, state.id, answered])
-  if (!answered.length || (continuedWithAnswers.has(key) && !isAsked)) return
+  if (continuedWithAnswers.has(key) && !isAsked) {
+    // It was continued with them, and waits again: said once, so that it never shows as continuing for ever.
+    if (!continueFailures.has(runHome)) continueFailures.set(runHome, 'The run waits again without having taken your answer up.')
+    return
+  }
   continuedWithAnswers.add(key)
-  void continueRun(repo, state.id, false)
+  void continueRun(repo, state.id, false, true)
 }
 
 function send(message: unknown): void {
@@ -758,19 +865,40 @@ const POLL_MS = 300
 let lastSent = ''
 let lastSentView = ''
 
-/** The runs that needed you when the run homes were last read, by repo and id; null before the first read. */
-let neededYou: Set<string> | null = null
+/** Why each run that needed you did when the run homes were last read, by repo and id; null before the first read. */
+let neededYou: Map<string, Set<string>> | null = null
 
-/** Sends one `needs-you` message for each run that started to need you since the last read. Runs that
- * already needed you when the helper opened send none: the app counts them, but they are not news. */
-function sendNeedsYou(groups: RepoGroup[]): void {
-  const now = new Set<string>()
-  for (const group of groups) {
-    for (const run of group.runs.filter((r) => r.needsYou)) {
-      const key = JSON.stringify([group.path ?? group.name, run.id])
-      now.add(key)
-      if (neededYou && !neededYou.has(key)) send({ type: 'needs-you', repo: group.path, id: run.id, line: run.line })
-    }
+/** What a run needs you for, one entry per thing you are told about: its questions, each item that gave
+ * up, each node that failed, an answer it couldn't go on with, or that it stopped. */
+function listNeeds(run: StoredRun): Set<string> {
+  const { state } = run
+  if (!isNeedingYou(run)) return new Set()
+  const { questions, takingUp } = readQuestionProgress(run, readContinueFailure(run))
+  if (state.status === 'stopped') return new Set(['stopped'])
+  const needs = listGivenUp(state).map((g) => `item ${g.key}`)
+  needs.push(...questions.map((q) => `question ${q.id}`))
+  if (takingUp.problem !== null) needs.push('answer')
+  if (state.reason === 'needs-you') needs.push(...Object.entries(state.nodes).filter(([, n]) => n.status === 'failed' && n.items === undefined).map(([id]) => `node ${id}`))
+  return new Set(needs.length ? needs : ['waiting'])
+}
+
+/** Sends a `needs-you` message for each run that needs you for something it didn't at the last read: once
+ * when an item gives up, though the run is live, and not again when the run then waits because of it. Runs
+ * that already needed you when the helper opened send none: the app counts them, but they are not news. */
+function sendNeedsYou(runs: (StoredRun & { repoKey: string })[]): void {
+  const now = new Map<string, Set<string>>()
+  for (const run of runs) {
+    const { state, repoKey } = run
+    const needs = listNeeds(run)
+    if (!needs.size) continue
+    const key = JSON.stringify([state.repo ?? repoKey, state.id])
+    now.set(key, needs)
+    if (neededYou === null) continue
+    const fresh = [...needs].filter((need) => !neededYou!.get(key)?.has(need))
+    const tell = (line: string): void => send({ type: 'needs-you', repo: state.repo ?? null, id: state.id, line })
+    const freshItems = state.status === 'running' ? listGivenUp(state).filter((g) => fresh.includes(`item ${g.key}`)) : []
+    if (freshItems.length) tell(describeGivenUp(state, freshItems))
+    if (fresh.length > freshItems.length) tell(describeRun(run))
   }
   neededYou = now
 }
@@ -799,11 +927,11 @@ function sendRuns(): void {
   continueAfterReset(runs)
   writeUnwrittenChecklists(runs)
   watchMergingPrs(runs)
-  readShownListAgain(runs)
+  watchWaitingLists(runs)
   // An answer saved just as its run decided to wait is not lost: the run is continued with it.
   for (const run of runs) continueAnswered(run.state.repo ?? run.repoKey, run)
   const groups = buildRepoGroups(runs)
-  sendNeedsYou(groups)
+  sendNeedsYou(runs)
   const message = JSON.stringify({ type: 'runs', repos: groups, usageLimit: buildUsageLimit(runs) })
   if (message !== lastSent) {
     lastSent = message
@@ -811,7 +939,7 @@ function sendRuns(): void {
   }
   const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
   if (run === undefined) return
-  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run)))
+  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run), readContinueFailure(run)))
   if (view === lastSentView) return
   lastSentView = view
   process.stdout.write(view + '\n')
@@ -836,6 +964,8 @@ function receive(line: string): void {
   if (message?.type === 'show-run') {
     shown = typeof message.repo === 'string' && typeof message.run === 'string' ? { repo: message.repo, run: message.run } : null
     lastSentView = ''
+    // Read ahead, so that an answer sent from here goes on without waiting for the shell.
+    if (shown) void readGhEnvironment()
     sendRuns()
   }
   if (message?.type === 'start' && typeof message.repo === 'string' && typeof message.flow === 'string') {

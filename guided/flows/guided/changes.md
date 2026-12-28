@@ -22,8 +22,8 @@ echo "start 1" >> "{{run.home}}/changes-progress.txt"
 
 - A change that belongs to several gaps goes with the first. A gap an earlier attempt made is `done` at once.
 - Keep each change small, and change nothing a decision didn't ask for.
-- Add a test for each change, test-first where you can, and run the tests of the files you changed, by name. The
-  orchestrator runs all checks after you, then a review reads your changes and the tester walks the app again.
+- Add a test for each change, test-first where you can, and run the test files for it. The flow runs the
+  full suite afterwards, and it's blocked here. Then a review reads your changes and the tester walks the app again.
 - Where a decision follows the design, look at the design's page as a picture, in a headless browser: the pages
   are in `{{run.home}}/design.json`.
 - A decision to test something again is the tester's: say so under its gap, and change only wrong test data.

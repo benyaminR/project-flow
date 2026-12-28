@@ -2,10 +2,10 @@
 // and only reports. The simulator tools are fakes first on PATH: `xcrun` and `agent-device`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RunState } from '../src/store.ts'
-import type { TestReport } from '../src/tester.ts'
+import type { TestReport, TestReportSoFar } from '../src/tester.ts'
 import { isAlive, TestRepo, waitFor } from './test-repo.ts'
 
 const readState = (repo: TestRepo, runId: string): RunState => JSON.parse(repo.runFile(runId, 'state.json'))
@@ -13,8 +13,8 @@ const readState = (repo: TestRepo, runId: string): RunState => JSON.parse(repo.r
 /** The test report, the test node's output. */
 const readTestReport = (repo: TestRepo): TestReport => JSON.parse(readState(repo, 'tests').nodes.test.output!)
 
-/** A flow whose `test` node walks `testPaths`, which its first node keeps in the run home. */
-function writeTesterFlow(repo: TestRepo, testPaths: unknown, extra = ''): void {
+/** A flow whose `test` node walks `testPaths`, which its first node keeps in the run home, one after another unless `lanes` says otherwise. */
+function writeTesterFlow(repo: TestRepo, testPaths: unknown, extra = '', lanes: number | string = 1): void {
   repo.write('test-paths.json', JSON.stringify(testPaths))
   repo.git('add', '-A')
   repo.git('commit', '-q', '-m', 'test paths')
@@ -28,6 +28,7 @@ nodes:
     test: Walk the test path.
     start_app: Read the test setup.
     test_paths: "{{run.home}}/test-paths.json"
+    lanes: ${lanes}
 ${extra}`)
 }
 
@@ -229,6 +230,36 @@ test('a path that can\'t be finished is not tested, with the reason, and the nex
   assert.equal(repo.claudeSessions().length, 3)
   const first = repo.claudeSessions()[1].env.AGENT_DEVICE_STATE_DIR
   assert.ok(repo.simulatorCalls('agent-device').includes(`${first} record stop`))
+})
+
+test('a limit of the build that only some paths meet is told to each path\'s session, and every path is walked', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
+  const start = { ...JSON.parse(startApp(repo)), missing: null, limits: 'No guitar can be heard in a Release build.' }
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(start)), passesEveryStep(2)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.equal(readTestReport(repo).paths[0].result, 'passed')
+  assert.match(repo.claudeSessions()[1].prompt, /This build has a limit: No guitar can be heard in a Release build\./)
+})
+
+test('the tester\'s sessions are refused the flow\'s blocked commands and the node\'s own', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: [EXPORT_PATH] }, `    blocked_commands:
+      - { id: device_reset, commands: ["xcrun simctl erase"], instead: "Go on with the next step." }
+defaults:
+  blocked_commands:
+    - { id: kill_by_name, commands: [pkill], never: true, instead: "Use the process id." }
+`)
+  const tools = ['pkill Simulator', 'xcrun simctl erase all'].map((command) => ({ name: 'Bash', input: { command } }))
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), { ...passesEveryStep(2), tools }] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.runFile('tests', 'events.log'), /test#1 +skip +refused · kill_by_name · pkill Simulator\n[^]*test#1 +skip +refused · device_reset · xcrun simctl erase all\n/)
 })
 
 test('the backend the test setup names runs while the paths are walked, with its test data, and nothing is left running after', () => {
@@ -443,7 +474,7 @@ test('a path whose steps all passed but where something was seen broken on the w
 test('a simulator that can\'t be made leaves every path not tested, with the reason, and no session starts', () => {
   const repo = newTesterRepo()
   const xcrun = join(repo.claudeDir, 'bin', 'xcrun')
-  writeFileSync(xcrun, readFileSync(xcrun, 'utf8').replace('"simctl create "*) echo FAKE-UDID ;;', '"simctl create "*) echo "Invalid runtime" >&2; exit 1 ;;'))
+  writeFileSync(xcrun, readFileSync(xcrun, 'utf8').replace('"simctl create "*)', '"simctl create "*) echo "Invalid runtime" >&2; exit 1 ;; unused)'))
   writeTesterFlow(repo, { test_paths: [EXPORT_PATH] })
   repo.scriptClaude({ sessions: [] })
 
@@ -544,9 +575,9 @@ test('while the tester works, the report in the run home already has every finis
   const r = repo.cli('start', 'tests')
 
   assert.equal(r.code, 0, r.stderr + r.stdout)
-  const whileWalking = JSON.parse(readFileSync(join(repo.claudeDir, 'while-walking.json'), 'utf8')) as TestReport & { to_come: { id: string, title: string }[] }
+  const whileWalking = JSON.parse(readFileSync(join(repo.claudeDir, 'while-walking.json'), 'utf8')) as TestReport & { to_come: unknown[] }
   assert.deepEqual(whileWalking.paths.map((p) => [p.id, p.result]), [['export-orders', 'passed']])
-  assert.deepEqual(whileWalking.to_come, [{ id: 'search', title: 'Search orders' }])
+  assert.deepEqual(whileWalking.to_come, [{ id: 'search', title: 'Search orders', place: 1, is_walking: true }])
   // Once it is done, the report has every path and nothing still to come.
   const done = JSON.parse(repo.runFile('tests', 'tests/test-1/report.json')) as TestReport & { to_come?: unknown }
   assert.deepEqual(done.paths.map((p) => p.result), ['passed', 'passed'])
@@ -631,4 +662,301 @@ test('the app is built before its backend starts, as the build installs what the
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(repo.claudeSessions()[0].prompt, /in this order: `build`, `backend`, `ready`, `seed`/)
   assert.equal(readTestReport(repo).paths[0].result, 'passed')
+})
+
+/** `ids` as test paths of one step each. */
+const onePerId = (...ids: string[]): (typeof EXPORT_PATH)[] => ids.map((id) => ({ id, title: `Path ${id}`, needs: 'Nothing.', steps: [{ do: 'Look', see: 'It' }] }))
+
+/** In a session's or a tool's script: waits, at most 20 s, until `check` holds, so that a test needs no timing. */
+const waitUntil = (check: string): string => `i=0; until ${check}; do i=$((i+1)); [ $i -lt 400 ] || { echo 'nobody came' >&2; exit 1; }; sleep 0.05; done`
+
+/** Which test path a walk session has, in its script, as `$path`. */
+const WHICH_PATH = `path=$(printf '%s' "$FAKE_CLAUDE_PROMPT" | sed -n 's/^Test path "Path \\([^"]*\\)".*/\\1/p')`
+
+test('three lanes walk three test paths at the same time, each on its own simulator, with the app built once', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b', 'c') }, '', 3)
+  // No walk ends before all three have begun: one after another, the first would wait in vain.
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', JSON.stringify({ ...JSON.parse(startApp(repo)), build: `mkdir -p build/Shop.app; echo built >> ${d}/builds` })),
+    { run: `${WHICH_PATH}; touch "${d}/walks-$path"; ${waitUntil(`[ "$(ls ${d} | grep -c '^walks-')" -eq 3 ]`)}; ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => [p.id, p.result]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']])
+  assert.equal(readFileSync(join(d, 'builds'), 'utf8'), 'built\n')
+  const calls = repo.simulatorCalls('xcrun')
+  for (const udid of ['FAKE-UDID', 'FAKE-UDID-2', 'FAKE-UDID-3']) {
+    assert.equal(calls.filter((c) => c.startsWith(`simctl install ${udid} `)).length, 1, udid)
+    assert.ok(calls.includes(`simctl delete ${udid}`), udid)
+  }
+  const walks = repo.claudeSessions().slice(1)
+  assert.equal(new Set(walks.map((w) => w.env.AGENT_DEVICE_STATE_DIR)).size, 3)
+  assert.deepEqual(walks.map((w) => /simulator (FAKE-UDID\S*),/.exec(w.prompt)?.[1]).sort(), ['FAKE-UDID', 'FAKE-UDID-2', 'FAKE-UDID-3'])
+})
+
+/** The start session's answer for an app that takes its backend's address when it opens; each backend keeps its pid and lane in `backend-<port>`. */
+const startAppInLanes = (repo: TestRepo): Record<string, unknown> => ({
+  ...JSON.parse(startApp(repo)),
+  backend: `echo "$$ $PROJECT_FLOW_LANE_DATABASE" > ${repo.claudeDir}/backend-$PROJECT_FLOW_LANE_PORT; exec sleep 600`,
+  ready: `test -s ${repo.claudeDir}/backend-$PROJECT_FLOW_LANE_PORT`,
+  seed: 'echo seeded >> $PROJECT_FLOW_LANE_FOLDER/data',
+  launch_args: ['-apiUrl', 'http://localhost:$PROJECT_FLOW_LANE_PORT'],
+})
+
+/** Each backend that was started: its port, pid and database. */
+const backends = (repo: TestRepo): { port: string, pid: number, database: string }[] =>
+  readdirSync(repo.claudeDir).filter((f) => f.startsWith('backend-')).sort().map((f) => {
+    const [pid, database] = readFileSync(join(repo.claudeDir, f), 'utf8').trim().split(' ')
+    return { port: f.slice('backend-'.length), pid: Number(pid), database }
+  })
+
+test('each lane has its own backend and test data, and opens the app with its backend\'s address', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  // Both walks see both backends alive.
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', JSON.stringify(startAppInLanes(repo)).replaceAll("'", `'\\''`)),
+    { run: `${WHICH_PATH}; touch "${d}/walks-$path"; ${waitUntil(`[ "$(ls ${d} | grep -c '^walks-')" -eq 2 ]`)}; for b in ${d}/backend-*; do kill -0 "$(cut -d' ' -f1 "$b")" || exit 1; done; ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+  const started = backends(repo)
+  assert.equal(new Set(started.map((b) => b.port)).size, 2)
+  assert.deepEqual(started.map((b) => b.database), ['project_flow_lane_1', 'project_flow_lane_2'])
+  assert.deepEqual(started.map((b) => isAlive(b.pid)), [false, false])
+  for (const lane of [1, 2]) assert.equal(repo.runFile('tests', `tests/test-1/lane-${lane}/data/data`), 'seeded\n')
+  const opens = repo.simulatorCalls('agent-device').filter((c) => / open /.test(c))
+  for (const [k, udid] of ['FAKE-UDID', 'FAKE-UDID-2'].entries()) {
+    const open = `open com.example.shop --platform ios --udid ${udid} --launch-args=-apiUrl --launch-args=http://localhost:${started[k].port}`
+    assert.ok(opens.some((c) => c.endsWith(` ${open}`)), opens.join('\n'))
+    // A session that opens the app again reaches the same backend.
+    assert.ok(repo.claudeSessions().some((s) => s.prompt.includes(`agent-device ${open} --relaunch`)))
+  }
+})
+
+test('an app whose backend address is fixed is tested in one lane, and the event log says why', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 3)
+  const start = { ...JSON.parse(startApp(repo)), backend: `[ ! -e ${d}/up ] || exit 1; touch ${d}/up; trap 'rm ${d}/up; exit' TERM; sleep 600 & wait`, ready: `test -e ${d}/up`, launch_args: null }
+  repo.scriptClaude({ sessions: [{ run: `cat > "$PROJECT_FLOW_TEST_DIR/start.json" <<'EOF'\n${JSON.stringify(start)}\nEOF` }, passesEveryStep(1)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+  assert.match(repo.runFile('tests', 'events.log'), /one lane · the app doesn't take the address of its backend when it opens/)
+  assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl create ')).length, 1)
+})
+
+test('the start session can say itself why only one lane is possible', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify({ ...startAppInLanes(repo), one_lane: 'All lanes would share one database.' })), passesEveryStep(1)] })
+
+  assert.equal(repo.cli('start', 'tests').code, 0)
+
+  assert.match(repo.runFile('tests', 'events.log'), /one lane · All lanes would share one database\./)
+  assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl create ')).length, 1)
+})
+
+test('a lane whose simulator or backend can\'t start loses no path: the other lanes take them', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b', 'c', 'd') }, '', 3)
+  // Lane 2 never boots; in lane 3 the backend never starts.
+  failsAtFirst(repo, 'xcrun', '"simctl boot FAKE-UDID-2"', 9, 'Unable to boot')
+  const start = startAppInLanes(repo)
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', JSON.stringify({ ...start, backend: `[ $PROJECT_FLOW_LANE_DATABASE != project_flow_lane_3 ] || { echo no-database; exit 1; }; ${String(start.backend)}` })),
+    passesEveryStep(1),
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => [p.id, p.result]), ['a', 'b', 'c', 'd'].map((id) => [id, 'passed']))
+  const events = repo.runFile('tests', 'events.log')
+  assert.match(events, /lane 3 · can't test, the other lanes take its paths · .*no-database/)
+  for (const udid of ['FAKE-UDID', 'FAKE-UDID-2', 'FAKE-UDID-3']) assert.ok(repo.simulatorCalls('xcrun').includes(`simctl delete ${udid}`), udid)
+})
+
+test('when the first lane\'s simulator can\'t start, another lane begins; when none can, every path is not tested, with the reason', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  failsAtFirst(repo, 'xcrun', '"simctl boot FAKE-UDID"', 9, 'Unable to boot')
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
+  assert.equal(repo.cli('start', 'tests').code, 0)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+
+  const none = newTesterRepo()
+  writeTesterFlow(none, { test_paths: onePerId('a', 'b') }, '', 2)
+  none.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify({ ...startAppInLanes(none), seed: 'echo no-disk $PROJECT_FLOW_LANE_PORT; exit 1' }))] })
+  assert.equal(none.cli('start', 'tests').code, 0)
+  for (const path of readTestReport(none).paths) assert.match(path.not_tested_because!, /^filling in the test data failed: no-disk/)
+  assert.equal(none.claudeSessions().length, 1)
+})
+
+test('a path a lane can\'t begin goes to another lane', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  // Lane 2 never gets a video going; lane 1 is still busy when it gives its path back.
+  const agentDevice = join(d, 'bin', 'agent-device')
+  writeFileSync(agentDevice, readFileSync(agentDevice, 'utf8').replace('case "$1 $2" in', `case "$*" in "open "*FAKE-UDID-2) echo "$AGENT_DEVICE_STATE_DIR" >> '${d}/lane-2' ;; "record start"*) if grep -qxF "$AGENT_DEVICE_STATE_DIR" '${d}/lane-2' 2>/dev/null; then echo 'recorder busy' >&2; exit 1; fi ;; esac\ncase "$1 $2" in`))
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    { run: `${waitUntil(`grep -q 'could not begin' "$PROJECT_FLOW_TEST_DIR/../../../events.log"`)}; ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.runFile('tests', 'events.log'), /lane 2 · test path \d could not begin · the video could not be started: recorder busy/)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+})
+
+test('the report keeps the approved order whatever finishes first, also while the tester works', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b', 'c') }, '', 2)
+  const soFar = '"$PROJECT_FLOW_TEST_DIR/../report.json"'
+  // The first path ends only once the other two have their results, each one of its own and one of its step.
+  repo.scriptClaude({ sessions: [
+    writesInTestFolder('start.json', startApp(repo)),
+    { run: `${WHICH_PATH}; if [ "$path" = a ]; then ${waitUntil(`[ "$(grep -c '"result": "passed",' ${soFar})" -ge 4 ]`)}; cp ${soFar} ${d}/so-far.json; fi; ${passesEveryStep(1).run}` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const report = JSON.parse(readFileSync(join(d, 'so-far.json'), 'utf8')) as TestReportSoFar
+  assert.deepEqual([report.paths.map((p) => p.id), report.to_come], [['b', 'c'], [{ id: 'a', title: 'Path a', place: 0, is_walking: true }]])
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.id), ['a', 'b', 'c'])
+})
+
+test('when one lane sees no app, no further path begins until another lane shows that it opens', () => {
+  const repo = newTesterRepo()
+  const events = '"$PROJECT_FLOW_TEST_DIR/../../../events.log"'
+  const noApp = writesInTestFolder('report.json', JSON.stringify({ steps: [{ step: 1, result: 'mismatch' }], app_did_not_open: 'It is blank.' })).run
+  /** Path a sees no app; path b, which ends after it, does what `second` says. */
+  const walk = (second: string): { run: string } => ({ run: `${WHICH_PATH}; case "$path" in a) ${noApp} ;; b) ${waitUntil(`grep -q 'test path 1 .*mismatch' ${events}`)}; ${second} ;; *) ${passesEveryStep(1).run} ;; esac` })
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b', 'c') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), walk(passesEveryStep(1).run)] })
+  assert.equal(repo.cli('start', 'tests').code, 0)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['mismatch', 'passed', 'passed'])
+
+  const blank = newTesterRepo()
+  writeTesterFlow(blank, { test_paths: onePerId('a', 'b', 'c') }, '', 2)
+  blank.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(blank)), walk(noApp)] })
+  assert.equal(blank.cli('start', 'tests').code, 0)
+  assert.deepEqual(readTestReport(blank).paths.map((p) => p.result), ['mismatch', 'mismatch', 'not-tested'])
+  assert.match(blank.runFile('tests', 'events.log'), /the app does not open · 1 test path not walked/)
+})
+
+test('a stop cleans every lane: its session, backend, daemon and simulator', { timeout: 60_000 }, async () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(startAppInLanes(repo))), { run: `echo $$ >> ${d}/walk-pids; exec sleep 600` }] })
+  const live = repo.spawnCli('start', 'tests')
+  const pids = (): number[] => existsSync(join(d, 'walk-pids')) ? readFileSync(join(d, 'walk-pids'), 'utf8').trim().split('\n').map(Number) : []
+  await waitFor('both lanes to walk', () => pids().length === 2)
+
+  live.child.kill('SIGINT')
+  const r = await live.done
+
+  assert.equal(r.code, 130, r.stderr + r.stdout)
+  assertLanesClean(repo, 2)
+  assert.deepEqual(pids().map(isAlive), [false, false])
+})
+
+/** Nothing of `count` lanes is left: every backend is stopped, every daemon and simulator gone. */
+function assertLanesClean(repo: TestRepo, count: number): void {
+  assert.equal(backends(repo).length, count)
+  assert.deepEqual(backends(repo).map((b) => isAlive(b.pid)), backends(repo).map(() => false))
+  const device = repo.simulatorCalls('agent-device')
+  for (const folder of new Set(device.map((c) => c.split(' ')[0]))) assert.ok(device.includes(`${folder} daemon stop --clean`), folder)
+  for (let lane = 1; lane <= count; lane++) assert.ok(repo.simulatorCalls('xcrun').includes(`simctl delete FAKE-UDID${lane === 1 ? '' : `-${lane}`}`))
+  assert.deepEqual(readdirSync(join(repo.runHome('tests'), 'tests', 'daemons')), [])
+}
+
+test('a walk session at its usage limit stops the run, with every lane cleaned, to test again once it is resumed', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(startAppInLanes(repo))), { usageLimit: { resetsAt: 1893456000 } }] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(readState(repo, 'tests').reason, 'usage-limit', r.stderr + r.stdout)
+  assert.equal(readState(repo, 'tests').nodes.test.status, 'interrupted')
+  assertLanesClean(repo, backends(repo).length)
+})
+
+test('what the lanes of a killed attempt left behind is cleaned when the run is resumed', { timeout: 60_000 }, async () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(startAppInLanes(repo))), { run: `echo $$ >> ${d}/walk-pids; exec sleep 600` }] })
+  const live = repo.spawnCli('start', 'tests')
+  await waitFor('both lanes to walk', () => existsSync(join(d, 'walk-pids')) && readFileSync(join(d, 'walk-pids'), 'utf8').trim().split('\n').length === 2)
+  live.child.kill('SIGKILL')
+  await live.done
+  const left = backends(repo)
+  const folders = readdirSync(join(repo.runHome('tests'), 'tests', 'daemons')).map((f) => readFileSync(join(repo.runHome('tests'), 'tests', 'daemons', f), 'utf8'))
+  assert.equal(folders.length, 2)
+  const before = repo.simulatorCalls('agent-device').length
+  const xcrun = join(d, 'bin', 'xcrun')
+  const listed = JSON.stringify({ devices: { ios: [{ name: 'project-flow tests lane 1', udid: 'LEFT-1' }, { name: 'project-flow tests lane 2', udid: 'LEFT-2' }, { name: 'project-flow tests-2 lane 1', udid: 'OTHER' }] } })
+  writeFileSync(xcrun, readFileSync(xcrun, 'utf8').replace('case "$1 $2 $3" in', `case "$1 $2 $3" in\n  "simctl list devices") echo '${listed}' ;;`))
+  const start = JSON.stringify(startAppInLanes(repo))
+  repo.scriptClaude({ sessions: [{}, {}, {}, writesInTestFolder('start.json', start), passesEveryStep(1)] })
+
+  const r = repo.cli('resume', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readTestReport(repo).paths.map((p) => p.result), ['passed', 'passed'])
+  assert.deepEqual(left.map((b) => isAlive(b.pid)), [false, false])
+  const cleaned = repo.simulatorCalls('agent-device').slice(before, before + 4)
+  for (const folder of folders) assert.ok(cleaned.includes(`${folder} daemon stop --clean`), cleaned.join('\n'))
+  const calls = repo.simulatorCalls('xcrun')
+  assert.ok(calls.includes('simctl delete LEFT-1') && calls.includes('simctl delete LEFT-2'))
+  assert.equal(calls.includes('simctl delete OTHER'), false)
+})
+
+test('how long each part took is recorded per lane, in the event log and in the test\'s folder', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', 2)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify(startAppInLanes(repo))), passesEveryStep(1)] })
+
+  assert.equal(repo.cli('start', 'tests').code, 0)
+
+  const { parts } = JSON.parse(repo.runFile('tests', 'tests/test-1/timings.json')) as { parts: { part: string, lane?: number, path?: string, seconds: number }[] }
+  assert.ok(parts.every((p) => p.seconds >= 0))
+  assert.equal(parts.filter((p) => p.part === 'build' && p.lane === undefined).length, 1)
+  assert.ok([1, 2].every((lane) => parts.some((p) => p.part === 'simulator start' && p.lane === lane)))
+  assert.ok(['test data', 'install'].every((part) => parts.some((p) => p.part === part && p.lane === 1)))
+  assert.deepEqual(parts.filter((p) => p.part === 'walk').map((p) => p.path).sort(), ['a', 'b'])
+  assert.match(repo.runFile('tests', 'events.log'), /time · lane \d · walk a · [\d.]+ s/)
+})
+
+test('the lanes chosen at the start are taken up to five, and never more than there are test paths', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') }, '', '"{{inputs.lanes}}"')
+  const flow = join('.project-flow', 'flows', 'tests.yaml')
+  repo.write(flow, `inputs:\n  lanes: { type: number, default: 3 }\n${repo.read(flow)}`)
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
+
+  const r = repo.cli('start', 'tests', '--lanes', '9')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(repo.runFile('tests', 'events.log'), /9 lanes asked for · 5 taken/)
+  assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl create ')).length, 2)
 })

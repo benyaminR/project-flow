@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, resolve } from 'node:path'
 import { parse } from 'yaml'
+import type { BlockedCommands } from './blocked-commands.ts'
 import { readReferences } from './template.ts'
 
 /** What every node and block may set: when it runs, and what happens when it fails. */
@@ -18,6 +19,7 @@ export interface NodeCommon {
   /** Top-level nodes in a row with the same name here run at the same time. */
   together?: string
   when?: string
+  /** Its own failure doesn't stop what comes after it. A for-each before it that failed still does. */
   continue_on_error?: boolean
   timeout?: string
   /** An earlier node of the same body that a failure sends the work back to. */
@@ -32,13 +34,21 @@ export interface NodeCommon {
   result?: 'test-report'
 }
 
+/** A node whose sessions are Claude's: what they may not run, on top of the flow's `defaults` or less of it. */
+export interface CommandLimits {
+  /** Refused to this node's sessions too. */
+  blocked_commands?: BlockedCommands[]
+  /** The ids of the flow's blocked commands that this node's sessions need, and may run. */
+  allowed_commands?: string[]
+}
+
 /** `dry_run: run`: a read-only shell (discovery, a precheck) that a dry run runs for real. */
 export interface ShellNode extends NodeCommon { shell: string, env?: Record<string, string>, dry_run?: 'run' }
 
 export interface GateNode extends NodeCommon { gate: string }
 
 /** `agent` is the prompt as written: inline, or a `.md` path (one word) relative to the flow file. `prompt` is the template to render. */
-export interface AgentNode extends NodeCommon {
+export interface AgentNode extends NodeCommon, CommandLimits {
   agent: string, prompt: string, env?: Record<string, string>
   /** The session ends its turn with a list of questions, which becomes the node's output once it reads. */
   writes_questions?: boolean
@@ -87,13 +97,18 @@ export interface AskNode extends NodeCommon {
  * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
  * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
  */
-export interface TestNode extends NodeCommon {
+export interface TestNode extends NodeCommon, CommandLimits {
   test: string, prompt: string, start_app: string, startPrompt: string
   /** The JSON file with the approved test paths: `{ test_paths: [...], no_test_paths? }`. */
   test_paths: string
   /** The design file, `{ screens: [{ id, title, file }] }`, that the screens are compared with. */
   design?: string
+  /** How many test paths are walked at the same time, 1 to `MAX_LANES` (default `DEFAULT_LANES`), or a template naming a number input. */
+  lanes?: number | string
 }
+
+export const MAX_LANES = 5
+export const DEFAULT_LANES = 3
 
 export type FlowNode = ShellNode | GateNode | AgentNode | MergeNode | AskNode | TestNode
 
@@ -111,8 +126,11 @@ export interface ForEachBlock extends NodeCommon {
   catch_up_on_failure?: string[]
   /** Read the list again after each item, by running the node that made it once more: work added while it runs is picked up. */
   reread?: boolean
-  /** Ask the user which of the ready items comes next, the first of them recommended. */
-  choose_next?: boolean
+  /**
+   * With `reread`: a cheap command that prints a version of the list, such as a hash, run in the run's worktree
+   * by the helper while the run waits for the user: the run is continued, and its list read again, only when it changed.
+   */
+  list_version?: string
   nodes: (FlowNode | LockBlock)[]
 }
 
@@ -137,6 +155,12 @@ export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
 
+/** What holds for every node: a `timeout` where it has none of its own, and what agent sessions may not run. */
+export interface Defaults {
+  timeout?: string
+  blocked_commands?: BlockedCommands[]
+}
+
 export interface Flow {
   name: string
   path: string
@@ -146,7 +170,7 @@ export interface Flow {
   runBranch?: string
   gates: Record<string, Gate>
   inputs: Input[]
-  defaults: { timeout?: string }
+  defaults: Defaults
   nodes: TopLevelNode[]
   /** Nodes that run only when an on_failure names them. */
   handlers: FlowNode[]
@@ -155,18 +179,20 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
+const DEFAULTS_KEYS = ['timeout', 'blocked_commands']
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 /** What the app shows of a node, and where it draws it. */
 const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
 const COMMON_KEYS = [...SHOWN_KEYS, 'when', 'retry_from', 'on_failure', 'continue_on_error', 'timeout', 'max_runs']
 const NODE_KEYS: Record<string, string[]> = {
-  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result'],
+  agent: [...COMMON_KEYS, 'together', 'lock', 'agent', 'env', 'writes_questions', 'can_ask', 'result', 'blocked_commands', 'allowed_commands'],
   shell: [...COMMON_KEYS, 'together', 'lock', 'shell', 'env', 'dry_run', 'result'],
   gate: [...COMMON_KEYS, 'together', 'lock', 'gate'],
   merge: [...COMMON_KEYS, 'lock', 'merge'],
   ask: [...SHOWN_KEYS, 'when', 'retry_from', 'ask', 'kind', 'pr_checklist', 'gaps', 'pr_merge', 'plan'],
-  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'result'],
+  test: [...SHOWN_KEYS, 'together', 'when', 'continue_on_error', 'timeout', 'test', 'start_app', 'test_paths', 'design', 'lanes', 'result', 'blocked_commands', 'allowed_commands'],
 }
+const BLOCKED_COMMANDS_KEYS = ['id', 'commands', 'instead', 'unless_files', 'never']
 const ASK_KEYS = ['question', 'title', 'options', 'recommended', 'why', 'pick_several', 'show']
 /**
  * A lock block only groups nodes under one lock: `when`, `retry_from`, `on_failure`,
@@ -178,7 +204,7 @@ const CHECK_KEYS = ['id', 'run', 'cwd', 'paths', 'retry_on', 'timeout']
 const GROUP_KEYS = ['id', 'paths', 'parallel', 'checks']
 /** A check id names its log file, so it must be a plain file name. */
 const CHECK_ID_PATTERN = /^(?!\.\.?$)[\w.-]+$/
-const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'choose_next', 'lock']
+const BLOCK_KEYS = [...COMMON_KEYS, 'nodes', 'for_each', 'concurrency', 'item_branch', 'catch_up', 'catch_up_on_failure', 'reread', 'list_version', 'lock']
 
 /** Template roots that aren't nodes. */
 const RESERVED_IDS = ['inputs', 'flow', 'run', 'item', 'last_failure']
@@ -238,8 +264,22 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
   if (doc.defaults !== undefined) {
     if (!isMap(doc.defaults)) errors.push('"defaults" must be a map')
     else {
-      for (const key of Object.keys(doc.defaults)) if (key !== 'timeout') errors.push(`"defaults": unknown key "${key}"`)
+      for (const key of Object.keys(doc.defaults)) if (!DEFAULTS_KEYS.includes(key)) errors.push(`"defaults": unknown key "${key}"`)
       checkDuration(doc.defaults.timeout, '"defaults"', errors)
+      checkBlockedCommands(doc.defaults.blocked_commands, '"defaults"', errors)
+    }
+  }
+
+  const blocked = isMap(doc.defaults) && Array.isArray(doc.defaults.blocked_commands) ? doc.defaults.blocked_commands.filter(isMap) : []
+  /** What a node's sessions are refused beyond the flow's own list, and what of that list they may run. */
+  const checkCommandLimits = (node: Raw, label: string): void => {
+    checkBlockedCommands(node.blocked_commands, label, errors, blocked.map((entry) => entry.id))
+    if (node.allowed_commands === undefined) return
+    if (!Array.isArray(node.allowed_commands)) { errors.push(`${label}: allowed_commands must be a list of ids from the flow's blocked_commands`); return }
+    for (const id of node.allowed_commands) {
+      const entry = blocked.find((entry) => entry.id === id)
+      if (entry === undefined) errors.push(`${label}: allowed_commands names no blocked commands "${String(id)}"`)
+      else if (entry.never === true) errors.push(`${label}: allowed_commands: "${String(id)}" is never allowed`)
     }
   }
 
@@ -382,11 +422,13 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       errors.push(`${label}: no prompt file ${file}`)
       return undefined
     }
+    if (type === 'test' || type === 'agent') checkCommandLimits(node, label)
     if (type === 'test') {
       node.prompt = readPrompt('test')
       node.startPrompt = readPrompt('start_app')
       if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
       if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
+      if (node.lanes !== undefined && !isLanes(node.lanes)) errors.push(`${label}: lanes must be a whole number from 1 to ${MAX_LANES}, or one number input, as in "{{inputs.lanes}}"`)
       if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
     }
     if (type === 'agent') {
@@ -409,6 +451,15 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (node.env !== undefined && (!isMap(node.env) || !Object.values(node.env).every((v) => typeof v === 'string'))) {
       errors.push(`${label}: env must be a map of strings`)
     }
+  }
+
+  /** A number of lanes, or one template naming a number input whose default is one. */
+  const isLanes = (lanes: unknown): boolean => {
+    const isInRange = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MAX_LANES
+    if (typeof lanes !== 'string') return isInRange(lanes)
+    const name = /^\s*\{\{\s*inputs\.([^{}\s]+)\s*\}\}\s*$/.exec(lanes)?.[1]
+    const input = inputs.find((i) => i.name === name)
+    return input?.type === 'number' && (input.default === undefined || isInRange(input.default))
   }
 
   /** A question fixed in the flow, or one template naming an earlier node's output: a list of questions. */
@@ -450,7 +501,10 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
     if (block.item_branch !== undefined && typeof block.item_branch !== 'string') errors.push(`${label}: item_branch must be a string`)
     if (block.catch_up !== undefined && typeof block.catch_up !== 'boolean') errors.push(`${label}: catch_up must be true or false`)
     if (block.reread !== undefined && typeof block.reread !== 'boolean') errors.push(`${label}: reread must be true or false`)
-    if (block.choose_next !== undefined && typeof block.choose_next !== 'boolean') errors.push(`${label}: choose_next must be true or false`)
+    if (block.list_version !== undefined) {
+      if (typeof block.list_version !== 'string' || block.list_version.trim() === '') errors.push(`${label}: list_version must be a command`)
+      if (block.reread !== true) errors.push(`${label}: list_version needs reread: true`)
+    }
     if (block.catch_up_on_failure !== undefined) {
       if (!Array.isArray(block.catch_up_on_failure)) errors.push(`${label}: catch_up_on_failure must be a list of handler ids`)
       else for (const id of block.catch_up_on_failure) {
@@ -542,10 +596,33 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       runBranch: doc.run_branch as string | undefined,
       gates: (doc.gates ?? {}) as Record<string, Gate>,
       inputs,
-      defaults: (doc.defaults ?? {}) as { timeout?: string },
+      defaults: (doc.defaults ?? {}) as Defaults,
       nodes: doc.nodes as TopLevelNode[],
       handlers: (doc.handlers ?? []) as FlowNode[],
     },
+  }
+}
+
+/** A list of commands that agent sessions are refused; `takenIds` are those of the list it adds to. */
+function checkBlockedCommands(list: unknown, label: string, errors: string[], takenIds: unknown[] = []): void {
+  if (list === undefined) return
+  if (!Array.isArray(list)) { errors.push(`${label}: blocked_commands must be a list`); return }
+  const ids = new Set(takenIds)
+  for (const [i, entry] of list.entries()) {
+    const at = `${label}: blocked_commands ${i + 1}`
+    if (!isMap(entry)) { errors.push(`${at}: must be a map`); continue }
+    for (const key of Object.keys(entry)) if (!BLOCKED_COMMANDS_KEYS.includes(key)) errors.push(`${at}: unknown key "${key}"`)
+    if (typeof entry.id !== 'string' || !entry.id.trim()) errors.push(`${at}: id must be a non-empty string`)
+    else if (ids.has(entry.id)) errors.push(`${at}: duplicate id "${entry.id}"`)
+    ids.add(entry.id)
+    const { commands } = entry
+    // Brackets and commas would end a rule of Claude Code's own, which `never` writes.
+    if (!Array.isArray(commands) || !commands.length || !commands.every((c) => typeof c === 'string' && c.trim() === c && c !== '' && !/[(),]/.test(c))) {
+      errors.push(`${at}: commands must be a non-empty list of commands, without brackets or commas`)
+    }
+    if (typeof entry.instead !== 'string' || !entry.instead.trim()) errors.push(`${at}: instead must say what to do instead`)
+    for (const key of ['unless_files', 'never']) if (entry[key] !== undefined && typeof entry[key] !== 'boolean') errors.push(`${at}: ${key} must be true or false`)
+    if (entry.unless_files === true && entry.never === true) errors.push(`${at}: never has no exception, so it can't have unless_files`)
   }
 }
 
@@ -705,6 +782,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
       // A list read again comes from running its node once more, which a for-each can't do.
       const source = typeof node.for_each === 'string' ? (doc.nodes as Raw[]).find((other) => other.id === readReferences(node.for_each as string)[0]?.[0]) : undefined
       if (node.reread === true && source !== undefined && 'nodes' in source) errors.push(`${label}: reread needs for_each to name a node's output, not a for-each's`)
+      check(node.list_version, label, RUN_FIELDS, earlier)
       check(node.item_branch, label, RUN_FIELDS, earlier, node.id as string)
       const inner = new Set(earlier)
       for (const child of flattenLockBlocks(node.nodes as Raw[])) {

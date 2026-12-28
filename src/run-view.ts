@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
-import { buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import { buildAnswerPath, buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
 import { buildTestReportView, findGapMismatch, type FindGap, type GapLink, type MismatchRef, type ViewTestReport } from './test-report-view.ts'
 import { BOX, buildPhases, GAP, type ViewPhase } from './phase-view.ts'
 import type { TestReport, TestReportSoFar } from './tester.ts'
@@ -64,6 +64,49 @@ export function describeOpenQuestions(questions: OpenQuestion[]): string {
   return ['Needs you: ' + (questions.length === 1 ? 'a question' : `${questions.length} questions`), ...labels].join(', ')
 }
 
+/** The open questions of a run whose answer is saved, while its session hasn't taken the answer up yet. */
+export interface TakingUp {
+  /** The nodes that asked, each as `<item>/<node>`. */
+  nodes: Set<string>
+  /** Why the run couldn't be continued with them, in one sentence; null while it is being continued. */
+  problem: string | null
+  /** Whether they wait because the user, or a usage limit, stopped the run. */
+  isStopped: boolean
+}
+
+/**
+ * The run's open questions: those still to answer, and those answered whose session goes on next.
+ * `failure` is why the helper couldn't continue the run with its answers, if it tried.
+ */
+export function readQuestionProgress({ runHome, state }: StoredRun, failure: string | null): { questions: OpenQuestion[], takingUp: TakingUp } {
+  const open = readOpenQuestions(runHome, state)
+  const answered = open.filter((q) => existsSync(buildAnswerPath(runHome, q.id)))
+  const isCrashed = state.status === 'stopped' && state.reason === 'crashed'
+  const problem = !answered.length || state.status === 'running' ? null
+    : isCrashed ? 'The run stopped unexpectedly.'
+    : state.status === 'waiting' && state.reason === 'needs-you' ? 'Another part of this run failed. Try again goes on with your answer, and tries that part once more.'
+    : failure
+  return {
+    questions: open.filter((q) => !answered.includes(q)),
+    takingUp: { nodes: new Set(answered.map((q) => `${q.item}/${q.node}`)), problem, isStopped: state.status === 'stopped' && !isCrashed },
+  }
+}
+
+/**
+ * One item of a growing list, such as a ticket of a map, as a line of the ticket list: whether its session
+ * is at work, asks you, or is settled. `stuck`: its answer is saved, but the run couldn't go on with it.
+ */
+export interface ViewTicket {
+  id: string, title: string
+  state: 'ready' | 'working' | 'stuck' | 'waiting' | 'gaveUp' | 'stopped' | 'done'
+  /** How it is doing, in words. */
+  line: string
+  /** Its questions to answer, by their ids: they are shown and sent without those of the other tickets. */
+  questions: string[]
+  /** The for-each it is an item of. */
+  block: string
+}
+
 export interface RunView {
   type: 'run'
   repo: string
@@ -79,6 +122,10 @@ export interface RunView {
   currentPhase: number
   /** The questions the run asks you and that you haven't answered yet. */
   questions: OpenQuestion[]
+  /** Why the run couldn't go on with an answer you sent, in one sentence; it goes away once it is continued. */
+  continueProblem: string | null
+  /** The items of the growing list the run is in, such as a map's tickets; none once it is through them. */
+  tickets: ViewTicket[]
 }
 
 /** The changes for your gaps: every decision and how far it is. */
@@ -99,7 +146,13 @@ function readFlowNodes(runHome: string): TopLevelNode[] {
   return loaded.ok ? loaded.flow.nodes : []
 }
 
-function toViewStatus(node: NodeState): ViewStatus {
+/** How an answered question looks until its session goes on. */
+function toTakingUpStatus({ problem, isStopped }: TakingUp): ViewStatus {
+  return problem !== null ? 'asking' : isStopped ? 'interrupted' : 'running'
+}
+
+function toViewStatus(node: NodeState, takingUp?: TakingUp, key = ''): ViewStatus {
+  if (node.status === 'asking' && takingUp?.nodes.has(key)) return toTakingUpStatus(takingUp)
   return node.status === 'failed' ? 'gaveUp' : node.status
 }
 
@@ -123,25 +176,45 @@ export function describeWork({ runHome, state }: StoredRun): string {
   return names.length ? `Working on ${joinNames(names)}` : 'Working'
 }
 
-function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[]): { sentence: string, detail: string } {
+/** An item that gave up itself; `key` tells it from an item with the same id in another for-each. */
+export interface GivenUp { key: string, title: string }
+
+/** The items that gave up, in every for-each; not those that only wait for one of them. */
+export function listGivenUp(state: RunState): GivenUp[] {
+  return Object.entries(state.nodes).flatMap(([node, { items = {} }]) => Object.keys(items)
+    .filter((id) => items[id].status === 'quarantined' && !isHeldBack(id, items))
+    .map((id) => ({ key: `${node}/${id}`, title: titleOf(id, items) })))
+}
+
+/** Whether a for-each still has items to do: the parts that go on while one that gave up waits for you. */
+const isStillBuilding = (state: RunState): boolean => Object.values(state.nodes)
+  .some((n) => n.status === 'running' && Object.values(n.items ?? {}).some((i) => i.status === 'running' || i.status === 'pending'))
+
+/** What a live run says as soon as an item gives up: which one, and that others are still being built, if any are. */
+export function describeGivenUp(state: RunState, givenUp: GivenUp[]): string {
+  return `Needs you: ${givenUp.map((g) => g.title).join(', ')} gave up${isStillBuilding(state) ? ', other parts are still being built' : ''}`
+}
+
+function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string, ItemState> | undefined, questions: OpenQuestion[], takingUp: TakingUp): { sentence: string, detail: string } {
   const all = Object.entries(items ?? {})
   const done = all.filter(([, i]) => i.status === 'done').length
   const held = all.filter(([id]) => isHeldBack(id, items!)).length
-  const gaveUp = all.filter(([id, i]) => i.status === 'quarantined' && !isHeldBack(id, items!)).map(([id]) => id)
+  const gaveUp = listGivenUp(state).map((g) => g.title)
+  const heldBack = held === 0 ? '' : ` ${held} more ${held === 1 ? 'is' : 'are'} held back by ${gaveUp.length === 1 ? 'it' : 'them'}.`
   const doneOfAll = `${done} of ${all.length} done.`
   const label = (id: string): string => flow.find((n) => n.id === id)?.label ?? id
   if (state.status === 'finished') {
     return { sentence: 'Finished.', detail: all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
   }
+  if (takingUp.problem !== null) return { sentence: 'Needs you: the run couldn\'t go on with your answer.', detail: `Your answer is saved. ${takingUp.problem}` }
   // An open question needs you, also while the rest of the run is still working.
   if (questions.length && (state.status === 'waiting' || state.status === 'running')) {
     return { sentence: `${describeOpenQuestions(questions)}.`, detail: state.status === 'running' ? 'The rest keeps going.' : 'Nothing else can run until you answer.' }
   }
+  if (state.status === 'waiting' && takingUp.nodes.size) return { sentence: 'Continuing with your answer.', detail: 'Nothing needs you.' }
   if (state.status === 'waiting') {
     if (gaveUp.length) {
-      const heldBack = held === 0 ? '' : ` ${held} more ${held === 1 ? 'is' : 'are'} held back by ${gaveUp.length === 1 ? 'it' : 'them'}.`
-      const names = gaveUp.map((id) => titleOf(id, items!)).join(', ')
-      return { sentence: `Needs you: ${names} gave up.`, detail: `${doneOfAll}${heldBack} Nothing else can run.` }
+      return { sentence: `Needs you: ${gaveUp.join(', ')} gave up.`, detail: `${doneOfAll}${heldBack} Nothing else can run.` }
     }
     const failed = Object.entries(state.nodes).filter(([, n]) => n.status === 'failed' && n.items === undefined).map(([id]) => label(id))
     return { sentence: `Needs you: ${failed.join(', ') || 'the run is waiting'}${failed.length ? ' failed' : ''}.`, detail: 'Nothing else can run.' }
@@ -153,24 +226,27 @@ function describeRun(state: RunState, flow: TopLevelNode[], items: Record<string
     if (state.reason === 'pr-closed') return { sentence: 'Stopped: the pull request was closed on GitHub.', detail: 'Nothing was deleted. Continue it to ask about the merge again.' }
     return { sentence: 'Stopped by you.', detail: 'Nothing needs you.' }
   }
+  // An item that gave up needs you at once, but a live run can't be continued yet.
+  if (gaveUp.length) {
+    const rest = isStillBuilding(state) ? ' The rest is still being built.' : ''
+    return { sentence: `Needs you: ${gaveUp.join(', ')} gave up.`, detail: `${doneOfAll}${heldBack}${rest} Once the run waits, Continue tries again.` }
+  }
   const atWork = flow.filter((n) => !('for_each' in n) && state.nodes[n.id]?.status === 'running')
   const running = listNames(flow, atWork)
   if (atWork.length && !running.length) return { sentence: 'Getting the next step ready.', detail: 'Nothing needs you.' }
   if (running.length || items === undefined) {
     return { sentence: running.length ? `Working on ${joinNames(running)}.` : 'Working.', detail: all.length && done === all.length ? `All ${all.length} items are done. Nothing needs you.` : 'Nothing needs you.' }
   }
-  if (gaveUp.length) {
-    return { sentence: `${gaveUp.map((id) => titleOf(id, items)).join(', ')} gave up. The rest keeps going.`, detail: `${doneOfAll} It will need you once the run waits.` }
-  }
   const inProgress = all.filter(([, i]) => i.status === 'running').length
   return { sentence: `${inProgress} ${inProgress === 1 ? 'item' : 'items'} in progress.`, detail: `${doneOfAll} Nothing needs you.` }
 }
 
-function toItemStatus(id: string, items: Record<string, ItemState>): ViewStatus {
+function toItemStatus(id: string, items: Record<string, ItemState>, takingUp?: TakingUp): ViewStatus {
   const item = items[id]
   if (isHeldBack(id, items)) return 'held'
   if (item.status === 'quarantined') return 'gaveUp'
-  if (Object.values(item.nodes).some((n) => n.status === 'asking')) return 'asking'
+  const asking = Object.entries(item.nodes).filter(([, n]) => n.status === 'asking')
+  if (asking.length) return takingUp !== undefined && asking.every(([node]) => takingUp.nodes.has(`${id}/${node}`)) ? toTakingUpStatus(takingUp) : 'asking'
   return item.status
 }
 
@@ -189,7 +265,7 @@ function isHeldBack(id: string, items: Record<string, ItemState>): boolean {
  * Each item in the column after its deepest dependency. Within a column, items are ordered by
  * where their dependencies are, and every column is centred on the tallest.
  */
-function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, events: ParsedRunEvent[], isPlumbingHidden = false): ViewGraph {
+function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, events: ParsedRunEvent[], isPlumbingHidden = false, takingUp?: TakingUp): ViewGraph {
   const ids = Object.keys(items)
   const depth = new Map<string, number>()
   const findDepth = (id: string): number => {
@@ -216,12 +292,13 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
   })
   const viewItems = ids.map((id): ViewItem => {
     const item = items[id]
-    const status = toItemStatus(id, items)
+    const status = toItemStatus(id, items, takingUp)
+    const isTakenUp = Object.entries(item.nodes).some(([node, n]) => n.status === 'asking' && takingUp?.nodes.has(`${id}/${node}`))
     const isShown = (node: { id: string, label?: string }): boolean => !isPlumbingHidden || node.label !== undefined || item.nodes[node.id]?.status === 'failed'
     const nodes = listSections(block.nodes).filter(({ node }) => isShown(node)).map(({ node }): ViewItemNode => {
       const nodeState = item.nodes[node.id] ?? { status: 'pending', runs: 0 }
       return {
-        id: node.id, label: node.label ?? node.id, status: toViewStatus(nodeState), runs: nodeState.runs,
+        id: node.id, label: node.label ?? node.id, status: toViewStatus(nodeState, takingUp, `${id}/${node.id}`), runs: nodeState.runs,
         time: nodeState.runs ? formatDuration(sumRunTime(events, id, node.id, nodeState)) : '',
         logs: listLogFolders(runHome, id, node.id, nodeState.runs),
       }
@@ -230,7 +307,10 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
     const waitsFor = item.dependsOn.filter((d) => items[d] !== undefined && items[d].status !== 'done')
     const current = nodes.find((n) => item.nodes[n.id]?.status === 'running' || item.nodes[n.id]?.status === 'interrupted')
     const failed = nodes.find((n) => n.status === 'gaveUp')
-    const now = status === 'running' ? current?.label ?? ''
+    const now = isTakenUp && status === 'running' ? 'Continuing…'
+      : isTakenUp && status === 'interrupted' ? 'answered'
+      : isTakenUp && takingUp!.problem !== null && status === 'asking' ? 'couldn\'t go on'
+      : status === 'running' ? current?.label ?? ''
       : status === 'asking' ? 'needs your answer'
       : status === 'gaveUp' ? (failed ? `gave up at ${failed.label}` : 'gave up')
       : status === 'held' ? `held back by ${waitsFor.map((d) => titleOf(d, items)).join(', ')}`
@@ -360,14 +440,14 @@ function listLogFolders(runHome: string, item: string, node: string, runs: numbe
 }
 
 /**
- * Whether the run waits for you inside a growing list whose next item you choose, such as a map of
- * planning sessions: then what changed in the list since it was last read shows only once it is read
- * again. Not while an item of it was given up: continuing the run would start that item again.
+ * The growing list the run waits for you in, such as a map's tickets, when it says how to look cheaply
+ * whether it changed (`list_version`): what changed in it shows only once it is read again. Null while an
+ * item of it was given up: continuing the run would start that item again.
  */
-export function isWaitingInGrowingList({ runHome, state }: StoredRun): boolean {
-  if (state.status !== 'waiting' || state.reason !== 'question') return false
-  return readFlowNodes(runHome).some((n) => 'for_each' in n && n.reread === true && n.choose_next === true && state.nodes[n.id]?.status === 'asking'
-    && !Object.values(state.nodes[n.id].items ?? {}).some((item) => item.status === 'quarantined'))
+export function findWaitingList({ runHome, state }: StoredRun): ForEachBlock & { list_version: string } | null {
+  if (state.status !== 'waiting' || state.reason !== 'question') return null
+  return readFlowNodes(runHome).find((n): n is ForEachBlock & { list_version: string } => 'for_each' in n && n.reread === true && n.list_version !== undefined
+    && state.nodes[n.id]?.status === 'asking' && !Object.values(state.nodes[n.id].items ?? {}).some((item) => item.status === 'quarantined')) ?? null
 }
 
 /** The for-each the sentence is about: the one at work, else the last one that has items, else the first. */
@@ -426,7 +506,29 @@ function describeChanges({ decisions, done, total }: ViewChanges, step: ViewNode
   return { sentence: total === 0 ? 'Making your changes.' : `Making your changes: ${done} of ${total} done.`, detail: `${now === undefined ? '' : `Now: ${now.title}.`}${time} ${later}`.trim() }
 }
 
-export function buildRunView(repo: string, { runHome, state }: StoredRun, needsYou: boolean): RunView {
+/** The growing list the run is in, item by item; empty when it is in none. */
+function listTickets(flow: TopLevelNode[], state: RunState, graphs: Map<string, ViewGraph>, questions: OpenQuestion[], takingUp: TakingUp): ViewTicket[] {
+  const block = flow.find((n) => 'for_each' in n && n.reread === true && state.nodes[n.id]?.items !== undefined && state.nodes[n.id].status !== 'done')
+  return (graphs.get(block?.id ?? '')?.items ?? []).map((item): ViewTicket => {
+    const own = questions.filter((q) => q.item === item.id)
+    const count = own.reduce((sum, q) => sum + q.questions.length, 0)
+    const [ticketState, line] = ((): [ViewTicket['state'], string] => {
+      switch (item.status) {
+        case 'asking': return own.length ? ['ready', `Ready for you · ${count === 1 ? '1 question' : `${count} questions`}`] : ['stuck', takingUp.problem ?? 'Needs you']
+        case 'running': return ['working', item.now === 'Continuing…' ? item.now : 'Working']
+        case 'done': return ['done', item.decided ?? 'Done']
+        case 'gaveUp': return ['gaveUp', item.now]
+        case 'interrupted': return ['stopped', item.now === 'answered' ? 'Answered; goes on once the run is continued' : 'Stopped']
+        case 'held': return ['waiting', item.now]
+        default: return ['waiting', item.waitsFor.length ? `Waits for ${item.waitsFor.join(', ')}` : 'Not started yet']
+      }
+    })()
+    return { id: item.id, title: item.title, state: ticketState, line, questions: own.map((q) => q.id), block: block!.id }
+  })
+}
+
+export function buildRunView(repo: string, run: StoredRun, needsYou: boolean, continueFailure: string | null = null): RunView {
+  const { runHome, state } = run
   const flow = readFlowNodes(runHome)
   const events = readEvents(runHome)
   const gaps = readGaps(flow, state, runHome)
@@ -435,6 +537,7 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
     return gap === undefined ? null : { question: gap.question, index: gap.index, number: gap.number, title: gap.title }
   }
   const made = readChanges(flow, state, runHome)
+  const { questions: unanswered, takingUp } = readQuestionProgress(run, continueFailure)
   const nodes = flow.map((node): ViewNode => {
     const nodeState = state.nodes[node.id] ?? { status: 'pending', runs: 0 }
     const items = Object.values(nodeState.items ?? {})
@@ -442,7 +545,9 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
     return {
       id: node.id,
       label: node.label ?? node.id,
-      status: toViewStatus(nodeState),
+      // A for-each asks while one of its items does: once every one of them is answered, it goes on too.
+      status: isForEach && nodeState.status === 'asking' && takingUp.nodes.size && !unanswered.some((q) => q.node === node.id || nodeState.items?.[q.item] !== undefined)
+        ? toTakingUpStatus(takingUp) : toViewStatus(nodeState, takingUp, `${RUN_ITEM}/${node.id}`),
       description: node.description ?? null,
       items: isForEach ? { done: items.filter((i) => i.status === 'done').length, total: items.length } : null,
       output: isForEach ? null : nodeState.output ?? null,
@@ -458,13 +563,13 @@ export function buildRunView(repo: string, { runHome, state }: StoredRun, needsY
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graphs = new Map(flow.flatMap((node): [string, ViewGraph][] => {
     const own = state.nodes[node.id]?.items
-    return 'for_each' in node && own !== undefined ? [[node.id, layOutGraph(node, own, runHome, events, flow.some((n) => n.phase !== undefined))]] : []
+    return 'for_each' in node && own !== undefined ? [[node.id, layOutGraph(node, own, runHome, events, flow.some((n) => n.phase !== undefined), takingUp)]] : []
   }))
   const reports = readFinishedTestReports(flow, state)
-  const questions = readOpenQuestions(runHome, state).map(addPlanGraph).map((q) => addGapMismatches(q, reports))
+  const questions = unanswered.map(addPlanGraph).map((q) => addGapMismatches(q, reports))
   // While the changes are made and checked, nothing needs you until they are ready to merge.
   const atWork = state.status !== 'running' || questions.length ? [] : made?.until.filter((n) => state.nodes[n.id]?.status === 'running') ?? []
-  const described = made === null || !atWork.length ? describeRun(state, flow, items, questions)
+  const described = made === null || !atWork.length ? describeRun(state, flow, items, questions, takingUp)
     : describeChanges(made.changes, nodes.find((n) => atWork.some((w) => w.id === n.id && w.label !== undefined)))
-  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions }
+  return { type: 'run', repo, id: state.id, ...described, needsYou, nodes, ...buildPhases(flow, nodes, graphs), questions, continueProblem: takingUp.problem, tickets: listTickets(flow, state, graphs, questions, takingUp) }
 }

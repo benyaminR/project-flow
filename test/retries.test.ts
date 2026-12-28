@@ -266,5 +266,5 @@ nodes:
   assert.equal(s.nodes.units.items.a.status, 'quarantined')
   assert.equal(s.nodes.note.runs, 1)
   assert.match(repo.git('show', 'pf/hello:notes.txt'), /^noted: /)
-  assert.equal(s.nodes.after.status, 'skipped', 'the failure still counts')
+  assert.equal(s.nodes.after.status, 'pending', 'the failure still counts')
 })

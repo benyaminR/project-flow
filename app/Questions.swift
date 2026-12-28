@@ -1,6 +1,6 @@
 // The questions a run asks you, one at a time in a sheet over its graph: each with its options and
 // attachments, answered by picking or in your own words, and sent together. Nothing is sent until you
-// press Send, so an answer can change until then.
+// press Send, so an answer can change until then. The sheet goes once the helper says the answers are saved.
 import AppKit
 import SwiftUI
 
@@ -134,13 +134,17 @@ struct RoundDraft: Equatable {
 
 extension String { var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
-/** Every open question of the run, one at a time, centred over the graph. Rounds of several parts of the work share the sheet. */
+/** Open questions of the run, one at a time, centred over the graph: those of one ticket, or all others together. */
 struct QuestionSheet: View {
   let helper: Helper; let repo, run: String; let open: [OpenQuestion]
   /** The part of the work each round is about, by its id; none for a question of the whole run. */
   let parts: [String: String]
   @Binding var rounds: [String: RoundDraft]
   let close: () -> Void
+  /** Whether the helper still has to say that the answers are saved; until then nothing can change or be sent again. */
+  private var isSending: Bool { open.contains { helper.isSending(repo: repo, run: run, question: $0.id) } }
+  /** Why an answer of this sheet was refused; the sheet stays, with the answers in it. */
+  private var refusal: String? { helper.answerErrors.flatMap { refused in open.contains { $0.id == refused.question } ? refused.errors.joined(separator: "\n") : nil } }
   @State private var at = 0; @State private var changing: Int?; @State private var tallest = CGSize.zero
   @FocusState private var isWriting: Bool
 
@@ -151,12 +155,12 @@ struct QuestionSheet: View {
   var body: some View {
     GeometryReader { room in
       ZStack {
-        Rectangle().fill(.black.opacity(0.35)).contentShape(.rect).onTapGesture(perform: close).accessibilityHidden(true)
+        Rectangle().fill(.black.opacity(0.35)).contentShape(.rect).onTapGesture(perform: leave).accessibilityHidden(true)
         if let page = pages.indices.contains(at) ? pages[at] : pages.last {
           VStack(alignment: .leading, spacing: 0) {
             header(page).padding(.horizontal, 30).padding(.top, 24)
             ScrollView {
-              content(page).padding(.horizontal, 30).padding(.vertical, 16)
+              content(page).disabled(isSending).padding(.horizontal, 30).padding(.vertical, 16)
                 // The sheet never shrinks between questions, so that its buttons stay where they are.
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { tallest = .init(width: $0.width, height: $0.width == tallest.width ? max(tallest.height, $0.height) : $0.height) }
             }.frame(height: min(tallest.height, max(120, room.size.height - 210))).scrollBounceBehavior(.basedOnSize)
@@ -169,7 +173,8 @@ struct QuestionSheet: View {
         }
       }
     }
-    .onExitCommand(perform: close)
+    .onExitCommand(perform: leave)
+    .onChange(of: isSending) { if !isSending && refusal == nil { close() } }
     .onChange(of: pages.count) { at = min(at, max(0, pages.count - 1)) }
   }
 
@@ -178,7 +183,7 @@ struct QuestionSheet: View {
       HStack {
         Text([pages.count > 1 ? "Question \(min(at, pages.count - 1) + 1) of \(pages.count)" : page.open.label, parts[page.open.id]].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
         Spacer()
-        Button("Look at the graph", action: close).buttonStyle(.link)
+        Button("Look at the graph", action: leave).buttonStyle(.link).disabled(isSending)
       }
       if pages.count > 1 {
         HStack(spacing: 6) {
@@ -224,7 +229,6 @@ struct QuestionSheet: View {
       if !round.wrappedValue.files.isEmpty {
         FlowRow { ForEach(round.wrappedValue.files, id: \.self) { f in Button(f.lastPathComponent, systemImage: "xmark.circle") { round.wrappedValue.files.removeAll { $0 == f } }.help("Remove") } }
       }
-      if let refused = helper.answerErrors, open.contains(where: { $0.id == refused.question }) { Text(refused.errors.joined(separator: "\n")).foregroundStyle(.orange) }
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
 
@@ -254,6 +258,14 @@ struct QuestionSheet: View {
   }
 
   private func footer(_ page: Page) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      // Beside the button, whichever question is shown.
+      if let refusal, !isSending { Text(refusal).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+      buttons(page).disabled(isSending)
+    }
+  }
+
+  private func buttons(_ page: Page) -> some View {
     HStack {
       if page.open.isRound == true { Button("Attach a file", systemImage: "paperclip") { attach(to: page.open) }.labelStyle(.iconOnly).help("Attach a file to your answers") }
       if at > 0 { Button("Back") { go(to: at - 1) } }
@@ -265,7 +277,7 @@ struct QuestionSheet: View {
       if at < pages.count - 1 && !isComplete {
         Button("Next") { go(to: at + 1) }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isAnswered(page))
       } else {
-        Button(pages.count > 1 ? "Send all \(pages.count) answers" : "Send", action: send).keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete)
+        Button(isSending ? "Sending…" : pages.count > 1 ? "Send all \(pages.count) answers" : "Send", action: send).keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).disabled(!isComplete)
       }
     }.controlSize(.large)
   }
@@ -304,6 +316,9 @@ struct QuestionSheet: View {
   }
   private var isComplete: Bool { pages.allSatisfy(isAnswered) }
 
+  /** Closes the sheet, but not while its answers are being sent: a refusal would go unseen. */
+  private func leave() { if !isSending { close() } }
+
   private func go(to page: Int) { isWriting = false; changing = nil; at = page }
 
   /** Takes the recommendation for every question you haven't answered, and shows the last one; you send them yourself. */
@@ -320,8 +335,9 @@ struct QuestionSheet: View {
     if panel.runModal() == .OK { var round = round(of: open); round.files += panel.urls.filter { !round.files.contains($0) }; rounds[open.id] = round }
   }
 
-  /** Sends every round's answers; the run takes each up by itself, and the sheet goes once none is open. */
+  /** Sends every round's answers; the run takes each up by itself, and the sheet goes once the helper saved them. */
   private func send() {
+    if isSending { return }
     for o in open {
       let round = round(of: o)
       let answers: [Any] = zip(round.drafts, o.questions).map { d, q in

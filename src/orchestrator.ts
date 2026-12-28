@@ -7,13 +7,14 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, readGate, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
+import { listBlockedCommands } from './blocked-commands.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
 import { readLastLines } from './shell.ts'
 import { buildChecklistGaps, buildPrTarget, keepChecklist, readPrUrl, type ChecklistGap } from './checklist.ts'
 import { MAX_QUESTION_CORRECTIONS, buildCorrection, isKeptInRunHome, readQuestions, readTurn, type QuestionsRead, type TurnRead } from './questions.ts'
-import { buildAnswerPath, buildDraftPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
+import { buildAnswerPath, buildDraftPath, buildListVersionPath, buildQuestionPath, DryRunStore, listOpenQuestions, RUN_ITEM, RunStore, type ListVersion, type OpenQuestion, type Store, type AgentRound, type ItemState, type NodeState, type RunState, type SentBack, STATE_VERSION } from './store.ts'
 import { isAlive, killStrays, readRunClaimPid, readRunProcesses, releaseRunClaim, Supervisor, claimRun, type CommandResult } from './supervisor.ts'
 import { readReferences, render, Stub, type RenderResult } from './template.ts'
 import { formatDuration, formatTraceLine, type TraceTag } from './views.ts'
@@ -233,8 +234,6 @@ async function drive(
   const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state, runHome) }
 
   try {
-    /** Set once a for-each fails: later top-level nodes are skipped unless they set continue_on_error. */
-    let forEachFailure: string | undefined
     /** Runs one top-level node that is no for-each. */
     const runTopLevelNode = (node: FlowNode, caller = topLevel): ReturnType<typeof runNode> => {
       const forEachesOverNode = flow.nodes.filter((b): b is ForEachBlock => 'for_each' in b && readReferences(b.for_each)[0][0] === node.id)
@@ -248,17 +247,17 @@ async function drive(
         return undefined
       })
     }
+    const hasQuarantinedItems = (node: TopLevelNode): boolean => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined')
     const resumeIndex = findResumeIndex(flow.nodes, state.nodes)
+    // An older version ran or skipped the nodes after a failed for-each: they are still to do.
+    const first = flow.nodes.at(resumeIndex)
+    if (first !== undefined && 'for_each' in first && !first.continue_on_error) {
+      for (const node of flow.nodes.slice(resumeIndex + 1)) state.nodes[node.id].status = 'pending'
+    }
     for (let i = resumeIndex; i < flow.nodes.length; i++) {
       const node = flow.nodes[i]
       const stopped = finishIfStopping()
       if (stopped) return stopped
-      if (forEachFailure !== undefined && !node.continue_on_error) {
-        state.nodes[node.id].status = 'skipped'
-        store.appendEvent({ item: RUN_ITEM, node: node.id, n: state.nodes[node.id].runs + 1, mark: 'skip', text: forEachFailure })
-        store.writeState(state)
-        continue
-      }
       if ('for_each' in node) {
         const isDone = await runForEach(run, node)
         const stopped = finishIfStopping()
@@ -267,7 +266,9 @@ async function drive(
         if (!isDone && !node.continue_on_error) {
           const failure = state.nodes[node.id].failure ?? `${node.id} failed`
           if (await runHandlers(run, node, topLevel, failure) === 'interrupted') return finishIfStopping() ?? stop()
-          forEachFailure = `${node.id} failed`
+          // No later node works on what is incomplete, whatever its continue_on_error: that covers its own
+          // failure only. They stay pending, so that a resume runs them once every item is done.
+          return waitForUser(`${node.id} failed${hasQuarantinedItems(node) ? ', items are quarantined' : ''}`)
         }
         continue
       }
@@ -302,10 +303,9 @@ async function drive(
       }
     }
     // A for-each with continue_on_error lets later nodes run, but its quarantined items still need a human.
-    const forEachesWithQuarantine = flow.nodes.filter((node) => Object.values(state.nodes[node.id].items ?? {}).some((i) => i.status === 'quarantined'))
-    if (forEachFailure !== undefined || forEachesWithQuarantine.length) {
-      const why = forEachFailure ?? forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')
-      return waitForUser(`${why}, items are quarantined`)
+    const forEachesWithQuarantine = flow.nodes.filter(hasQuarantinedItems)
+    if (forEachesWithQuarantine.length) {
+      return waitForUser(`${forEachesWithQuarantine.map((node) => `${node.id} failed`).join(', ')}, items are quarantined`)
     }
     state.status = 'finished'
     store.appendEvent({ item: RUN_ITEM, mark: 'ok', text: `run finished in ${formatDuration(Date.now() - started)}` })
@@ -498,6 +498,10 @@ export interface Caller {
   isTogether?: boolean
   /** Called when the item starts and stops waiting for an answer: while it waits, it gives up its place. */
   onAsking?: (isAsking: boolean) => void
+  /** Whether an item whose answer is in may go on: only once it has a place among the items at work. */
+  hasPlace?: () => boolean
+  /** Whether the list, read again, says the item is done: what it asks needs no answer any more. */
+  isSettled?: () => boolean
 }
 
 /**
@@ -649,6 +653,8 @@ async function runNode(
         onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
         signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
         supervisor, item, node: node.id, writesQuestions: node.writes_questions, canAsk: node.can_ask, continuedSessionId,
+        blockedCommands: listBlockedCommands(flow.defaults, node),
+        onCommandRefused: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
       })
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
       return result
@@ -1045,16 +1051,21 @@ function writeQuestion(run: RunContext, id: string, asked: Omit<OpenQuestion, 'i
 
 /**
  * Waits for the answer to the question `id` in the run home while the caller lets it: an item waits
- * while other items still work, a top-level node never does. Null while it is still open.
+ * while other items still work, a top-level node never does. Null while it is still open, and when the
+ * item no longer needs it.
  */
 async function awaitAnswer(run: RunContext, caller: Caller, id: string, questions: Question[], decidedCount = 0): Promise<Exclude<AnswerRead, null> | null> {
   caller.onAsking?.(true)
   try {
     for (;;) {
       const answer = readAnswer(run.runHome, id, questions, decidedCount)
-      if (answer !== null) return answer
+      if (answer !== null && caller.hasPlace?.() !== false) return answer
+      if (caller.isSettled?.()) return null
       if (caller.runWaits === undefined || caller.runWaits.aborted || isStopping(run) || caller.deadline?.aborted) return null
       await new Promise((r) => setTimeout(r, ANSWER_POLL_MS))
+      // An answer that comes just as the run decides to wait is left to the resume: taken here, this item
+      // would work alone, with every other answer and every ready item held back until it ended.
+      if (caller.runWaits.aborted) return null
     }
   } finally {
     caller.onAsking?.(false)
@@ -1727,8 +1738,6 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const isResuming = run.resumingForEaches.delete(block.id)
   const items: Record<string, ItemState> = isResuming ? blockState.items! : {}
   blockState.items = items
-  // A question which item comes next belongs to the list it was asked about.
-  if (!isResuming) delete blockState.isAskingNext
   if (isResuming) {
     for (const item of Object.values(items)) {
       for (const node of flattenLockBlocks(block.nodes)) item.nodes[node.id] ??= { status: 'pending', runs: 0 }
@@ -1803,22 +1812,44 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   const isReread = block.reread === true && !run.isDryRun && source !== undefined && !('for_each' in source)
   /** How many items ended, done or given up, since the list was last read. */
   let endedSinceRead = 0
+  /** The items the list said were done when it was last read again. */
+  let settled = new Set<string>()
+  /**
+   * Keeps the list's version from just before it is read, for the helper: while the run waits, another one
+   * means that the list changed since. One that can't be read is left for the helper to note.
+   */
+  const noteListVersion = async (): Promise<void> => {
+    if (block.list_version === undefined || run.isDryRun) return
+    const command = render(block.list_version, buildTemplateScope(state, runHome))
+    const printed = command.ok ? await run.supervisor.run(command.text, { cwd: state.worktree, item: RUN_ITEM, node: block.id, timeoutMs: LIST_VERSION_MS }) : undefined
+    const version = printed?.exitCode === 0 ? printed.stdout.trim() : ''
+    if (version) writeFileSync(buildListVersionPath(runHome), JSON.stringify({ version } satisfies ListVersion) + '\n')
+    else rmSync(buildListVersionPath(runHome), { force: true })
+  }
   /** Runs the node that made the list once more and takes its list in; returns why it couldn't. */
   const rereadList = async (): Promise<string | undefined> => {
     endedSinceRead = 0
+    await noteListVersion()
     let fresh: Item[] = []
-    const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: state.nodes, scope: () => buildTemplateScope(state, runHome) }
+    // Read on a copy of the node's state: the sessions at work meanwhile still see what it last printed, and
+    // a read that fails or is stopped leaves that as it is, so that the next resume goes on from the items.
+    const known = state.nodes[source!.id]
+    const sourceState = { ...known }
+    const beside: RunState = { ...state, nodes: { ...state.nodes, [source!.id]: sourceState } }
+    const topLevel: Caller = { item: RUN_ITEM, worktree: state.worktree, nodes: beside.nodes, scope: () => buildTemplateScope(beside, runHome) }
     const outcome = await runNode(run, source as FlowNode, topLevel, () => {
-      const read = parseItemList(block, buildTemplateScope(state, runHome))
+      const read = parseItemList(block, buildTemplateScope(beside, runHome))
       if (!read.ok) return `for-each "${block.id}": ${read.error}`
       fresh = read.items
       return undefined
     })
     // Reading the list again is not work sent back: it costs the node none of its max_runs budget.
-    const sourceState = state.nodes[source!.id]
-    if (outcome !== 'interrupted') sourceState.unchargedRuns = (sourceState.unchargedRuns ?? 0) + 1
+    sourceState.unchargedRuns = (sourceState.unchargedRuns ?? 0) + 1
+    if (outcome === 'done') state.nodes[source!.id] = sourceState
+    else Object.assign(known, { runs: sourceState.runs, unchargedRuns: sourceState.unchargedRuns })
     if (outcome === 'interrupted') return undefined
     if (outcome !== 'done') return sourceState.failure ?? `${source!.id} ${outcome === 'skipped' ? 'was skipped' : 'failed'}`
+    settled = new Set(fresh.filter((listed) => listed.fields.done === true).map((listed) => listed.id))
     const freshIds = new Set(fresh.map((listed) => listed.id))
     const [added, dropped, changed]: string[][] = [[], [], []]
     for (const [id, item] of Object.entries(items)) {
@@ -1855,6 +1886,8 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     return undefined
   }
 
+  if (!isResuming) await noteListVersion()
+
   // An item stopped inside a locked section takes its lock back before any other item may enter,
   // and starts first, so it finishes the section before anything else waits on it.
   const holders = Object.entries(items).filter(([, item]) => item.status === 'pending' && item.heldLock !== undefined)
@@ -1879,10 +1912,13 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
   let timer = timeLeft === undefined ? undefined : setTimeout(() => deadline.abort(), timeLeft)
   /** The items waiting for an answer: each gives up its place while it waits. */
   const asking = new Set<string>()
+  /** Those of them whose answer is in, waiting for a place: they go on before another item starts. */
+  const answered = new Set<string>()
   const onAsking = (id: string, isAsking: boolean): void => {
     const wasAsking = asking.size > 0
     if (isAsking) asking.add(id)
     else asking.delete(id)
+    answered.delete(id)
     if (timeLeft === undefined || deadline.signal.aborted || wasAsking === asking.size > 0) return
     if (asking.size) {
       clearTimeout(timer)
@@ -1901,81 +1937,60 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
     const holder = awaited === undefined ? undefined : run.locks.get(awaited)?.holder
     return holder !== undefined && asking.has(holder)
   }
-  /**
-   * The item to start next, if any can start now: one that already started goes first, then the first
-   * ready one in the list. With choose_next, the user chooses among two or more ready items in a
-   * question; until it is answered, no other item starts.
-   */
+  const countWorking = (): number => running.size - [...running.keys()].filter(isAwaitingAnswer).length
+  const hasPlace = (id: string): boolean => {
+    if (countWorking() < concurrency) return true
+    answered.add(id)
+    return false
+  }
+  /** The item to start next, if any can start now: one that already started goes first, then the first ready one in the list. */
   const pickNext = (): string | undefined => {
     const ready = listInOrder().filter(([, item]) => item.status === 'pending' && item.dependsOn.every((d) => items[d].status === 'done')).map(([id]) => id)
-    const resumed = ready.find((id) => items[id].startSha !== undefined)
-    if (resumed !== undefined || !block.choose_next) return resumed ?? ready[0]
-    if (blockState.isAskingNext) {
-      const asked = `${RUN_ITEM}/${block.id}-${blockState.nextAsked}`
-      const { questions } = JSON.parse(readFileSync(buildQuestionPath(runHome, asked), 'utf8')) as { questions: Question[] }
-      const answer = readAnswer(runHome, asked, questions)
-      if (answer === null) {
-        const offered = ((questions[0].options ?? []) as { label: string }[]).map((o) => o.label)
-        if (JSON.stringify([...offered].sort()) === JSON.stringify([...ready].sort())) return undefined
-        // Unanswered while the list changed what is ready: it is asked again, with what is ready now.
-        delete blockState.isAskingNext
-      } else {
-        delete blockState.isAskingNext
-        const [first] = answer.ok ? answer.answers : []
-        const named = (Array.isArray(first) ? first : [first]).filter((id): id is string => typeof id === 'string' && items[id] !== undefined)
-        const chosen = named.find((id) => ready.includes(id))
-        if (chosen === undefined && named.length > 0) {
-          // The item chosen is no longer ready, as when the list changed since: it is asked again.
-          store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'start', text: `${named.join(', ')} no longer ready · asking again` })
-        } else {
-          // An answer that names no item, in the user's own words, takes the recommended one.
-          const next = chosen ?? ready[0]
-          if (next !== undefined) store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'ok', text: chosen === undefined ? `next · ${next}, as recommended` : `next · ${next}, as chosen` })
-          store.writeState(state)
-          return next
-        }
-      }
-    }
-    if (ready.length < 2) return ready[0]
-    const options = ready.map((id) => ({ label: id, ...typeof items[id].fields.title === 'string' && { explanation: items[id].fields.title as string } }))
-    const label = block.label ?? block.id
-    const question = { title: label, question: 'Which of these comes next?', options, recommended: ready[0], why: 'It comes first in the list.' }
-    if (run.isDryRun) {
-      run.printTrace(formatTraceLine('STUBBED', RUN_ITEM, block.id, `ask: ${question.question} ${ready.join(', ')} · taken as recommended ${ready[0]}`))
-      return ready[0]
-    }
-    blockState.nextAsked = (blockState.nextAsked ?? 0) + 1
-    writeQuestion(run, `${RUN_ITEM}/${block.id}-${blockState.nextAsked}`, { item: RUN_ITEM, node: block.id, label, isApproval: false, questions: [question] })
-    blockState.isAskingNext = true
-    store.appendEvent({ item: RUN_ITEM, node: block.id, n, mark: 'wait', text: `asking · which comes next · ${ready.join(', ')}` })
-    store.writeState(state)
-    return undefined
+    return ready.find((id) => items[id].startSha !== undefined) ?? ready[0]
   }
-  /** Why the list couldn't be read again: no more items start, and the for-each fails. A resumed run reads it again first. */
-  let rereadFailure = isResuming && isReread ? await rereadList() : undefined
+  /** Why the list couldn't be read again: no more items start, and the for-each fails. */
+  let rereadFailure: string | undefined
+  // A resumed run reads it again beside the items that had started, which the list keeps whatever it says: a
+  // session with an answer goes on at once, and a read that fails doesn't stop it. New items wait for the list.
+  let isListRead = !(isResuming && isReread)
+  let reading: Promise<void> | undefined = isListRead ? undefined : rereadList().then((failure) => {
+    isListRead = failure === undefined
+    reading = undefined
+  })
+  const pickStarted = (): string | undefined => listInOrder().find(([, item]) => item.status === 'pending' && item.startSha !== undefined && item.dependsOn.every((d) => items[d].status === 'done'))?.[0]
   try {
     for (;;) {
       // Each item that ends reads the list again before another starts, which may give the for-each more to run.
-      if (isReread && endedSinceRead > 0 && !isStopping(run) && !deadline.signal.aborted && rereadFailure === undefined) {
+      if (isReread && reading === undefined && endedSinceRead > 0 && !isStopping(run) && !deadline.signal.aborted && rereadFailure === undefined) {
         rereadFailure = await rereadList()
+        isListRead = rereadFailure === undefined
+        // One that ended meanwhile may have added to the list after it was read: before anything waits, it is read once more.
+        continue
       }
-      while (rereadFailure === undefined && running.size - [...running.keys()].filter(isAwaitingAnswer).length < concurrency && !isStopping(run) && !deadline.signal.aborted) {
-        const id = pickNext()
+      while (rereadFailure === undefined && countWorking() + answered.size < concurrency && !isStopping(run) && !deadline.signal.aborted) {
+        const id = isListRead ? pickNext() : pickStarted()
         if (id === undefined) break
         const item = items[id]
-        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, runWaits.signal, (isAsking) => onAsking(id, isAsking)).finally(() => {
+        running.set(id, runItem(run, block, id, item, quarantine, isStubbed, deadline.signal, {
+          runWaits: runWaits.signal, onAsking: (isAsking) => onAsking(id, isAsking), hasPlace: () => hasPlace(id), isSettled: () => settled.has(id),
+        }).finally(() => {
           running.delete(id)
           if (item.status === 'done' || item.status === 'quarantined') endedSinceRead += 1
         }))
       }
-      if (!running.size && !blockState.isAskingNext) break
-      if ([...running.keys()].every(isAwaitingAnswer)) {
+      if (reading === undefined && !running.size) {
+        if (isListRead || rereadFailure !== undefined || isStopping(run) || deadline.signal.aborted) break
+        // The read beside them failed, and what is left needs the list: it is read once more.
+        endedSinceRead += 1
+        continue
+      }
+      if (reading === undefined && !answered.size && ![...asking].some((id) => settled.has(id)) && [...running.keys()].every(isAwaitingAnswer)) {
         runWaits.abort()
         await Promise.all(running.values())
         break
       }
       // Looked at again now and then: an item that starts or stops asking moves nothing that is awaited here.
-      await Promise.race([...running.values(), new Promise((r) => setTimeout(r, ANSWER_POLL_MS))])
+      await Promise.race([...running.values(), ...reading === undefined ? [] : [reading], new Promise((r) => setTimeout(r, ANSWER_POLL_MS))])
     }
   } finally {
     clearTimeout(timer)
@@ -2014,9 +2029,10 @@ async function runForEach(run: RunContext, block: ForEachBlock): Promise<boolean
 /** Runs one item's whole body in its own worktree; a failing node quarantines the item. */
 async function runItem(
   run: RunContext, block: ForEachBlock, id: string, item: ItemState, quarantine: (id: string, reason: string) => void,
-  isStubItem = false, deadline?: AbortSignal, runWaits?: AbortSignal, onAsking?: (isAsking: boolean) => void,
+  isStubItem: boolean, deadline: AbortSignal, waiting: Pick<Caller, 'runWaits' | 'onAsking' | 'hasPlace' | 'isSettled'>,
 ): Promise<void> {
   const { repo, state, store } = run
+  const { runWaits } = waiting
   item.status = 'running'
   // A resumed item already has its worktree, where it left off.
   if (item.startSha === undefined) {
@@ -2043,8 +2059,7 @@ async function runItem(
     startSha: item.startSha,
     branch: item.branch,
     deadline,
-    runWaits,
-    onAsking,
+    ...waiting,
     scope: () => {
       const fields = { ...item.fields, branch: item.branch, worktree: item.worktree, start_sha: item.startSha }
       return { ...buildTemplateScope(state, run.runHome), ...buildNodeScope(item.nodes), item: isStubItem ? buildStubFields(fields) : fields }
@@ -2151,6 +2166,12 @@ async function runItem(
       // Nodes of a lock block run in the run worktree: they work on what was merged there.
       const at = section?.isBlock ? { ...caller, worktree: state.worktree, itemWorktree: caller.worktree } : caller
       const outcome = await runNode(run, node, at)
+      // Settled elsewhere, such as a ticket closed on GitHub: its question goes, and the rest of it isn't needed.
+      if (outcome === 'asking' && waiting.isSettled?.()) {
+        item.nodes[node.id].status = 'skipped'
+        store.appendEvent({ item: id, node: node.id, n: item.nodes[node.id].runs, mark: 'skip', text: 'no longer asking · the list says it is done' })
+        break
+      }
       if (outcome === 'interrupted' || outcome === 'asking') return
       // A node sent back to and passing on its next run no longer counts against the section.
       if (outcome === 'failed') held?.failedNodes.add(node.id)
@@ -2190,6 +2211,9 @@ async function runItem(
   store.appendEvent({ item: id, mark: 'ok', text: `item done · ${removed}` })
   store.writeState(state)
 }
+
+/** How long a for-each's `list_version` may take. */
+const LIST_VERSION_MS = 30_000
 
 const BUDGET_USED_UP = 'budget used up'
 
@@ -2303,7 +2327,7 @@ function buildNodeScope(nodes: Record<string, NodeState>): Record<string, unknow
 }
 
 /** What templates can see: inputs, the run, and the status and output of every node that has run. */
-function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
+export function buildTemplateScope(state: RunState, runHome: string): Record<string, unknown> {
   const scope = buildNodeScope(state.nodes)
   scope.inputs = state.inputs
   scope.flow = { dir: dirname(state.flowPath ?? '') }

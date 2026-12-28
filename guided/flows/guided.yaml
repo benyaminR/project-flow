@@ -2,8 +2,8 @@
 # and stops only where you have to decide something.
 #
 # Plan: without a spec, you choose to plan on a map or in plain grilling, with the AI's suggestion. On a
-# map, each ticket gets its own session, and you choose which comes next. Then the planning session asks you until nothing that changes the product is open, and fills in
-# what is missing: the spec, when you start without one, and its issues, with their dependencies. The
+# map, each ticket gets its own session, and every ticket that nothing blocks is settled at the same time.
+# Then the planning session asks you until nothing that changes the product is open, and fills in what is missing: the spec, when you start without one, and its issues, with their dependencies. The
 # spec and its issues are put on GitHub, and you approve the plan: start now, start later, or ask for
 # a change, also to an earlier answer. Nothing is built before that. Build: the latest main is brought in and the gates run, then each issue is
 # built test-first, checked, reviewed and merged into the run branch, one at a time. Then the names
@@ -22,9 +22,29 @@
 inputs:
   start: { type: string, description: "What do you want to build? An idea in your own words, a file, a link, or a map or spec issue: its link or its number" }
   design: { type: files, default: "", description: "How it should look: pictures, PDFs, web pages or links, one per line" }
+  lanes: { type: number, default: 3, description: "How many test paths are walked in the app at the same time, each on its own simulator: 1 to 5. Choose 4 or 5 only when the Mac is otherwise idle" }
 
 defaults:
   timeout: 45m
+  # What agent sessions are refused, with what to do instead. Each command is how it begins, and is also found
+  # behind `npx`, `yarn` or `pnpm`, or inside a longer shell line. Several sessions work at the same time, so one that
+  # runs everything slows down all of them, and the gates do it after each session anyway. They run outside of it.
+  blocked_commands:
+    - id: mutation_testing
+      commands: ["stryker run", "npx stryker run", "npx @stryker-mutator/core run", "npm run *mutation*", "npm run mutation", "npm run *stryker*", "node check-mutation.mjs"]
+      instead: "Write tests for what the change does, for the ordinary case and each edge. When a gate left a weak-tests.md, it lists what to test."
+      never: true
+    - id: gate
+      commands: ["npm run gate"]
+      instead: "Run the type check, the lint and the test files for your change. The flow runs the gate after you."
+    - id: whole_suite
+      commands: ["npm test", "npm run test:*", jest, vitest, "node --test"]
+      unless_files: true
+      instead: "Name the test files for your change, such as `npx jest src/a.test.ts`. The flow runs the full suite after you."
+    - id: kill_by_name
+      commands: [pkill, killall]
+      instead: "Other sessions and checks run on this machine. Stop only processes you started, by their process id."
+      never: true
 
 # ---------------------------------------------------------------------------------------------
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
@@ -41,13 +61,13 @@ gates:
       # The orchestrator commits everything git does not ignore.
       - &node_modules_ignored { id: node_modules_ignored, run: "git check-ignore -q node_modules/any || { echo 'node_modules is not in .gitignore: it would be committed' >&2; exit 1; }" }
       - &install { id: install, run: "npm ci", timeout: 15m }
-      # Mutation testing: small mistakes are put into the files that changed, and the tests have to notice
+      # Mutation testing: small mistakes are put into the lines that changed, and the tests have to notice
       # enough of them. It works in a copy, so it runs beside the gate; the first to fail stops the other.
       # Skipped in a repo without Stryker, which a new app has (guided/stack.md).
       - id: gate_and_mutation
         parallel:
           - &gate { id: gate, run: "npm run gate", timeout: 30m }
-          - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 40m }
+          - { id: mutation, run: 'node "$PROJECT_FLOW_FLOW_DIR/../scripts/guided/check-mutation.mjs"', timeout: 90m }
   full:
     checks_file: *checks_file
     checks: [*node_modules_ignored, *install, *gate]
@@ -83,6 +103,7 @@ nodes:
     description: "Finds the commands that check the code of your project, and lets you confirm them. Asked once per project."
     agent: guided/checks.md
     can_ask: true
+    allowed_commands: [gate, whole_suite]     # it tries every check it finds
     max_runs: 3
     when: "{{needs_checks.output}}"
   - id: read_checks
@@ -115,9 +136,10 @@ nodes:
     can_ask: true
     when: "{{is_grilling.output}}"
 
-  # On a map: one ticket per decision on GitHub, each with a new session. The tickets are read again
-  # after each session, the next one is suggested, and any open, unblocked one can be chosen. When no
-  # ticket is open, the plan writes the spec.
+  # On a map: one ticket per decision on GitHub, each with a new session. Every open ticket
+  # that nothing blocks starts at once. The tickets are read again whenever a session ends, so the ones it
+  # unblocked or added start by themselves, also while others wait for your answer. When no ticket is open,
+  # the plan writes the spec.
   - id: on_map
     shell: 'node "{{flow.dir}}/../scripts/guided/planning.mjs" map'
     env: &planning
@@ -140,11 +162,13 @@ nodes:
   - id: tickets
     path: map
     label: Map tickets
-    description: "Settles one ticket at a time, each in its own session. You choose which comes next."
+    description: "Settles the tickets, each in its own session. All that wait for no other ticket are worked on at the same time, and each asks you its own questions."
     for_each: "{{read_map.output.tickets}}"
     when: "{{on_map.output}}"
     reread: true
-    choose_next: true
+    # While the run waits for your answers, the map is read again only when this changed.
+    list_version: 'node "{{flow.dir}}/../scripts/guided/map-version.mjs" {{read_start.output.map}} {{run.home}}/map.json'
+    concurrency: 5                           # a session that waits for your answer doesn't count
     item_branch: "{{run.branch}}-ticket-{{item.id}}"
     nodes:
       - id: session
@@ -224,6 +248,8 @@ nodes:
     when: "{{has_code.output}}"
 
   # The issues are the ones you approved: the list isn't read again while they are built.
+  # An issue that is given up ends the run here once the others are built: you are told at once, nothing
+  # below runs on an incomplete build, and Continue tries that issue again and then goes on.
   - id: build
     label: Build
     description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. The checks also put small mistakes into the new code, to see whether its tests notice them. Parts that do not wait for each other are built at the same time."
@@ -239,7 +265,7 @@ nodes:
         label: Write the code
         agent: guided/implement.md
         max_runs: 4
-        timeout: 90m
+        timeout: 3h
       # What the agent decided where the plan was wrong goes to the spec and its issues on GitHub, where the
       # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
       - id: correct_plan
@@ -248,6 +274,7 @@ nodes:
       - id: unit_gate
         label: Run the checks
         gate: unit
+        timeout: 2h                          # the install, and mutation testing's 90 minutes
         retry_from: implement
 
       # unit_gate was green, so a red review_gate is the review's doing: the review fixes it.
@@ -255,9 +282,11 @@ nodes:
         label: Review
         agent: guided/review.md
         max_runs: 3
+        timeout: 90m
       - id: review_gate
         label: Run the checks again
         gate: unit
+        timeout: 2h
         retry_from: review
       # What the review chose not to fix goes through the same check as the final reviews.
       - id: keep_review
@@ -285,6 +314,8 @@ nodes:
     shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
 
   # ---- Review -----------------------------------------------------------------------------------
+  # Everything here works on the whole build. `continue_on_error` covers a node's own failure: a review
+  # or a test that fails is said in the pull request, which is still opened.
   # Names that break the repo's rules are fixed first, without asking; a red gate undoes them.
   - id: pre_naming
     shell: "git rev-parse HEAD"
@@ -322,7 +353,8 @@ nodes:
     continue_on_error: true
 
   # The tester walks every approved test path in the real app on an iPhone simulator, on video, and
-  # fixes nothing. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
+  # fixes nothing. Several paths are walked at the same time, each in its own lane, where the app can take its
+  # backend's address when it opens. It is skipped when there is nothing to test. Only one run tests at a time on a Mac.
   # Its result is a test report: the app shows each path's video with its steps beside it.
   - id: test
     together: reviews
@@ -333,6 +365,7 @@ nodes:
     start_app: guided/start-app.md
     test_paths: "{{run.home}}/test-paths.json"
     design: "{{run.home}}/design.json"
+    lanes: "{{inputs.lanes}}"
     continue_on_error: true
 
   # One session tries to disprove every finding: the gaps as a list of questions, and the minor
@@ -421,6 +454,7 @@ nodes:
     start_app: guided/start-app.md
     test_paths: "{{run.home}}/retest.json"
     design: "{{run.home}}/design.json"
+    lanes: "{{inputs.lanes}}"
     when: "{{decide.needs_work}}"
     continue_on_error: true
   - id: push_changes                         # push; the PR leaves draft and says how it stands now

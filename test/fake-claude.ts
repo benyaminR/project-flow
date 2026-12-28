@@ -66,6 +66,20 @@ const sessions = script.sessions?.length ? script.sessions : [{}]
 const session = sessions[Math.min(n, sessions.length - 1)]
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(JSON.stringify(event) + '\n') }
 
+/** Runs the PreToolUse hooks of `--settings` for a tool call, as `claude` does; returns the reason when one denies it. */
+function runHooks(name: string, input: unknown): string | undefined {
+  const settings = argv.includes('--settings') ? JSON.parse(argv[argv.indexOf('--settings') + 1]) : {}
+  for (const { matcher, hooks } of settings.hooks?.PreToolUse ?? []) {
+    if (matcher !== name) continue
+    for (const { command } of hooks) {
+      const { stdout } = spawnSync('sh', ['-c', command], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: input }), encoding: 'utf8' })
+      const decision = stdout ? JSON.parse(stdout).hookSpecificOutput : undefined
+      if (decision?.permissionDecision === 'deny') return decision.permissionDecisionReason
+    }
+  }
+  return undefined
+}
+
 const resumed = argv.includes('--resume') ? argv[argv.indexOf('--resume') + 1] : undefined
 if (resumed !== undefined && session.isSessionLost) {
   process.stderr.write(`No conversation found with session ID: ${resumed}\n`)
@@ -73,8 +87,9 @@ if (resumed !== undefined && session.isSessionLost) {
 }
 emit({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: resumed ?? `fake-${n}`, tools: ['Bash', 'Read', 'Edit', 'Write'] })
 for (const [i, tool] of (session.tools ?? []).entries()) {
-  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `tool-${i}`, name: tool.name, input: JSON.parse(JSON.stringify(tool.input).replaceAll('__WORKTREE__', process.cwd())) }] } })
-  emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tool-${i}`, content: 'ok' }] } })
+  const input = JSON.parse(JSON.stringify(tool.input).replaceAll('__WORKTREE__', process.cwd()))
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `tool-${i}`, name: tool.name, input }] } })
+  emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tool-${i}`, content: runHooks(tool.name, input) ?? 'ok' }] } })
 }
 for (const [path, content] of Object.entries(session.writes ?? {})) {
   mkdirSync(dirname(join(process.cwd(), path)), { recursive: true })
