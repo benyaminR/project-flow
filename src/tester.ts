@@ -31,8 +31,8 @@ export interface TestPath {
   id: string, title: string, needs: string, steps: { do: string, see: string }[], missing?: string[], changed?: boolean
   /** The issue it is walked with, before that issue is merged; without one it is walked only once everything is built. */
   issue?: number | string | null
-  /** It plays or listens to a sound: all lanes share the Mac's speakers and microphone, so no two such paths are walked at once. */
-  uses_sound?: boolean
+  /** The sound file the app's test mic hears instead of the microphone, relative to the repo root. */
+  mic_file?: string
   /** Whether the app may use the microphone when the path begins; without it, the app still has to ask. */
   microphone?: 'allowed' | 'refused'
   /** On a walk before everything is built: the issue it is walked with, and those whose work may not be there yet. */
@@ -115,6 +115,9 @@ interface Lane {
 /** How long one part of the testing took. */
 interface Timing { part: string, lane?: number, path?: string, seconds: number }
 
+/** Tells the app the sound file its test mic hears; the guided flow's prompts name it too. */
+const TEST_MIC_ARG = '-testMicFile'
+
 /** How long the backend may take to answer its `ready` command. */
 const BACKEND_READY_MS = 120_000
 
@@ -155,7 +158,6 @@ ${repo}. Write ${dir}/start.json (also in $${TEST_DIR_ENV}), as JSON:
 
 \`missing\` is only for what keeps the app from starting at all: **with it, no test path is tested**. When the app
 starts and only some paths can't be finished, such as those that need a camera, say so in \`limits\`.
-A sound the Mac plays for the app's microphone, as the test setup says, is no limit.
 
 The commands run from the repo root in this order: \`build\`, \`backend\`, \`ready\`, \`seed\`. So \`build\`
 installs the dependencies for all of them, and test data that has to be there before the backend starts
@@ -222,11 +224,8 @@ ${body.trim()}
 
 /** Told to each test path's session after its own prompt: its device, its path and its report. */
 function buildWalkFacts(path: TestPath, dir: string, udid: string, launchArgs: string[], { bundle, limits }: StartApp, designs: string[]): string {
-  const sound = path.uses_sound !== true ? '' : `This test path uses sound. The simulator's microphone is this Mac's, and it hears what the Mac's speakers play. Where a
-step needs a sound, play the file the test setup (\`.project-flow/test-setup.md\`) names from this Mac with
-\`afplay\`, while the app listens. No other test path that uses sound is walked meanwhile. If the app hears nothing at
-all, macOS may not let the simulator use the microphone: the steps that need it are then "not-tested", with that as the
-reason, and no mismatch.\n\n`
+  const testMic = path.mic_file === undefined ? '' : `The command above opens the app with a test mic: it hears the sound file \`${path.mic_file}\` instead of the
+microphone. Play no sound yourself.\n\n`
   const microphone = path.microphone === undefined ? '' : `The app is already ${path.microphone} the microphone${path.microphone === 'allowed' ? '' : ', as if the user had said no'}: it does not ask.\n\n`
   return `## Your device and your test path
 
@@ -236,7 +235,7 @@ selection. Do not close the app, stop the recording or stop the daemon: the orch
 test on this Mac at the same time: use only this simulator.
 
 Whenever the app has to be opened again, also when a step says so, do it with this command and not from the
-home screen${launchArgs.length ? ', or the app does not find its backend' : ''}:
+home screen${launchArgs.length ? ', or the app does not get what it is opened with, such as its backend\'s address' : ''}:
 
     agent-device ${buildOpenArgs(udid, bundle, launchArgs).join(' ')} --relaunch
 
@@ -247,7 +246,7 @@ nothing an earlier test path did is left. Bring the app to what the path needs f
 
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${path.built_with === undefined ? '' : describeBuiltSoFar(path.built_with)}${sound}${microphone}${limits?.trim() ? `This build has a limit: ${limits.trim()}
+${path.built_with === undefined ? '' : describeBuiltSoFar(path.built_with)}${testMic}${microphone}${limits?.trim() ? `This build has a limit: ${limits.trim()}
 Walk every step you can. A step that can't be done because of this limit is "not-tested", with the limit as the
 reason, and no mismatch.\n\n` : ''}${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
 whatever the design or a step says, and it is not a mismatch. Where it is not as they decided, it is one,
@@ -424,8 +423,8 @@ export async function runTester(
   }
 
   /** Opens the app in the session of `env`; says why when it can't, else null. */
-  const openApp = (lane: Lane, bundle: string, env: Record<string, string>): Promise<string | null> =>
-    keepTrying(`${inLane(lane)}opening the app`, () => tryDevice('agent-device', buildOpenArgs(lane.udid!, bundle, lane.launchArgs), AGENT_DEVICE_MS, env))
+  const openApp = (lane: Lane, bundle: string, launchArgs: string[], env: Record<string, string>): Promise<string | null> =>
+    keepTrying(`${inLane(lane)}opening the app`, () => tryDevice('agent-device', buildOpenArgs(lane.udid!, bundle, launchArgs), AGENT_DEVICE_MS, env))
 
   /** Installs the app on the simulator; says why when it can't, else null. */
   const installApp = (lane: Lane, file: string): Promise<string | null> =>
@@ -511,7 +510,7 @@ export async function runTester(
     const stateDir = join(dir, `lane-${lane.number}`, `tap-check-${attempt}`)
     const env = openAgentDevice(stateDir)
     try {
-      if (await openApp(lane, bundle, env) !== null) return false
+      if (await openApp(lane, bundle, lane.launchArgs, env) !== null) return false
       const tapped = await tool('agent-device', ['press', '10', '10'], { env, timeoutMs: AGENT_DEVICE_MS })
       // The simulator from the trial that ignored touches said so: "no usable touchscreen HID service".
       return tapped.exitCode === 0 && !/touchscreen/i.test(tapped.combined)
@@ -554,7 +553,8 @@ export async function runTester(
       const notSet = microphone === undefined ? null : await keepTrying(`${inLane(lane)}setting the microphone access`,
         () => tryDevice('xcrun', ['simctl', 'privacy', lane.udid!, microphone === 'allowed' ? 'grant' : 'revoke', 'microphone', app.bundle], SIMULATOR_MS))
       if (notSet !== null) return `the microphone access could not be set: ${notSet}`
-      const notOpen = await openApp(lane, app.bundle, env)
+      const launchArgs = path.mic_file === undefined ? lane.launchArgs : [...lane.launchArgs, TEST_MIC_ARG, join(appDir, path.mic_file)]
+      const notOpen = await openApp(lane, app.bundle, launchArgs, env)
       if (notOpen !== null) return `the app did not open: ${notOpen}`
       const notRecording = await keepTrying(`${inLane(lane)}starting the video`, async (attempt) => {
         // A try that was killed may have begun a recording, which refuses the next one.
@@ -567,7 +567,7 @@ export async function runTester(
       })
       if (ending.aborted) return undefined
       if (notRecording !== null) return `the video could not be started: ${notRecording}`
-      session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, lane.udid!, lane.launchArgs, app, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
+      session = await launch(`${walkPrompt}\n\n${buildWalkFacts(path, pathDir, lane.udid!, launchArgs, app, designs)}`, appDir, env, join(logFolder, `path-${i + 1}`))
     } finally {
       // Also after a killed session: the video is finished, and nothing of the tool keeps running.
       await cleanUp('agent-device', ['record', 'stop'], env)
@@ -723,7 +723,7 @@ export async function runTester(
       event('fail', `test path ${i + 1} · ${paths[i].title} · not tested`)
     }
     for (const [i, path] of paths.entries()) if (path.missing?.length) giveUp(i, `it needs ${path.missing.join(', ')}, which the test setup doesn't have`)
-    const queue = new PathQueue(walkable, lanes.map((lane) => lane.number), giveUp, walkable.filter((i) => paths[i].uses_sound === true))
+    const queue = new PathQueue(walkable, lanes.map((lane) => lane.number), giveUp)
     writeProgress(queue)
     const designs = readDesigns(node, scope)
     const ends = await Promise.allSettled(lanes.map(async (lane) => {

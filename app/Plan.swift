@@ -30,15 +30,15 @@ struct TestStep: Codable, Equatable { var `do`: String; var see: String }
 /** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
 struct TestPath: Codable, Equatable, Identifiable {
   var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
-  /** The issue it is walked with before that one is merged, and what it needs of the Mac's sound: kept as the plan has them. */
-  var issue: PlanId? = nil; var uses_sound: Bool? = nil; var microphone: String? = nil
+  /** The issue it is walked with before that one is merged, the sound file its test mic hears, and its microphone access: kept as the plan has them. */
+  var issue: PlanId? = nil; var mic_file: String? = nil; var microphone: String? = nil
   /** The test path as the answer sends it. */
   var answerFields: [String: Any] {
     var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
     if let missing, !missing.isEmpty { path["missing"] = missing }
     if changed == true { path["changed"] = true }
     if let issue { path["issue"] = issue.description }
-    if let uses_sound { path["uses_sound"] = uses_sound }
+    if let mic_file { path["mic_file"] = mic_file }
     if let microphone { path["microphone"] = microphone }
     return path
   }
@@ -216,8 +216,8 @@ struct PlanApprovalView: View {
       if let missing = path.missing, !missing.isEmpty {
         Text("Needs what is missing: \(missing.joined(separator: ", ")). You can approve anyway; this test path is then not tested.").font(.callout).foregroundStyle(.orange)
       }
-      if path.uses_sound == true {
-        Text("Uses sound: keep the Mac's speakers on and the room quiet while it is tested, and allow Simulator in System Settings, Privacy & Security, Microphone.").font(.callout).foregroundStyle(.secondary)
+      if let mic_file = path.mic_file {
+        Text("The app hears the file \(mic_file) instead of the microphone. The real microphone is yours to try, on an iPhone.").font(.callout).foregroundStyle(.secondary)
       }
     }.padding(14).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
   }

@@ -29,8 +29,7 @@ function isPortFree(port: number, host: string): Promise<boolean> {
 /**
  * The test paths, by their index, waiting for a lane. A free lane takes the next one; one that a lane
  * could not even begin goes back, for a lane that has not tried it. A path is given up, through
- * `onGivenUp`, only when no lane is left to take it, or when the app itself does not open. Of the `sharing`
- * paths, which all need the one thing the lanes share, only one is walked at a time.
+ * `onGivenUp`, only when no lane is left to take it, or when the app itself does not open.
  */
 export class PathQueue {
   private waiting: number[]
@@ -44,14 +43,12 @@ export class PathQueue {
   private hasPassed = false
   private notOpened: string | undefined
   private wake: (() => void)[] = []
-  private readonly sharing: Set<number>
   private readonly onGivenUp: (path: number, reason: string) => void
 
-  constructor(paths: number[], lanes: number[], onGivenUp: (path: number, reason: string) => void, sharing: number[] = []) {
+  constructor(paths: number[], lanes: number[], onGivenUp: (path: number, reason: string) => void) {
     this.waiting = [...paths]
     this.lanes = new Set(lanes)
     this.onGivenUp = onGivenUp
-    this.sharing = new Set(sharing)
   }
 
   /** Whether no path is waiting or being walked. */
@@ -63,8 +60,7 @@ export class PathQueue {
   async take(lane: number, stop: AbortSignal): Promise<number | undefined> {
     while (!stop.aborted && !this.isDone) {
       // Once a lane saw no app and no step has passed yet, the paths being walked show whether the app opens at all.
-      const isShared = [...this.walking].some((path) => this.sharing.has(path))
-      const next = this.isAppInDoubt ? undefined : this.waiting.find((path) => !this.tried.get(path)?.lanes.has(lane) && !(isShared && this.sharing.has(path)))
+      const next = this.isAppInDoubt ? undefined : this.waiting.find((path) => !this.tried.get(path)?.lanes.has(lane))
       if (next !== undefined) {
         this.waiting = this.waiting.filter((path) => path !== next)
         this.walking.add(next)

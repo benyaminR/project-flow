@@ -51,6 +51,12 @@ mention it. Each that applies has a test:
 
 A design shows a screen at its best: that it leaves one of these out is no decision against it.
 
+## The test mic
+
+When a test path of your issue has a `mic_file`, commit that sound file, and see that the app has a test mic: opened with
+`-testMicFile <full path>` in the simulator, it hears that file instead of the microphone. Replace only where the sound
+comes from, so that everything after it is the app's real code; a real iPhone ignores the argument.
+
 ## The test in the app
 
 Before your issue joins the rest, a tester walks its test paths in the real app on an iPhone simulator, compares each

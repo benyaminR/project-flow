@@ -5,7 +5,6 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RunState } from '../src/store.ts'
-import { PathQueue } from '../src/tester-lanes.ts'
 import type { TestReport, TestReportSoFar } from '../src/tester.ts'
 import { isAlive, TestRepo, waitFor } from './test-repo.ts'
 
@@ -981,10 +980,10 @@ test('saved logins that can\'t be cleared leave the next path not tested, with t
   assert.match(b.not_tested_because!, /the saved logins could not be cleared: keychain is locked/)
 })
 
-test('a path begins with the microphone allowed or refused as it says, and one that uses sound is told how to play it', () => {
+test('a path begins with the microphone allowed or refused as it says', () => {
   const repo = newTesterRepo()
   const [tuner, refused, plain] = onePerId('a', 'b', 'c')
-  writeTesterFlow(repo, { test_paths: [{ ...tuner, uses_sound: true, microphone: 'allowed' }, { ...refused, microphone: 'refused' }, plain] })
+  writeTesterFlow(repo, { test_paths: [{ ...tuner, microphone: 'allowed' }, { ...refused, microphone: 'refused' }, plain] })
   repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
 
   const r = repo.cli('start', 'tests')
@@ -994,22 +993,26 @@ test('a path begins with the microphone allowed or refused as it says, and one t
     'simctl privacy FAKE-UDID grant microphone com.example.shop', 'simctl privacy FAKE-UDID revoke microphone com.example.shop',
   ])
   const [first, second, third] = repo.claudeSessions().slice(1).map((s) => s.prompt)
-  assert.match(first, /This test path uses sound[\s\S]*`afplay`[\s\S]*already allowed the microphone/)
-  assert.doesNotMatch(second, /uses sound/)
+  assert.match(first, /already allowed the microphone/)
   assert.match(second, /already refused the microphone, as if the user had said no/)
   assert.doesNotMatch(third, /microphone/)
 })
 
-test('of the paths that use sound only one is walked at a time, while the others go on beside it', async () => {
-  const never = new AbortController().signal
-  const queue = new PathQueue([0, 1, 2], [1, 2, 3], () => assert.fail('nothing is given up'), [0, 1])
+test('only a path with a mic file opens the app with it', () => {
+  const repo = newTesterRepo()
+  const [tuner, plain] = onePerId('a', 'b')
+  writeTesterFlow(repo, { test_paths: [{ ...tuner, mic_file: 'sounds/e4.wav' }, plain] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
 
-  assert.equal(await queue.take(1, never), 0)
-  assert.equal(await queue.take(2, never), 2, 'the second sound path is passed over')
-  const waiting = queue.take(3, never)
-  assert.equal(queue.isWalking(1), false)
-  queue.finish(0, { hasPassed: true })
-  assert.equal(await waiting, 1)
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const withFile = /--launch-args=-testMicFile --launch-args=\/\S*\/sounds\/e4\.wav/
+  assert.equal(repo.simulatorCalls('agent-device').filter((c) => withFile.test(c)).length, 1)
+  const [first, second] = repo.claudeSessions().slice(1).map((s) => s.prompt)
+  assert.match(first, withFile, 'the session opens it again the same way')
+  assert.match(first, /test mic/)
+  assert.doesNotMatch(second, /test mic|testMicFile/)
 })
 
 /** A flow that tests each of two items in the app, each on its own branch, after writing its name there. */

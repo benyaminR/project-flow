@@ -27,7 +27,8 @@ If the reader won't know a part you name later, name it with one line each.
 
 - **Before:** … **After:** … — what shows that it works, such as what the full gate ran.
 - What nobody has seen working, such as a screen no test opens or a path no check covers.
-  Name the gap if it is one.
+  Name the gap if it is one. An app that listens was tested with sound files, never with a
+  real microphone.
 
 ## Merge Danger
 

@@ -604,7 +604,7 @@ test('a plan whose test setup names a backend that is not on the Mac is not show
   assert.match(lookalike.runFile('plan', 'events.log'), /not on this Mac: http:\/\/127\.shop\.example\.com:8080/)
 })
 
-test('a plan with a test path walked with an issue it doesn\'t have, or with sound it can\'t read, is not shown', () => {
+test('a plan with a test path walked with an issue it doesn\'t have, or with a mic file or microphone it can\'t read, is not shown', () => {
   const readRefusal = (change: Record<string, unknown>): string => {
     const repo = new TestRepo()
     repo.writeFlow('plan', PLAN_APPROVAL)
@@ -613,9 +613,10 @@ test('a plan with a test path walked with an issue it doesn\'t have, or with sou
     return repo.runFileExists('plan', 'questions/run/approve_plan-1.json') ? 'shown' : repo.runFile('plan', 'events.log')
   }
 
-  assert.equal(readRefusal({ issue: 'export', uses_sound: true, microphone: 'allowed' }), 'shown')
+  assert.equal(readRefusal({ issue: 'export', mic_file: 'sounds/e4.wav', microphone: 'allowed' }), 'shown')
   assert.equal(readRefusal({ issue: null }), 'shown')
   assert.match(readRefusal({ issue: 'import' }), /the test path "export-orders" is walked with issue "import", which is not in the plan/)
+  assert.match(readRefusal({ mic_file: '../e4.wav' }), /"mic_file" must be a sound file inside the repo/)
   assert.match(readRefusal({ microphone: 'yes' }), /"microphone" must be "allowed" or "refused"/)
 })
 
