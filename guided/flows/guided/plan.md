@@ -92,22 +92,17 @@ your instructions say.
 A tester walks each in the real app on an iPhone simulator, and the user approves them with the plan.
 
 8. **One for each new thing a user can do** once the plan is built, **plus one for a failure the spec describes**, such as
-   no connection or a wrong password. A failure on another screen, or a screen with a field to type in, that no path
-   reaches yet gets a step on one that comes close.
+   no connection or a wrong password.
 9. Each says what it `needs` to start (who is signed in, which data is there), and has `steps`, each with what to `do` and
    what you should `see`, as the design shows it, in a user's words: "Tap Export", never `exportButton`, a file or an
    identifier.
 10. Leave `test_paths` empty when the plan changes no screen, or when the repo is not an iOS app and the plan doesn't make it
     one, and say which in `no_test_paths`, in one sentence.
-11. **Only what keeps a test path from being walked at all** goes in its `missing`, such as a second test login the test
-    setup doesn't have: with anything in it, the path is not walked, and reported as not tested. What stands in for the
-    real thing, such as a sound file for the microphone, is no such thing: say it in `needs`, or in the step that uses it.
+11. What keeps a test path from being walked at all, such as a second test login the test setup doesn't have, goes in its
+    `missing`: it is then not walked, and reported as not tested.
 12. Each names the `issue` it is walked with, before that issue is merged: the first one with which everything on the path
-    works, counting only that issue and those it waits for, directly or through another. Follow the path step by step to
-    find it. When no issue has all of it, `issue` is `null`. Every path is walked again once everything is built.
-13. A path on which the app listens names the sound file it hears in `mic_file`, relative to the repo root. `microphone` is
-    `"allowed"` or `"refused"` when the app may, or may not, use the microphone from the start; leave it out when the app
-    doesn't use it, or when a step of the path answers its question.
+    works, counting only that issue and those it waits for; `null` when there is none. All are walked again at the end.
+13. A path on which the app listens names the sound file it hears in `mic_file`, relative to the repo root.
 
 ## The test setup
 

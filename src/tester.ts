@@ -33,8 +33,6 @@ export interface TestPath {
   issue?: number | string | null
   /** The sound file the app's test mic hears instead of the microphone, relative to the repo root. */
   mic_file?: string
-  /** Whether the app may use the microphone when the path begins; without it, the app still has to ask. */
-  microphone?: 'allowed' | 'refused'
   /** On a walk before everything is built: the issue it is walked with, and those whose work may not be there yet. */
   built_with?: { number: string, title: string, body: string, later: { number: string, title: string }[] }
   /** What the user already decided, by the number of its gap, such as a difference from the design to keep. */
@@ -225,8 +223,7 @@ ${body.trim()}
 /** Told to each test path's session after its own prompt: its device, its path and its report. */
 function buildWalkFacts(path: TestPath, dir: string, udid: string, launchArgs: string[], { bundle, limits }: StartApp, designs: string[]): string {
   const testMic = path.mic_file === undefined ? '' : `The command above opens the app with a test mic: it hears the sound file \`${path.mic_file}\` instead of the
-microphone. Play no sound yourself.\n\n`
-  const microphone = path.microphone === undefined ? '' : `The app is already ${path.microphone} the microphone${path.microphone === 'allowed' ? '' : ', as if the user had said no'}: it does not ask.\n\n`
+microphone.\n\n`
   return `## Your device and your test path
 
 The app ${bundle} is open on the booted simulator ${udid}, and the video is recording. Drive it with
@@ -246,7 +243,7 @@ nothing an earlier test path did is left. Bring the app to what the path needs f
 
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${path.built_with === undefined ? '' : describeBuiltSoFar(path.built_with)}${testMic}${microphone}${limits?.trim() ? `This build has a limit: ${limits.trim()}
+${path.built_with === undefined ? '' : describeBuiltSoFar(path.built_with)}${testMic}${limits?.trim() ? `This build has a limit: ${limits.trim()}
 Walk every step you can. A step that can't be done because of this limit is "not-tested", with the limit as the
 reason, and no mismatch.\n\n` : ''}${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
 whatever the design or a step says, and it is not a mismatch. Where it is not as they decided, it is one,
@@ -549,10 +546,6 @@ export async function runTester(
     // The second the recording began; a step's `started_at` is counted from it.
     let recordStart = 0
     try {
-      const { microphone } = path
-      const notSet = microphone === undefined ? null : await keepTrying(`${inLane(lane)}setting the microphone access`,
-        () => tryDevice('xcrun', ['simctl', 'privacy', lane.udid!, microphone === 'allowed' ? 'grant' : 'revoke', 'microphone', app.bundle], SIMULATOR_MS))
-      if (notSet !== null) return `the microphone access could not be set: ${notSet}`
       const launchArgs = path.mic_file === undefined ? lane.launchArgs : [...lane.launchArgs, TEST_MIC_ARG, join(appDir, path.mic_file)]
       const notOpen = await openApp(lane, app.bundle, launchArgs, env)
       if (notOpen !== null) return `the app did not open: ${notOpen}`

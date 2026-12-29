@@ -19,5 +19,4 @@ This worktree is fresh from git, with nothing installed. Write down, as commands
 
 When there is no test setup, or it lacks something the app needs to start, such as a test login or a value for a
 git-ignored file, say what in `missing`: no test path is then tested, with that reason. What only some paths need, such
-as a camera, goes in `limits`: the others are still tested. The microphone is no limit: the app hears a sound
-file instead.
+as a camera, goes in `limits`: the others are still tested.

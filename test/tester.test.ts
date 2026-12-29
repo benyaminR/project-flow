@@ -980,24 +980,6 @@ test('saved logins that can\'t be cleared leave the next path not tested, with t
   assert.match(b.not_tested_because!, /the saved logins could not be cleared: keychain is locked/)
 })
 
-test('a path begins with the microphone allowed or refused as it says', () => {
-  const repo = newTesterRepo()
-  const [tuner, refused, plain] = onePerId('a', 'b', 'c')
-  writeTesterFlow(repo, { test_paths: [{ ...tuner, microphone: 'allowed' }, { ...refused, microphone: 'refused' }, plain] })
-  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
-
-  const r = repo.cli('start', 'tests')
-
-  assert.equal(r.code, 0, r.stderr + r.stdout)
-  assert.deepEqual(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl privacy ')), [
-    'simctl privacy FAKE-UDID grant microphone com.example.shop', 'simctl privacy FAKE-UDID revoke microphone com.example.shop',
-  ])
-  const [first, second, third] = repo.claudeSessions().slice(1).map((s) => s.prompt)
-  assert.match(first, /already allowed the microphone/)
-  assert.match(second, /already refused the microphone, as if the user had said no/)
-  assert.doesNotMatch(third, /microphone/)
-})
-
 test('only a path with a mic file opens the app with it', () => {
   const repo = newTesterRepo()
   const [tuner, plain] = onePerId('a', 'b')

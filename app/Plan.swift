@@ -30,8 +30,8 @@ struct TestStep: Codable, Equatable { var `do`: String; var see: String }
 /** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
 struct TestPath: Codable, Equatable, Identifiable {
   var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
-  /** The issue it is walked with before that one is merged, the sound file its test mic hears, and its microphone access: kept as the plan has them. */
-  var issue: PlanId? = nil; var mic_file: String? = nil; var microphone: String? = nil
+  /** The issue it is walked with before that one is merged, and the sound file its test mic hears: kept as the plan has them. */
+  var issue: PlanId? = nil; var mic_file: String? = nil
   /** The test path as the answer sends it. */
   var answerFields: [String: Any] {
     var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
@@ -39,7 +39,6 @@ struct TestPath: Codable, Equatable, Identifiable {
     if changed == true { path["changed"] = true }
     if let issue { path["issue"] = issue.description }
     if let mic_file { path["mic_file"] = mic_file }
-    if let microphone { path["microphone"] = microphone }
     return path
   }
 }
