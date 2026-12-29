@@ -1,7 +1,8 @@
-// What agent sessions may not run, which of their Bash commands that is, and how `claude` is told.
+// What agent sessions may not run or write, which of their Bash commands that is, and how `claude` is told.
 import { join } from 'node:path'
 import type { CommandLimits, Defaults } from './flow.ts'
 import { readCommands, readName, skipOptions } from './shell-line.ts'
+import { render } from './template.ts'
 
 /** Commands that agent sessions are refused, and what the session reads instead. The flow's own shells and gates may run them. */
 export interface BlockedCommands {
@@ -41,6 +42,15 @@ export function buildCheckSettings(listPath: string, logPath: string): string {
 export function listDenyRules(list: BlockedCommands[]): string[] {
   return list.filter(({ never }) => never).flatMap(({ commands }) => commands)
     .filter((command) => !command.includes('*')).flatMap((command) => [`Bash(${command})`, `Bash(${command} *)`])
+}
+
+/** Claude Code's own rules that refuse a change to a locked file, by its editing tools and by the shell commands it knows to write. */
+export function listLockRules(defaults: Defaults, scope: Record<string, unknown>): string[] {
+  return (defaults.locked_files ?? []).map((file) => {
+    const path = render(file, scope)
+    if (!path.ok) throw new Error(path.error)
+    return `Edit(/${path.text})`
+  })
 }
 
 export interface Refusal { id: string, reason: string }

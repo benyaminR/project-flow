@@ -45,7 +45,7 @@ The part of the guided flow that walks the test paths in the real app on a simul
 _Avoid_: Test agent, QA, design reviewer
 
 **Test mic**:
-The sound file an app hears in the tester instead of the microphone: its test path names it (`mic_file`), and the tester opens the app with it (`-testMicFile <file>`). It works only in the simulator. The real microphone is not tested.
+The sound file an app hears in the tester instead of the microphone: its test path names it (`mic_file`), and the tester opens the app with it (`-testMicFile <file>`). The issue the path is walked with says so under `## Test mic`, which the run writes. It works only in the simulator. The real microphone is not tested.
 _Avoid_: Mock mic, fake microphone
 
 **Lane**:
@@ -69,7 +69,7 @@ The `tester-claim` file in `~/.project-flow` holding the pid of the orchestrator
 _Avoid_: Tester lock, simulator lock
 
 **Test path**:
-A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A test path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`; a test path the plan changed after its approval, during the build, is marked `changed` there. The tester walks it once per run and it is not kept as a test suite.
+A way through the app that the user approves with the plan: what it needs to start, and plain steps, each with what to do and what should be seen, never naming a button id; a plan has one for each new thing a user can do and one for a failure the spec describes, and none when it changes no screen or the repo is not an iOS app, which it then says (`no_test_paths`). A test path lists what it needs that is missing (`missing`), and can be approved anyway. The guided flow keeps the approved paths in the run home as `test-paths.json`, where no session can change them. The tester walks it once per run and it is not kept as a test suite.
 _Avoid_: Path, test case, scenario, journey, end-to-end test
 
 **Test setup**:
@@ -183,6 +183,10 @@ _Avoid_: Conversation, agent run, chat
 **Blocked commands**:
 Bash commands the flow refuses to agent sessions, each entry with what to do instead (`blocked_commands`, in the flow's `defaults` for every session, or on a node for its own). A check before each command refuses it and tells the session what to do instead; a refusal is an event of the run and goes into the log folder. A node that needs one names it in `allowed_commands`, unless it is `never` allowed. Shells and gates are not sessions, so they may run them.
 _Avoid_: Denylist, forbidden commands, permissions
+
+**Locked file**:
+A file that no agent session may change (`locked_files`, in the flow's `defaults`), such as the approved test paths. Shells of the flow may.
+_Avoid_: Protected file, read-only file
 
 **Preamble**:
 The fixed instructions the orchestrator appends to every session's system prompt (whether and how it may ask questions, don't commit, don't push, don't defer work, the worktree path); a flow can only choose whether the agent may ask (`can_ask`), or whether it writes a list of questions (`writes_questions`), and then the preamble teaches the question format. Every other agent is told never to ask.

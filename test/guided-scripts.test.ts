@@ -468,7 +468,8 @@ test('each gate of the guided flow may take as long as its checks may, one after
 function pickIssuePaths(plan: unknown, item: string): { id: string, built_with: { number: string, later: { number: string }[] } }[] {
   const dir = mkdtempSync(join(tmpdir(), 'pf-issue-paths-'))
   writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan))
-  const r = spawnSync('node', [join(SCRIPTS, 'pick-issue-paths.mjs'), join(dir, 'plan.json'), item, join(dir, 'out/paths.json')], { encoding: 'utf8' })
+  runScript('keep-test-paths.mjs', [join(dir, 'plan.json'), join(dir, 'test-paths.json')], { cwd: dir })
+  const r = spawnSync('node', [join(SCRIPTS, 'pick-issue-paths.mjs'), join(dir, 'plan.json'), join(dir, 'test-paths.json'), item, join(dir, 'out/paths.json')], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   return JSON.parse(readFileSync(join(dir, 'out/paths.json'), 'utf8')).test_paths
 }
@@ -486,6 +487,33 @@ test('an issue is tested with the paths that name it, by its id or number, each 
   assert.deepEqual(picked.map((p) => p.id), ['by-id', 'by-number'])
   assert.deepEqual(picked[0].built_with, { number: '42', title: 'Tuner', body: 'It tunes.', later: [{ number: '43', title: 'Chords' }] })
   assert.deepEqual(pickIssuePaths(plan, '43'), [])
+})
+
+test('approved test paths are read-only, and stay as they were when the plan changes', () => {
+  const dir = project()
+  const [plan, kept] = [join(dir, 'plan.json'), join(dir, 'test-paths.json')]
+  writeFileSync(plan, JSON.stringify({ test_paths: [{ id: 'approved' }] }))
+  runScript('keep-test-paths.mjs', [plan, kept], { cwd: dir })
+  writeFileSync(plan, JSON.stringify({ test_paths: [] }))
+  runScript('keep-test-paths.mjs', [plan, kept], { cwd: dir })
+
+  assert.deepEqual(JSON.parse(readFileSync(kept, 'utf8')).test_paths, [{ id: 'approved' }])
+  assert.throws(() => writeFileSync(kept, '{}'), /EACCES/)
+})
+
+test('only the issue whose test path has a sound file says that the app has to hear one', () => {
+  const dir = project()
+  writeFileSync(join(dir, 'gh'), '#!/bin/sh\nexit 1\n')
+  chmodSync(join(dir, 'gh'), 0o755)
+  writeFileSync(join(dir, 'plan.json'), JSON.stringify({
+    issues: [{ id: '41', title: 'Tuner', body: 'It tunes.' }, { id: '42', title: 'Chords', body: 'It shows chords.' }],
+    test_paths: [{ id: 'tune', issue: 41, mic_file: 'sounds/e4.wav' }, { id: 'look', issue: '42' }],
+  }))
+
+  const { issues } = JSON.parse(runScript('publish-plan.mjs', [join(dir, 'plan.json'), '40'], { cwd: dir, env: { PATH: `${dir}:${process.env.PATH}` } }))
+
+  assert.match(issues[0].body, /^It tunes\.\n\n## Test mic\n\n.*-testMicFile.*`sounds\/e4\.wav`\.$/)
+  assert.equal(issues[1].body, 'It shows chords.')
 })
 
 /** Runs check-issue-paths.mjs for issue 42 on a report. */

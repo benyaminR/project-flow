@@ -32,6 +32,8 @@ export interface AgentRequest {
   continuedSessionId?: string
   /** Bash commands the session is refused. */
   blockedCommands?: BlockedCommands[]
+  /** Claude Code's rules for the files the session may not change. */
+  lockRules?: string[]
   /** Called with a line on each command that was refused, or that went through because the check broke. */
   onCommandRefused?: (text: string) => void
 }
@@ -100,13 +102,13 @@ export class ClaudeCli implements SessionLauncher {
     return r.status === 0 && isLoggedIn ? null : 'claude is not logged in: run `claude auth login`, then start again'
   }
 
-  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId, blockedCommands = [], onCommandRefused }: AgentRequest): Promise<AgentResult> {
+  async run({ prompt, cwd, env: extraEnv = {}, logFolder, timeoutMs, onToolCalled, signal, supervisor, item, node, writesQuestions, canAsk, continuedSessionId, blockedCommands = [], lockRules = [], onCommandRefused }: AgentRequest): Promise<AgentResult> {
     writeFileSync(join(logFolder, 'prompt.md'), prompt)
     const started = Date.now()
     const [blockedPath, refusedPath] = [join(logFolder, 'blocked-commands.json'), join(logFolder, 'refused-commands.jsonl')]
     if (blockedCommands.length) writeFileSync(blockedPath, JSON.stringify(blockedCommands, null, 2))
     rmSync(refusedPath, { force: true })
-    const denyRules = listDenyRules(blockedCommands)
+    const denyRules = [...listDenyRules(blockedCommands), ...lockRules]
     const args = [
       '-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',

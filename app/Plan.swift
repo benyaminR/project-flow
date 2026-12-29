@@ -29,14 +29,13 @@ struct TestStep: Codable, Equatable { var `do`: String; var see: String }
 
 /** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
 struct TestPath: Codable, Equatable, Identifiable {
-  var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
+  var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?
   /** The issue it is walked with before that one is merged, and the sound file its test mic hears: kept as the plan has them. */
   var issue: PlanId? = nil; var mic_file: String? = nil
   /** The test path as the answer sends it. */
   var answerFields: [String: Any] {
     var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
     if let missing, !missing.isEmpty { path["missing"] = missing }
-    if changed == true { path["changed"] = true }
     if let issue { path["issue"] = issue.description }
     if let mic_file { path["mic_file"] = mic_file }
     return path
@@ -186,7 +185,7 @@ struct PlanApprovalView: View {
     ForEach(Array(shownPaths.enumerated()), id: \.element.id) { i, path in pathPanel(i, path) }
     Button("Add a test path") {
       var all = shownPaths
-      all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil, changed: nil))
+      all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil))
       paths = all
     }
   }
@@ -197,7 +196,6 @@ struct PlanApprovalView: View {
     return VStack(alignment: .leading, spacing: 8) {
       HStack {
         TextField("What the user does", text: text(path.title) { $0.title = $1 }).font(.headline).textFieldStyle(.plain)
-        if path.changed == true { Text("Changed").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
         Spacer()
         Button("Remove") { var all = shownPaths; all.remove(at: i); paths = all }
       }

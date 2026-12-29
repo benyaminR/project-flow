@@ -45,6 +45,8 @@ defaults:
       commands: [pkill, killall]
       instead: "Other sessions and checks run on this machine. Stop only processes you started, by their process id."
       never: true
+  # What you approved to be tested is what is tested: no session can change it.
+  locked_files: ["{{run.home}}/test-paths.json"]
 
 # ---------------------------------------------------------------------------------------------
 # Gates: an install and one command, which the repo has to have. In a repo without code, the first issue
@@ -228,7 +230,7 @@ nodes:
   - id: keep_checks
     shell: 'node "{{flow.dir}}/../scripts/guided/keep-checks.mjs" "{{run.home}}/checks.json" .project-flow/checks.json'
   # The test setup, written by the plan the first time something is to be tested, goes into the repo,
-  # and the test paths the tester walks are kept in the run home as they were approved.
+  # and the test paths the tester walks are locked in the run home as they were approved.
   - id: test_setup
     shell: 'node "{{flow.dir}}/../scripts/guided/write-test-setup.mjs" {{run.home}}/plan.json .project-flow/test-setup.md'
   - id: keep_test_paths
@@ -298,7 +300,7 @@ nodes:
       # built on a mistake. Red twice, it goes back; from the third time on, you say whether it goes on. What
       # can't be tested holds nothing up: every path is walked again once everything is built.
       - id: pick_issue_paths
-        shell: 'node "{{flow.dir}}/../scripts/guided/pick-issue-paths.mjs" "{{run.home}}/plan.json" {{item.id}} "{{run.home}}/issue-paths/{{item.id}}.json"'
+        shell: 'node "{{flow.dir}}/../scripts/guided/pick-issue-paths.mjs" "{{run.home}}/plan.json" "{{run.home}}/test-paths.json" {{item.id}} "{{run.home}}/issue-paths/{{item.id}}.json"'
       - id: test_issue
         label: Test it in the app
         test: guided/test.md
@@ -336,10 +338,6 @@ nodes:
             retry_from: implement
           - id: built                        # merged for good: a corrected plan never rewinds it
             shell: 'echo {{item.id}} >> "{{run.home}}/built"'
-
-  # A plan that changed during the build changed its test paths too: they are marked as changed.
-  - id: changed_test_paths
-    shell: 'node "{{flow.dir}}/../scripts/guided/keep-test-paths.mjs" {{run.home}}/plan.json {{run.home}}/test-paths.json'
 
   # ---- Review -----------------------------------------------------------------------------------
   # Everything here works on the whole build. `continue_on_error` covers a node's own failure: a review

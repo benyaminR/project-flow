@@ -85,7 +85,7 @@ appendFileSync(h + '/sessions', kind + '\\n')
 if (/^Implement issue/.test(kind)) {
   writeFileSync('orders.txt', 'orders\\n')
   console.log('implemented')
-} else if (/^Review and fix/.test(kind)) {
+} else if (/^Review (and fix|the work on issue)/.test(kind)) {
   console.log('Not fixed: the order total is computed twice in orders.txt, left because the issue did not ask.')
 } else if (/^Fix the names/.test(kind)) {
   writeFileSync('renamed.txt', 'orderNo became orderNumber\\n')
@@ -955,7 +955,7 @@ test('in the guided flow, an issue that finds the plan wrong decides by itself: 
   assert.match(repo.claudeSessions().find((s) => /^Check every finding/.test(s.prompt))!.prompt, /plan-corrections\//)
 })
 
-test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
+test('the test setup the plan wrote is put in the repo once the plan is approved, and the test paths stay as approved, whatever a session writes to the plan', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'plan-changes'), '')
   assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
@@ -966,8 +966,10 @@ test('the test setup the plan wrote is put in the repo once the plan is approved
   assert.equal(built.code, 4, built.stderr + built.stdout)
   assert.equal(repo.git('show', 'project-flow/guided-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
   const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
-  assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
-  assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
+  assert.deepEqual(kept.test_paths.map((p: { id: string }) => p.id), ['export', 'empty'])
+  assert.notEqual(kept.test_paths[0].steps[0].see, 'A choice between CSV and PDF')
+  const built42 = repo.claudeSessions().find((s) => /^Implement issue #42/.test(s.prompt))!
+  assert.ok(built42.argv.some((arg) => /^Edit\(\/\/.*\/test-paths\.json\)$/.test(arg)), 'and no session may write to them')
 })
 
 test('in the guided flow, the tester walks the approved paths after the reviews: a mismatch goes to the check to become a gap, and a path not tested is named under Evidence', { timeout: 180_000 }, () => {

@@ -38,13 +38,8 @@ in front of you.
 
 ## You own the quality
 
-What you build has to work for a real user, also where the issue, the spec and the design say nothing about it.
-
-Before your issue joins the rest, a tester walks its test paths in the real app and sends back what is wrong: those in
-`{{run.home}}/plan.json` (`test_paths`) whose `issue` is this one, by its number or its `id` there. Never change a test path.
-
-For a path with a `mic_file`, the tester opens the app with `-testMicFile <full path>`: in the simulator only, the app then
-hears that file, which you commit, instead of the microphone.
+What you build has to work for a real user. Where the issue, the spec and the design leave a gap, close it with the
+smallest, most common solution.
 
 ## When the plan can't work as written
 
@@ -74,8 +69,8 @@ where the issue is only ambiguous, needs no such file.
 
 - The user reads each `why` in the pull request, and decides about each `less` before the merge. Never take a requirement
   out of the spec to hide that it isn't built: say it in `less`.
-- `issues` has every issue your decision changes, this one too, without `## Parent` and `## Blocked by`, which the run
-  keeps; `[]` when no text changes.
+- `issues` has every issue your decision changes, this one too, without `## Test mic`, `## Parent` and `## Blocked by`, which
+  the run keeps; `[]` when no text changes.
 - An issue already merged is never rewound, and none is added: leave it out of the list. If its work has to change, do
   that in your issue, and say so in your issue's new body.
 
@@ -107,7 +102,7 @@ full suite afterwards, and it's blocked here. **Only the gate's result counts**:
 ## An earlier attempt
 
 If this is not empty, it is why your last attempt failed. Its work is here, committed: read any file this names first,
-and build on it. When the app was tested, look at the screenshots it names.
+and build on it.
 
 ```
 {{last_failure}}
