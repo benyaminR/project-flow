@@ -463,3 +463,63 @@ test('each gate of the guided flow may take as long as its checks may, one after
   assert.ok(gates.length >= 5)
   for (const node of gates) assert.ok(minutes(node.timeout ?? flow.defaults.timeout) >= longest(flow.gates[node.gate].checks), node.id)
 })
+
+/** Runs pick-issue-paths.mjs for `item` on a plan; returns the test paths it picked. */
+function pickIssuePaths(plan: unknown, item: string): { id: string, built_with: { number: string, later: { number: string }[] } }[] {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-issue-paths-'))
+  writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan))
+  const r = spawnSync('node', [join(SCRIPTS, 'pick-issue-paths.mjs'), join(dir, 'plan.json'), item, join(dir, 'out/paths.json')], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(readFileSync(join(dir, 'out/paths.json'), 'utf8')).test_paths
+}
+
+test('an issue is tested with the paths that name it, by its id or number, each knowing which issues may not be on its branch', () => {
+  const step = [{ do: 'Look', see: 'It' }]
+  const path = (id: string, more: Record<string, unknown>) => ({ id, title: id, needs: '', steps: step, ...more })
+  const plan = {
+    issues: [{ id: 'login', number: 41, title: 'Login', body: '' }, { id: 'mic', number: 44, title: 'Mic', body: '', depends_on: ['login'] }, { id: 'tuner', number: 42, title: 'Tuner', body: 'It tunes.', depends_on: ['mic'] }, { id: 'chords', number: 43, title: 'Chords', body: '' }],
+    test_paths: [path('by-id', { issue: 'tuner' }), path('by-number', { issue: 42 }), path('other', { issue: 'login' }), path('late', { issue: null }), path('added', {}), path('lacking', { issue: 'tuner', missing: ['a second phone'] })],
+  }
+
+  const picked = pickIssuePaths(plan, '42')
+
+  assert.deepEqual(picked.map((p) => p.id), ['by-id', 'by-number'])
+  assert.deepEqual(picked[0].built_with, { number: '42', title: 'Tuner', body: 'It tunes.', later: [{ number: '43', title: 'Chords' }] })
+  assert.deepEqual(pickIssuePaths(plan, '43'), [])
+})
+
+/** Runs check-issue-paths.mjs for issue 42 on a report. */
+function checkIssuePaths(dir: string, report: unknown, status = 'done') {
+  return spawnSync('node', [join(SCRIPTS, 'check-issue-paths.mjs'), dir, '42'], { encoding: 'utf8', env: { ...process.env, TEST_REPORT: JSON.stringify(report), TEST_STATUS: status } })
+}
+
+test('an issue with a mismatch goes back twice with what was seen, then the user is asked; a green walk starts the count again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-issue-test-'))
+  const red = { paths: [{ id: 'a', title: 'Tune a string', video: '/v.mp4', steps: [{ step: 1, see: 'A note', result: 'mismatch' }], mismatches: [{ step: 1, expected: 'The note E', seen: 'Nothing', screenshot: '/s.png' }] }] }
+  const green = { paths: [{ id: 'a', title: 'Tune a string', steps: [{ step: 1, see: 'A note', result: 'passed' }], mismatches: [] }] }
+
+  for (const time of [1, 2]) {
+    const r = checkIssuePaths(dir, red)
+    assert.equal(r.status, 1, `time ${time}`)
+    assert.match(r.stderr, /- Tune a string, step 1\. Expected: The note E Seen: Nothing/)
+  }
+  assert.match(readFileSync(join(dir, '42.failed.md'), 'utf8'), /The app: \/s\.png\n {2}- The video: \/v\.mp4/)
+  const third = checkIssuePaths(dir, red)
+  assert.equal(third.status, 0)
+  assert.deepEqual(JSON.parse(third.stdout), { ask: true, text: '- Tune a string, step 1. Expected: The note E Seen: Nothing' })
+
+  assert.deepEqual(JSON.parse(checkIssuePaths(dir, green).stdout), { ask: false, text: '' })
+  assert.equal(checkIssuePaths(dir, red).status, 1, 'the count begins again')
+})
+
+test('what could not be tested holds no issue up, but an app that can\'t be built does', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pf-issue-test-'))
+  const untested = { paths: [{ id: 'a', title: 'A', steps: [{ step: 1, see: '', result: 'not-tested' }], mismatches: [] }] }
+
+  assert.equal(checkIssuePaths(dir, untested).status, 0)
+  assert.equal(checkIssuePaths(dir, '', 'skipped').status, 0)
+  assert.equal(checkIssuePaths(dir, '', 'failed').status, 0)
+  const r = checkIssuePaths(dir, { ...untested, build_failed: 'compiling\nno such module' })
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /The Release build of the app failed: no such module/)
+})

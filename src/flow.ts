@@ -94,8 +94,9 @@ export interface AskNode extends NodeCommon {
 
 /**
  * The tester: walks the approved test paths in the real app on an iOS simulator, on video, and only
- * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
- * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
+ * reports. Inside a for-each it tests the item's branch, one item at a time. `test` is the prompt of each
+ * test path's session and `start_app` that of the session that reads the test setup, each inline or a `.md`
+ * path; `prompt` and `startPrompt` are the templates to render.
  */
 export interface TestNode extends NodeCommon, CommandLimits {
   test: string, prompt: string, start_app: string, startPrompt: string
@@ -429,7 +430,6 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
       if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
       if (node.lanes !== undefined && !isLanes(node.lanes)) errors.push(`${label}: lanes must be a whole number from 1 to ${MAX_LANES}, or one number input, as in "{{inputs.lanes}}"`)
-      if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
     }
     if (type === 'agent') {
       node.prompt = readPrompt('agent')

@@ -12,6 +12,7 @@ import { runGit } from './git.ts'
 import { NAMES } from './names.ts'
 import type { Caller, RunContext } from './orchestrator.ts'
 import { readLastLines } from './shell.ts'
+import { RUN_ITEM } from './store.ts'
 import { claimFile, releaseClaim, type CommandResult } from './supervisor.ts'
 import { DEFAULT_LANES, MAX_LANES, parseDuration, type TestNode } from './flow.ts'
 import { render } from './template.ts'
@@ -28,6 +29,14 @@ export interface TesterOutcomes {
 /** One approved test path, as the plan has it. */
 export interface TestPath {
   id: string, title: string, needs: string, steps: { do: string, see: string }[], missing?: string[], changed?: boolean
+  /** The issue it is walked with, before that issue is merged; without one it is walked only once everything is built. */
+  issue?: number | string | null
+  /** It plays or listens to a sound: all lanes share the Mac's speakers and microphone, so no two such paths are walked at once. */
+  uses_sound?: boolean
+  /** Whether the app may use the microphone when the path begins; without it, the app still has to ask. */
+  microphone?: 'allowed' | 'refused'
+  /** On a walk before everything is built: the issue it is walked with, and those whose work may not be there yet. */
+  built_with?: { number: string, title: string, body: string, later: { number: string, title: string }[] }
   /** What the user already decided, by the number of its gap, such as a difference from the design to keep. */
   decided?: { number: number | string, text: string }[]
 }
@@ -64,7 +73,11 @@ export interface PathReport {
   steps: StepReport[], mismatches: Mismatch[], tool_failures: string[]
 }
 
-export interface TestReport { paths: PathReport[] }
+export interface TestReport {
+  paths: PathReport[]
+  /** Why the app could not be built, which left every path not tested. */
+  build_failed?: string
+}
 
 /** A test path the tester hasn't finished yet, its place among all of them, from 0, and whether a lane walks it now. */
 export interface TestPathToCome { id: string, title: string, place?: number, is_walking?: boolean }
@@ -141,7 +154,8 @@ ${repo}. Write ${dir}/start.json (also in $${TEST_DIR_ENV}), as JSON:
 }
 
 \`missing\` is only for what keeps the app from starting at all: **with it, no test path is tested**. When the app
-starts and only some paths can't be finished, such as those that need a microphone, say so in \`limits\`.
+starts and only some paths can't be finished, such as those that need a camera, say so in \`limits\`.
+A sound the Mac plays for the app's microphone, as the test setup says, is no limit.
 
 The commands run from the repo root in this order: \`build\`, \`backend\`, \`ready\`, \`seed\`. So \`build\`
 installs the dependencies for all of them, and test data that has to be there before the backend starts
@@ -188,8 +202,32 @@ const AGENT_DEVICE_MS = 180_000
 /** Build settings that leave the app unsigned, and so without its entitlements: iOS then refuses it the keychain. */
 const SIGNING_OFF = /\s+CODE_SIGN(?:ING_ALLOWED|ING_REQUIRED)=(["']?)NO\1(?=\s|$)|\s+CODE_SIGN_IDENTITY=(?:""|'')?(?=\s|$)/g
 
+/** Told to the session of a path that is walked before everything is built: what is right although it differs. */
+const describeBuiltSoFar = ({ number, title, body, later }: NonNullable<TestPath['built_with']>): string => `### Only part of the app is built
+
+You test the app with issue #${number}, "${title}", before it joins the rest; every test path is walked again once
+everything is built. ${later.length ? `These may not be in it yet:\n\n${later.map((l) => `- #${l.number}: ${l.title}`).join('\n')}\n\n` : ''}These are right, and no mismatch:
+
+- what the issue below asks for, also where a step or a design says otherwise;
+- a part of a design that is missing because one of those issues builds it. When its title doesn't say so, read it with
+  \`gh issue view\`.
+
+Everything else that doesn't work, looks broken or differs from the design is a mismatch, whichever issue built it.
+
+<issue>
+${body.trim()}
+</issue>
+
+`
+
 /** Told to each test path's session after its own prompt: its device, its path and its report. */
 function buildWalkFacts(path: TestPath, dir: string, udid: string, launchArgs: string[], { bundle, limits }: StartApp, designs: string[]): string {
+  const sound = path.uses_sound !== true ? '' : `This test path uses sound. The simulator's microphone is this Mac's, and it hears what the Mac's speakers play. Where a
+step needs a sound, play the file the test setup (\`.project-flow/test-setup.md\`) names from this Mac with
+\`afplay\`, while the app listens. No other test path that uses sound is walked meanwhile. If the app hears nothing at
+all, macOS may not let the simulator use the microphone: the steps that need it are then "not-tested", with that as the
+reason, and no mismatch.\n\n`
+  const microphone = path.microphone === undefined ? '' : `The app is already ${path.microphone} the microphone${path.microphone === 'allowed' ? '' : ', as if the user had said no'}: it does not ask.\n\n`
   return `## Your device and your test path
 
 The app ${bundle} is open on the booted simulator ${udid}, and the video is recording. Drive it with
@@ -204,12 +242,12 @@ home screen${launchArgs.length ? ', or the app does not find its backend' : ''}:
 
 Test path "${path.title}". It needs: ${path.needs}
 
-The app is freshly installed, and the test data is as the test setup describes it: nothing an earlier test
-path did is left. Bring the app to what the path needs first, such as by logging in, then begin step 1.
+The app is freshly installed, with no login saved on the phone, and the test data is as the test setup describes it:
+nothing an earlier test path did is left. Bring the app to what the path needs first, such as by logging in, then begin step 1.
 
 ${path.steps.map((step, i) => `${i + 1}. ${step.do}. You see: ${step.see}`).join('\n')}
 
-${limits?.trim() ? `This build has a limit: ${limits.trim()}
+${path.built_with === undefined ? '' : describeBuiltSoFar(path.built_with)}${sound}${microphone}${limits?.trim() ? `This build has a limit: ${limits.trim()}
 Walk every step you can. A step that can't be done because of this limit is "not-tested", with the limit as the
 reason, and no mismatch.\n\n` : ''}${path.decided?.length ? `The user already decided this, on gaps with these numbers. Where the app is as they decided, it is right,
 whatever the design or a step says, and it is not a mismatch. Where it is not as they decided, it is one,
@@ -241,7 +279,7 @@ export async function runTester(
   run: RunContext, node: TestNode, caller: Caller, n: number, scope: Record<string, unknown>, { pass, fail, skip, interrupt }: TesterOutcomes,
 ): Promise<'done' | 'failed' | 'skipped' | 'interrupted'> {
   const { store, state, supervisor, sessionLauncher } = run
-  const { item } = caller
+  const { item, worktree } = caller
   const event = (mark: 'start' | 'ok' | 'fail' | 'wait', text: string): void => store.appendEvent({ item, node: node.id, n, mark, text })
   event('start', 'tester')
   const file = render(node.test_paths, scope)
@@ -257,12 +295,12 @@ export async function runTester(
   if (!startRendered.ok) return fail(`not rendered · ${startRendered.error}`, startRendered.error)
   const [walkPrompt, startPrompt] = [walkRendered.text, startRendered.text]
 
-  const dir = join(run.runHome, 'tests', `${node.id}-${n}`)
-  /** Fires when the user stops the run, and when any session hits the usage limit. */
-  const stopping = run.sessionStop.signal
+  const dir = join(run.runHome, 'tests', ...item === RUN_ITEM ? [] : ['items', item], `${node.id}-${n}`)
+  /** Fires when the user stops the run, when any session hits the usage limit, and when the item's for-each runs past its timeout. */
+  const stopping = caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline])
   const interruptTester = (): 'interrupted' => run.usageLimit === undefined ? interrupt() : interrupt('stopped · usage limit')
-  // Two runs testing at once would take each other's ports and this Mac's strength.
-  if (!await takeTesterClaim(stopping, () => event('wait', 'another run is testing on this Mac · waiting until it is done'))) return interruptTester()
+  // Two testers at once, of two runs or two items of one, would take each other's ports and this Mac's strength.
+  if (!await takeTesterClaim(stopping, (isThisRun) => event('wait', `${isThisRun ? 'another part of this run' : 'another run'} is testing on this Mac · waiting until it is done`))) return interruptTester()
   try {
     return await walkPaths()
   } finally {
@@ -461,6 +499,9 @@ export async function runTester(
     const filled = await fillTestData(lane, app)
     if (filled !== null || ending.aborted) return filled
     await tool('xcrun', ['simctl', 'uninstall', lane.udid!, app.bundle], { timeoutMs: SIMULATOR_MS })
+    // iOS keeps what an app saved in the keychain, such as its login, when the app is deleted.
+    const notCleared = await keepTrying(`${inLane(lane)}clearing the saved logins`, () => tryDevice('xcrun', ['simctl', 'keychain', lane.udid!, 'reset'], SIMULATOR_MS))
+    if (notCleared !== null) return `the saved logins could not be cleared: ${notCleared}`
     const notInstalled = await installApp(lane, file)
     return notInstalled === null ? null : `the app could not be installed again: ${notInstalled}`
   }
@@ -509,6 +550,10 @@ export async function runTester(
     // The second the recording began; a step's `started_at` is counted from it.
     let recordStart = 0
     try {
+      const { microphone } = path
+      const notSet = microphone === undefined ? null : await keepTrying(`${inLane(lane)}setting the microphone access`,
+        () => tryDevice('xcrun', ['simctl', 'privacy', lane.udid!, microphone === 'allowed' ? 'grant' : 'revoke', 'microphone', app.bundle], SIMULATOR_MS))
+      if (notSet !== null) return `the microphone access could not be set: ${notSet}`
       const notOpen = await openApp(lane, app.bundle, env)
       if (notOpen !== null) return `the app did not open: ${notOpen}`
       const notRecording = await keepTrying(`${inLane(lane)}starting the video`, async (attempt) => {
@@ -561,7 +606,7 @@ export async function runTester(
       // What the path before changed, in the test data and on the phone, never reaches this one.
       const notReset = isWalked ? await resetForNextPath(lane, app, file) : null
       if (ending.aborted) return
-      const walked = notReset === null ? await timed('walk', { lane, path: paths[i].id }, () => walkPath(lane, i, app, designs)) : `the test data could not be put back: ${notReset}`
+      const walked = notReset === null ? await timed('walk', { lane, path: paths[i].id }, () => walkPath(lane, i, app, designs)) : `the simulator could not be put back as it was: ${notReset}`
       if (ending.aborted || walked === undefined) return
       if (typeof walked === 'string') {
         if (hasLanes) event('wait', `${inLane(lane)}test path ${i + 1} could not begin · ${readLastLines(walked, 1)}`)
@@ -584,9 +629,9 @@ export async function runTester(
   }
 
   /** Every path without a report "not tested", for the same reason. */
-  const finishNotTested = (reason: string): 'done' | 'failed' => finish(paths.map((path) => notTested(path, reason)))
+  const finishNotTested = (reason: string, buildFailed?: string): 'done' | 'failed' => finish(paths.map((path) => notTested(path, reason)), buildFailed)
 
-  // A worktree of the run branch as it is, so that what the build makes never reaches the run branch.
+  // A worktree of the branch as it is, so that what the build makes never reaches it.
   const appDir = join(dir, 'app')
   const daemonsDir = join(run.runHome, 'tests', 'daemons')
   const daemonRecord = (stateDir: string): string => join(daemonsDir, relative(join(run.runHome, 'tests'), stateDir).replaceAll('/', '~'))
@@ -607,9 +652,9 @@ export async function runTester(
     if (existsSync(daemonsDir)) await Promise.all(readdirSync(daemonsDir).map((record) => closeAgentDevice(readFileSync(join(daemonsDir, record), 'utf8'))))
     await deleteSimulators(isOfThisRun)
     try {
-      runGit(state.worktree, 'worktree', 'add', '-q', '--detach', appDir, 'HEAD')
+      runGit(state.worktree, 'worktree', 'add', '-q', '--detach', appDir, runGit(worktree, 'rev-parse', 'HEAD'))
     } catch (err) {
-      return finishNotTested(`no worktree of the run branch could be made for the build: ${(err as Error).message}`)
+      return finishNotTested(`no worktree of the branch could be made for the build: ${(err as Error).message}`)
     }
 
     // ---- The first simulator: an iPhone on the newest installed iOS, in light mode. The others wait until
@@ -668,7 +713,7 @@ export async function runTester(
     if (build !== start.app.build) event('start', 'the build command turned code signing off · left on')
     const built = await timed('build', {}, () => tool('sh', ['-c', build], { timeoutMs: sessionTimeoutMs() }))
     if (ending.aborted) return interruptTester()
-    if (built.exitCode !== 0) return finishNotTested(`the Release build failed: ${readLastLines(built.combined, 5)}`)
+    if (built.exitCode !== 0) return finishNotTested(`the Release build failed: ${readLastLines(built.combined, 5)}`, readLastLines(built.combined))
     const app = isAbsolute(start.app.app) ? start.app.app : join(appDir, start.app.app)
 
     // ---- The test paths: a free lane takes the next one.
@@ -678,7 +723,7 @@ export async function runTester(
       event('fail', `test path ${i + 1} · ${paths[i].title} · not tested`)
     }
     for (const [i, path] of paths.entries()) if (path.missing?.length) giveUp(i, `it needs ${path.missing.join(', ')}, which the test setup doesn't have`)
-    const queue = new PathQueue(walkable, lanes.map((lane) => lane.number), giveUp)
+    const queue = new PathQueue(walkable, lanes.map((lane) => lane.number), giveUp, walkable.filter((i) => paths[i].uses_sound === true))
     writeProgress(queue)
     const designs = readDesigns(node, scope)
     const ends = await Promise.allSettled(lanes.map(async (lane) => {
@@ -729,8 +774,8 @@ export async function runTester(
   }
 
   /** Writes the report to the run home and makes it the node's output. */
-  function finish(report: PathReport[]): 'done' | 'failed' {
-    const full: TestReport = { paths: report }
+  function finish(report: PathReport[], buildFailed?: string): 'done' | 'failed' {
+    const full: TestReport = { paths: report, ...buildFailed !== undefined && { build_failed: buildFailed } }
     writeReport(full)
     caller.nodes[node.id].output = JSON.stringify(full)
     const passed = report.filter((p) => p.result === 'passed').length
@@ -772,14 +817,15 @@ const TESTER_CLAIM_POLL_MS = 1_000
 const testerClaimPath = (): string => join(homedir(), NAMES.homeFolder, 'tester-claim')
 
 /**
- * Claims the Mac's tester for this process, waiting while another live run holds it; a claim whose
- * process is dead is taken over. False if the run stopped while it waited.
+ * Claims the Mac's tester for this process, waiting while another live run, or another item of this one, holds it;
+ * a claim whose process is dead is taken over. False if the run stopped while it waited.
  */
-async function takeTesterClaim(stop: AbortSignal, onWait: () => void): Promise<boolean> {
+async function takeTesterClaim(stop: AbortSignal, onWait: (isThisRun: boolean) => void): Promise<boolean> {
   let hasWaited = false
   for (;;) {
-    if (claimFile(testerClaimPath()).ok) return true
-    if (!hasWaited) onWait()
+    const claim = claimFile(testerClaimPath())
+    if (claim.ok) return true
+    if (!hasWaited) onWait(claim.pid === process.pid)
     hasWaited = true
     if (stop.aborted) return false
     await new Promise((r) => setTimeout(r, TESTER_CLAIM_POLL_MS))

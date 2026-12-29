@@ -905,6 +905,9 @@ function readPlan(node: AskNode, scope: Record<string, unknown>, runHome: string
     if (testPaths !== undefined) {
       const error = findTestPathsError(testPaths)
       if (error !== null) return { ok: false, error: `the plan ${rendered.text}: "test_paths" ${error}` }
+      const ids = new Set((plan.issues as { id: unknown, number?: unknown }[]).flatMap((issue) => [String(issue.id), String(issue.number)]))
+      const lost = (testPaths as { id: string, issue?: unknown }[]).find((path) => path.issue != null && !ids.has(String(path.issue)))
+      if (lost !== undefined) return { ok: false, error: `the plan ${rendered.text}: the test path "${lost.id}" is walked with issue "${String(lost.issue)}", which is not in the plan` }
     }
     const hasTestPaths = Array.isArray(testPaths) && testPaths.length > 0
     if (!hasTestPaths && (typeof noTestPaths !== 'string' || noTestPaths.trim() === '')) return { ok: false, error: `the plan ${rendered.text}: a plan without test paths says why, in "no_test_paths"` }
@@ -972,7 +975,8 @@ function writeApprovedTestPaths(node: AskNode, scope: Record<string, unknown>, t
 
 /**
  * What is wrong with a plan's test paths, or null: each has an `id`, a `title`, what it `needs` to start,
- * and `steps`, each with what to `do` and what you should `see`; `missing` lists what it needs that isn't there.
+ * and `steps`, each with what to `do` and what you should `see`; `missing` lists what it needs that isn't there,
+ * `issue` names the issue it is walked with, and `uses_sound` and `microphone` say what it needs of the Mac's sound.
  */
 function findTestPathsError(testPaths: unknown): string | null {
   if (!Array.isArray(testPaths)) return 'must be a list of test paths'
@@ -984,6 +988,9 @@ function findTestPathsError(testPaths: unknown): string | null {
     const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && isText(step.do) && isText(step.see)
     if (!(path.steps as Record<string, unknown>[]).every(isStep)) return `each step of ${at} needs what to "do" and what you should "see"`
     if (path.missing !== undefined && (!Array.isArray(path.missing) || !path.missing.every((m) => typeof m === 'string'))) return `${at}: "missing" must be a list of texts`
+    if (path.issue != null && !['string', 'number'].includes(typeof path.issue)) return `${at}: "issue" must be the id of an issue`
+    if (path.uses_sound !== undefined && typeof path.uses_sound !== 'boolean') return `${at}: "uses_sound" must be true or false`
+    if (path.microphone !== undefined && path.microphone !== 'allowed' && path.microphone !== 'refused') return `${at}: "microphone" must be "allowed" or "refused"`
   }
   return null
 }

@@ -36,6 +36,28 @@ in front of you.
 - Expected values come from the issue and the spec, never recomputed the way your code computes them.
 - **Do not refactor**: a review session runs on this branch after you.
 
+## What always has to work
+
+You are responsible for this on every screen and request you build, also when the issue, the spec and the design don't
+mention it. Each that applies has a test:
+
+- **A request that fails**, with no connection or an error from the server: the app says so in plain words, keeps what the
+  user typed, and lets them try again. That goes for every load and every save.
+- **A login the server refuses**, such as an expired one or one it no longer knows: the app forgets it and shows the
+  sign-in screen, wherever the user is. Nobody is ever stuck on a screen without a way out.
+- **The keyboard**: the field being typed in and the button that sends it stay visible, or can be scrolled to, and the
+  keyboard can be closed.
+- **Text fits**: a label is never cut off or broken inside a word, also with the longest value it can have.
+
+A design shows a screen at its best: that it leaves one of these out is no decision against it.
+
+## The test in the app
+
+Before your issue joins the rest, a tester walks its test paths in the real app on an iPhone simulator, compares each
+screen with its design, and sends back what is wrong. They are those in `{{run.home}}/plan.json` (`test_paths`) whose
+`issue` is this one, by its number or its `id` there. Build so that each step works as it says, also where the cause is
+in what an earlier issue built. Never change a test path.
+
 ## When the plan can't work as written
 
 **You decide, and you go on.** Nobody answers a question during the build, and you wait for no other issue. When the
@@ -97,7 +119,8 @@ full suite afterwards, and it's blocked here. **Only the gate's result counts**:
 ## An earlier attempt
 
 If this is not empty, it is why your last attempt failed. Its work is here, committed: read any file this names first,
-and build on it.
+and build on it. When the app was tested, look at the screenshots it names, find the cause of each point, and write the
+test that would have caught it.
 
 ```
 {{last_failure}}

@@ -23,6 +23,9 @@ One repo, with npm workspaces, on Node 22 (`.nvmrc`), in strict TypeScript every
 - The app finds the backend through the launch argument `apiUrl` (`Settings.get("apiUrl")` from `react-native`), else
   `EXPO_PUBLIC_API_URL`, else `http://localhost:3000`. The backend takes its port from `PORT` and its database file from
   `DATABASE_FILE`. So the tester can run the app several times side by side.
+- The one client in `src/api/` handles what goes wrong for every request: when the backend refuses the saved login (401),
+  it deletes the login from the phone and the app shows the sign-in screen; when there is no connection or an error, the
+  screen gets an error it can show, with a way to try again.
 - A secret, such as the key of an outside service, is only ever read by the backend, from a git-ignored
   `.env`. `.env.example` is committed, and names each one without its value.
 - `.gitignore` has at least `node_modules`, `.env`, `.expo`, `dist`, `coverage`, `reports`, `stryker-tmp`, the database file, and

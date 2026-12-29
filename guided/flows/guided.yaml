@@ -6,7 +6,7 @@
 # Then the planning session asks you until nothing that changes the product is open, and fills in what is missing: the spec, when you start without one, and its issues, with their dependencies. The
 # spec and its issues are put on GitHub, and you approve the plan: start now, start later, or ask for
 # a change, also to an earlier answer. Nothing is built before that. Build: the latest main is brought in and the gates run, then each issue is
-# built test-first, checked, reviewed and merged into the run branch, one at a time. Then the names
+# built test-first, checked, reviewed, tried in the real app and merged into the run branch, one at a time. Then the names
 # are fixed, the whole branch is reviewed, every finding is checked, and a draft PR opens with the
 # gaps. You decide on the gaps, one session makes the changes, and you approve them before Merge.
 #
@@ -252,7 +252,7 @@ nodes:
   # below runs on an incomplete build, and Continue tries that issue again and then goes on.
   - id: build
     label: Build
-    description: "Builds each part on its own: code and tests, your checks, a review, then it joins the rest. The checks also put small mistakes into the new code, to see whether its tests notice them. Parts that do not wait for each other are built at the same time."
+    description: "Builds each part on its own: code and tests, your checks, a review, a try in the real app, then it joins the rest. The checks also put small mistakes into the new code, to see whether its tests notice them. Parts that do not wait for each other are built at the same time."
     for_each: "{{publish.output.issues}}"
     concurrency: 3
     item_branch: "{{run.branch}}-{{item.id}}"
@@ -264,7 +264,7 @@ nodes:
       - id: implement
         label: Write the code
         agent: guided/implement.md
-        max_runs: 4
+        max_runs: 6                          # two of them for what the tester finds
         timeout: 3h
       # What the agent decided where the plan was wrong goes to the spec and its issues on GitHub, where the
       # agents of issues not yet built read it, and to the plan. A merged issue stays as it is.
@@ -281,7 +281,7 @@ nodes:
       - id: review
         label: Review
         agent: guided/review.md
-        max_runs: 3
+        max_runs: 8                          # it also runs once after each implement
         timeout: 90m
       - id: review_gate
         label: Run the checks again
@@ -293,6 +293,34 @@ nodes:
         shell: 'mkdir -p "{{run.home}}/reviews" && printf "%s\n" "$REVIEW" > "{{run.home}}/reviews/{{item.id}}.md"'
         env:
           REVIEW: "{{review.output}}"
+
+      # The test paths of this issue are walked in the real app before it joins the rest, so that nothing is
+      # built on a mistake. Red twice, it goes back; from the third time on, you say whether it goes on. What
+      # can't be tested holds nothing up: every path is walked again once everything is built.
+      - id: pick_issue_paths
+        shell: 'node "{{flow.dir}}/../scripts/guided/pick-issue-paths.mjs" "{{run.home}}/plan.json" {{item.id}} "{{run.home}}/issue-paths/{{item.id}}.json"'
+      - id: test_issue
+        label: Test it in the app
+        test: guided/test.md
+        start_app: guided/start-app.md
+        test_paths: "{{run.home}}/issue-paths/{{item.id}}.json"
+        design: "{{run.home}}/design.json"
+        lanes: "{{inputs.lanes}}"
+        continue_on_error: true
+      - id: check_issue_test
+        label: Does it work in the app?
+        shell: 'node "{{flow.dir}}/../scripts/guided/check-issue-paths.mjs" "{{run.home}}/issue-paths" {{item.id}}'
+        env:
+          TEST_REPORT: "{{test_issue.output}}"
+          TEST_STATUS: "{{test_issue.status}}"
+        retry_from: implement
+      - id: go_on_red
+        label: Go on anyway?
+        when: "{{check_issue_test.output.ask}}"
+        ask:
+          title: "{{item.title}}: not right in the app yet"
+          question: "After several tries, the app still isn't as planned:\n\n{{check_issue_test.output.text}}\n\nGo on with it as it is? It is tested again once everything is built, and you decide then what to fix. With No, say what to do differently, and it is tried again."
+        retry_from: implement
 
       - id: integrate
         lock: merge

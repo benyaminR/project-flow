@@ -92,21 +92,31 @@ your instructions say.
 A tester walks each in the real app on an iPhone simulator, and the user approves them with the plan.
 
 8. **One for each new thing a user can do** once the plan is built, **plus one for a failure the spec describes**, such as
-   no connection or a wrong password.
+   no connection or a wrong password. A failure on another screen, or a screen with a field to type in, that no path
+   reaches yet gets a step on one that comes close.
 9. Each says what it `needs` to start (who is signed in, which data is there), and has `steps`, each with what to `do` and
    what you should `see`, as the design shows it, in a user's words: "Tap Export", never `exportButton`, a file or an
    identifier.
 10. Leave `test_paths` empty when the plan changes no screen, or when the repo is not an iOS app and the plan doesn't make it
     one, and say which in `no_test_paths`, in one sentence.
-11. What a test path needs that the test setup doesn't have, such as a second test login, goes in its `missing`. The user
-    can approve it anyway; it is then reported as not tested.
+11. **Only what keeps a test path from being walked at all** goes in its `missing`, such as a second test login the test
+    setup doesn't have: with anything in it, the path is not walked, and reported as not tested. What stands in for the
+    real thing, such as a sound file for a real guitar, is no such thing: say it in `needs`, or in the step that uses it.
+12. Each names the `issue` it is walked with, before that issue is merged: the first one with which everything on the path
+    works, counting only that issue and those it waits for, directly or through another. Follow the path step by step to
+    find it. When no issue has all of it, `issue` is `null`. Every path is walked again once everything is built.
+13. A path on which the app plays or listens to a sound has `uses_sound: true`, so that no other one is heard meanwhile:
+    the simulator hears what the Mac's speakers play. A step that needs a sound names its file. `microphone` is
+    `"allowed"` or `"refused"` when the app may, or may not, use the microphone from the start; leave it out when the app
+    doesn't use it, or when a step of the path answers its question.
 
 ## The test setup
 
 `.project-flow/test-setup.md` says how the tester starts the app on this Mac. If the repo has it, use it as it is and leave
 `test_setup` out. If it doesn't, and there are test paths, write it as `test_setup`, one plain text file, from what the repo
 shows, or from `stack.md`: how to start the backend and the app, the test logins, how to fill in test data, and which
-git-ignored files, such as `.env`, to copy from the developer's checkout. **It only names a backend on this Mac**
+git-ignored files, such as `.env`, to copy from the developer's checkout. Where the app listens to a sound, it names the
+sound files in the repo that the tester plays with `afplay`; an issue makes those that aren't there. **It only names a backend on this Mac**
 (`localhost`), never one on the internet, and never production. Write down what you can't find out as missing, and list it
 in the test paths that need it.
 
@@ -135,6 +145,7 @@ Write `{{run.home}}/plan.json`, as JSON:
         { "do": "Open Orders", "see": "Your two orders, newest first" },
         { "do": "Tap Export", "see": "A CSV file with two rows" }
       ],
+      "issue": "export",
       "missing": []
     }
   ],

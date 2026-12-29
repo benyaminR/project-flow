@@ -16,6 +16,11 @@ does. `{{run.home}}/design.json` names each screen's design; list the parts, fro
 prototype's file in `source`. When the design is only a picture, open it to list them. How it looks is not yours to
 check: the tester compares the real screens with the design.
 
+**And check what always has to work**, on each screen and request the diff adds, whether or not the issue mentions it: a
+load or save that fails says so, keeps what was typed and can be tried again; a login the server refuses leads back to
+the sign-in screen; the keyboard hides neither the field nor its button; no text is cut off. What is missing is a finding
+to fix, with a test.
+
 ## Step 2: fix
 
 - Every **Spec** finding, and each known gap of the implement report that the issue asks for.
