@@ -105,10 +105,9 @@ A tester walks each in the real app on an iPhone simulator, and the user approve
 12. Each names the `issue` it is walked with, before that issue is merged: the first one with which everything on the path
     works, counting only that issue and those it waits for, directly or through another. Follow the path step by step to
     find it. When no issue has all of it, `issue` is `null`. Every path is walked again once everything is built.
-13. An app that listens to the microphone is tested with a sound file instead, which the path names in `mic_file`, relative
-    to the repo root. The first issue that needs this **test mic** builds it, and the issue a path is walked with commits
-    its sound file. `microphone` is `"allowed"` or `"refused"` when the app may, or may not, use the microphone from the
-    start; leave it out when the app doesn't use it, or when a step of the path answers its question.
+13. A path on which the app listens names the sound file it hears in `mic_file`, relative to the repo root. `microphone` is
+    `"allowed"` or `"refused"` when the app may, or may not, use the microphone from the start; leave it out when the app
+    doesn't use it, or when a step of the path answers its question.
 
 ## The test setup
 
