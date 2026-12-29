@@ -176,17 +176,35 @@ struct PlanApprovalView: View {
     }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
   }
 
-  /** What will be tested, in plain steps: change, add or remove test paths here, and they are approved with the plan. */
+  /** What will be tested, in plain steps, under the issue it is tested with: change, add or remove test paths here, and
+   * they are approved with the plan. */
   @ViewBuilder private func testPaths(_ plan: PlanShown) -> some View {
     Text("What will be tested").font(.title3.weight(.semibold))
     if shownPaths.isEmpty {
       Text(plan.no_test_paths ?? "Nothing will be tested.").foregroundStyle(.secondary)
     }
-    ForEach(Array(shownPaths.enumerated()), id: \.element.id) { i, path in pathPanel(i, path) }
+    let isWith = { (path: TestPath, issue: PlanIssue) in path.issue.map { [issue.id.description, issue.number.map(String.init)].contains($0.description) } ?? false }
+    if !shownPaths.isEmpty {
+      Text("Each issue is tested in the app before it joins the rest, and everything is tested again at the end.").foregroundStyle(.secondary)
+      ForEach(plan.issues, id: \.id.description) { issue in
+        pathGroup(issue.number.map { "#\($0) \(issue.title)" } ?? issue.title, empty: "No test in the app of its own.") { isWith($0, issue) }
+      }
+      pathGroup("Only at the end, once everything is built", empty: nil) { path in !plan.issues.contains { isWith(path, $0) } }
+    }
     Button("Add a test path") {
       var all = shownPaths
       all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil))
       paths = all
+    }
+  }
+
+  /** The test paths that belong together, under a heading; without any, `empty` says so, or nothing is shown. */
+  @ViewBuilder private func pathGroup(_ title: String, empty: String?, isIn: (TestPath) -> Bool) -> some View {
+    let paths = Array(shownPaths.enumerated()).filter { isIn($0.element) }
+    if !paths.isEmpty || empty != nil {
+      Text(title).font(.headline).padding(.top, 8)
+      if paths.isEmpty, let empty { Text(empty).font(.callout).foregroundStyle(.secondary) }
+      ForEach(paths, id: \.element.id) { i, path in pathPanel(i, path) }
     }
   }
 
