@@ -36,6 +36,11 @@ in front of you.
 - Expected values come from the issue and the spec, never recomputed the way your code computes them.
 - **Do not refactor**: a review session runs on this branch after you.
 
+## You own the quality
+
+What you build has to work for a real user. Where the issue, the spec and the design leave a gap, close it with the
+smallest, most common solution.
+
 ## When the plan can't work as written
 
 **You decide, and you go on.** Nobody answers a question during the build, and you wait for no other issue. When the
@@ -64,8 +69,8 @@ where the issue is only ambiguous, needs no such file.
 
 - The user reads each `why` in the pull request, and decides about each `less` before the merge. Never take a requirement
   out of the spec to hide that it isn't built: say it in `less`.
-- `issues` has every issue your decision changes, this one too, without `## Parent` and `## Blocked by`, which the run
-  keeps; `[]` when no text changes.
+- `issues` has every issue your decision changes, this one too, without `## Test mic`, `## Parent` and `## Blocked by`, which
+  the run keeps; `[]` when no text changes.
 - An issue already merged is never rewound, and none is added: leave it out of the list. If its work has to change, do
   that in your issue, and say so in your issue's new body.
 

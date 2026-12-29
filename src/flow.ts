@@ -94,8 +94,9 @@ export interface AskNode extends NodeCommon {
 
 /**
  * The tester: walks the approved test paths in the real app on an iOS simulator, on video, and only
- * reports. `test` is the prompt of each test path's session and `start_app` that of the session that
- * reads the test setup, each inline or a `.md` path; `prompt` and `startPrompt` are the templates to render.
+ * reports. Inside a for-each it tests the item's branch, one item at a time. `test` is the prompt of each
+ * test path's session and `start_app` that of the session that reads the test setup, each inline or a `.md`
+ * path; `prompt` and `startPrompt` are the templates to render.
  */
 export interface TestNode extends NodeCommon, CommandLimits {
   test: string, prompt: string, start_app: string, startPrompt: string
@@ -155,10 +156,12 @@ export type InputValue = string | number | boolean
 
 export interface Input { name: string, type: InputType, default?: InputValue, description?: string }
 
-/** What holds for every node: a `timeout` where it has none of its own, and what agent sessions may not run. */
+/** What holds for every node: a `timeout` where it has none of its own, and what agent sessions may not run or write. */
 export interface Defaults {
   timeout?: string
   blocked_commands?: BlockedCommands[]
+  /** Files that no agent session may change; the flow's own shells may. */
+  locked_files?: string[]
 }
 
 export interface Flow {
@@ -179,7 +182,7 @@ export interface Flow {
 export type LoadResult = { ok: true, flow: Flow } | { ok: false, errors: string[] }
 
 const TOP_LEVEL_KEYS = ['inputs', 'base', 'run_branch', 'gates', 'handlers', 'defaults', 'nodes']
-const DEFAULTS_KEYS = ['timeout', 'blocked_commands']
+const DEFAULTS_KEYS = ['timeout', 'blocked_commands', 'locked_files']
 const PAYLOAD_KEYS = ['agent', 'shell', 'gate', 'merge', 'ask', 'test']
 /** What the app shows of a node, and where it draws it. */
 const SHOWN_KEYS = ['id', 'label', 'description', 'phase', 'path']
@@ -267,6 +270,10 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       for (const key of Object.keys(doc.defaults)) if (!DEFAULTS_KEYS.includes(key)) errors.push(`"defaults": unknown key "${key}"`)
       checkDuration(doc.defaults.timeout, '"defaults"', errors)
       checkBlockedCommands(doc.defaults.blocked_commands, '"defaults"', errors)
+      const files = doc.defaults.locked_files
+      if (files !== undefined && (!Array.isArray(files) || !files.every((file) => typeof file === 'string' && /^(\/|\{\{\s*run\.home\s*\}\}\/)/.test(file)))) {
+        errors.push('"defaults": locked_files must be a list of full paths, such as "{{run.home}}/plan.json"')
+      }
     }
   }
 
@@ -429,7 +436,6 @@ export function parseFlow(source: string, path: string, { isPromptFileRead = tru
       if (typeof node.test_paths !== 'string') errors.push(`${label}: a test node needs test_paths, the JSON file with the test paths`)
       if (node.design !== undefined && typeof node.design !== 'string') errors.push(`${label}: design must be the design's JSON file`)
       if (node.lanes !== undefined && !isLanes(node.lanes)) errors.push(`${label}: lanes must be a whole number from 1 to ${MAX_LANES}, or one number input, as in "{{inputs.lanes}}"`)
-      if (isInForEach) errors.push(`${label}: a test node runs once per run, so it can't be inside a for-each`)
     }
     if (type === 'agent') {
       node.prompt = readPrompt('agent')
@@ -760,6 +766,7 @@ function checkReferences(doc: Raw, inputs: Input[], ids: Set<string>, errors: st
   }
   check(doc.base, '"base"', ['id'], new Set())
   check(doc.run_branch, '"run_branch"', ['id', 'base'], new Set())
+  for (const file of isMap(doc.defaults) && Array.isArray(doc.defaults.locked_files) ? doc.defaults.locked_files : []) check(file, '"defaults"', RUN_FIELDS, new Set())
   const earlier = new Set<string>()
   /** The nodes that run together with the one being checked: none of them can refer to another. */
   let group: { name: unknown, ids: string[] } | undefined

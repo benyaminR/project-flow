@@ -604,6 +604,21 @@ test('a plan whose test setup names a backend that is not on the Mac is not show
   assert.match(lookalike.runFile('plan', 'events.log'), /not on this Mac: http:\/\/127\.shop\.example\.com:8080/)
 })
 
+test('a plan with a test path walked with an issue it doesn\'t have, or with a mic file it can\'t read, is not shown', () => {
+  const readRefusal = (change: Record<string, unknown>): string => {
+    const repo = new TestRepo()
+    repo.writeFlow('plan', PLAN_APPROVAL)
+    repo.scriptClaude({ sessions: [writePlanSession({ ...PLAN_WITH_PATHS, test_paths: [{ ...PLAN_WITH_PATHS.test_paths[0], ...change }] })] })
+    repo.cliWithEnv({ PLAN: join(repo.runHome('plan'), 'plan.json') }, 'start', 'plan')
+    return repo.runFileExists('plan', 'questions/run/approve_plan-1.json') ? 'shown' : repo.runFile('plan', 'events.log')
+  }
+
+  assert.equal(readRefusal({ issue: 'export', mic_file: 'sounds/e4.wav' }), 'shown')
+  assert.equal(readRefusal({ issue: null }), 'shown')
+  assert.match(readRefusal({ issue: 'import' }), /the test path "export-orders" is walked with issue "import", which is not in the plan/)
+  assert.match(readRefusal({ mic_file: '../e4.wav' }), /"mic_file" must be a sound file inside the repo/)
+})
+
 test('a plan shows its design, kept in the run home, with each changed screen; a design kept in the repo is not shown', () => {
   const repo = new TestRepo()
   repo.writeFlow('plan', PLAN_APPROVAL)

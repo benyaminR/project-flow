@@ -314,6 +314,28 @@ nodes:
   ]) assert.ok(r.stderr.includes(error), `${error}\n${r.stderr}`)
 })
 
+test('no session may change a locked file, whose path has to be a full one', () => {
+  const repo = new TestRepo()
+  const flow = (file: string): string => `
+run_branch: pf/hello
+defaults:
+  locked_files: ["${file}"]
+nodes:
+  - id: implement
+    agent: Do the thing.
+`
+  repo.scriptClaude({ sessions: [{}] })
+  repo.writeFlow('hello', flow('{{run.home}}/approved.json'))
+  repo.writeFlow('bad', flow('approved.json'))
+
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  const { argv } = repo.claudeSessions()[0]
+  assert.match(argv[argv.indexOf('--disallowedTools') + 1], /^Edit\(\/\/.*\/approved\.json\)$/)
+  const bad = repo.cli('start', 'bad')
+  assert.equal(bad.code, 2)
+  assert.match(bad.stderr, /"defaults": locked_files must be a list of full paths/)
+})
+
 test('a timeout that is not a duration is a flow error', () => {
   const repo = new TestRepo()
   repo.writeFlow('bad', `

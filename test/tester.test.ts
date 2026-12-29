@@ -301,6 +301,10 @@ test('every test path starts from the same test data and a fresh app: what the p
   assert.equal(backends.length, 2)
   assert.deepEqual(backends.map(isAlive), [false, false])
   const calls = repo.simulatorCalls('xcrun')
+  // Deleting the app leaves its login in the keychain, so that is cleared before the app is installed again.
+  const again = calls.slice(calls.indexOf('simctl uninstall FAKE-UDID com.example.shop'))
+  assert.equal(again[1], 'simctl keychain FAKE-UDID reset')
+  assert.match(again[2], /^simctl install FAKE-UDID /)
   assert.equal(calls.filter((c) => c === 'simctl uninstall FAKE-UDID com.example.shop').length, 1)
   assert.equal(calls.filter((c) => c.startsWith('simctl install FAKE-UDID ')).length, 2)
 })
@@ -319,7 +323,7 @@ test('test data that can\'t be put back leaves only that path not tested, with t
   assert.equal(r.code, 0, r.stderr + r.stdout)
   const report = readTestReport(repo)
   assert.deepEqual(report.paths.map((p) => p.result), ['passed', 'not-tested', 'passed'])
-  assert.match(report.paths[1].not_tested_because!, /the test data could not be put back: filling in the test data failed: database-is-locked/)
+  assert.match(report.paths[1].not_tested_because!, /the simulator could not be put back as it was: filling in the test data failed: database-is-locked/)
 })
 
 test('what the user already decided about a path\'s screens reaches its session, and a mismatch names the decided gap it goes against', () => {
@@ -959,4 +963,91 @@ test('the lanes chosen at the start are taken up to five, and never more than th
   assert.equal(r.code, 0, r.stderr + r.stdout)
   assert.match(repo.runFile('tests', 'events.log'), /9 lanes asked for · 5 taken/)
   assert.equal(repo.simulatorCalls('xcrun').filter((c) => c.startsWith('simctl create ')).length, 2)
+})
+
+test('saved logins that can\'t be cleared leave the next path not tested, with the reason, never walked with an old login', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a', 'b') })
+  failsAtFirst(repo, 'xcrun', '"simctl keychain "*', 3, 'keychain is locked')
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const [a, b] = readTestReport(repo).paths
+  assert.equal(a.result, 'passed')
+  assert.equal(b.result, 'not-tested')
+  assert.match(b.not_tested_because!, /the saved logins could not be cleared: keychain is locked/)
+})
+
+test('only a path with a mic file opens the app with it', () => {
+  const repo = newTesterRepo()
+  const [tuner, plain] = onePerId('a', 'b')
+  writeTesterFlow(repo, { test_paths: [{ ...tuner, mic_file: 'sounds/e4.wav' }, plain] })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', startApp(repo)), passesEveryStep(1)] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  const withFile = /--launch-args=-testMicFile --launch-args=\/\S*\/sounds\/e4\.wav/
+  assert.equal(repo.simulatorCalls('agent-device').filter((c) => withFile.test(c)).length, 1)
+  const [first, second] = repo.claudeSessions().slice(1).map((s) => s.prompt)
+  assert.match(first, withFile, 'the session opens it again the same way')
+  assert.match(first, /test mic/)
+  assert.doesNotMatch(second, /test mic|testMicFile/)
+})
+
+/** A flow that tests each of two items in the app, each on its own branch, after writing its name there. */
+function writeItemsFlow(repo: TestRepo): void {
+  repo.write('test-paths.json', JSON.stringify({ test_paths: onePerId('a') }))
+  repo.git('add', '-A')
+  repo.git('commit', '-q', '-m', 'test paths')
+  repo.writeFlow('tests', `
+run_branch: pf/tests
+nodes:
+  - id: list
+    shell: "cp test-paths.json {{run.home}}/test-paths.json; echo '[{\\"id\\":\\"one\\"},{\\"id\\":\\"two\\"}]'"
+  - id: each
+    for_each: "{{list.output}}"
+    concurrency: 2
+    item_branch: "pf/tests-{{item.id}}"
+    nodes:
+      - { id: write, shell: "echo {{item.id}} > item.txt" }
+      - id: test
+        test: Walk the test path.
+        start_app: Read the test setup.
+        test_paths: "{{run.home}}/test-paths.json"
+`)
+}
+
+test('inside a for-each the tester builds the item\'s own branch, one item at a time, and keeps each report apart', () => {
+  const repo = newTesterRepo()
+  const d = repo.claudeDir
+  writeItemsFlow(repo)
+  repo.scriptClaude({ sessions: [
+    // The start session and the walk of either item: the first one writes how to build, the second walks.
+    { run: `case "$FAKE_CLAUDE_PROMPT" in Read*) printf '%s' '${JSON.stringify({ ...JSON.parse(startApp(repo)), build: `mkdir build && mkdir build/Shop.app; cat item.txt >> ${d}/built` })}' > "$PROJECT_FLOW_TEST_DIR/start.json" ;; *) ${passesEveryStep(1).run} ;; esac` },
+  ] })
+
+  const r = repo.cli('start', 'tests')
+
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.deepEqual(readFileSync(join(d, 'built'), 'utf8').trim().split('\n').sort(), ['one', 'two'])
+  for (const item of ['one', 'two']) assert.equal(JSON.parse(repo.runFile('tests', `tests/items/${item}/test-1/report.json`)).paths[0].result, 'passed')
+  // The second simulator is made only after the first is gone.
+  const calls = repo.simulatorCalls('xcrun').filter((c) => /^simctl (create|delete) /.test(c)).map((c) => c.split(' ')[1])
+  assert.deepEqual(calls, ['create', 'delete', 'create', 'delete'])
+  assert.match(repo.runFile('tests', 'events.log'), /another part of this run is testing on this Mac/)
+})
+
+test('an app that can\'t be built says so in the report, with every path not tested', () => {
+  const repo = newTesterRepo()
+  writeTesterFlow(repo, { test_paths: onePerId('a') })
+  repo.scriptClaude({ sessions: [writesInTestFolder('start.json', JSON.stringify({ ...JSON.parse(startApp(repo)), build: 'echo no such module >&2; exit 1' }))] })
+
+  assert.equal(repo.cli('start', 'tests').code, 0)
+
+  const report = readTestReport(repo)
+  assert.equal(report.build_failed, 'no such module')
+  assert.equal(report.paths[0].result, 'not-tested')
 })

@@ -98,8 +98,11 @@ A tester walks each in the real app on an iPhone simulator, and the user approve
    identifier.
 10. Leave `test_paths` empty when the plan changes no screen, or when the repo is not an iOS app and the plan doesn't make it
     one, and say which in `no_test_paths`, in one sentence.
-11. What a test path needs that the test setup doesn't have, such as a second test login, goes in its `missing`. The user
-    can approve it anyway; it is then reported as not tested.
+11. What keeps a test path from being walked at all, such as a second test login the test setup doesn't have, goes in its
+    `missing`: it is then not walked, and reported as not tested.
+12. Each names the `issue` it is walked with, before that issue is merged: the first one with which everything on the path
+    works, counting only that issue and those it waits for; `null` when there is none. All are walked again at the end.
+13. A path on which the app listens names the sound file it hears in `mic_file`, relative to the repo root.
 
 ## The test setup
 
@@ -135,6 +138,7 @@ Write `{{run.home}}/plan.json`, as JSON:
         { "do": "Open Orders", "see": "Your two orders, newest first" },
         { "do": "Tap Export", "see": "A CSV file with two rows" }
       ],
+      "issue": "export",
       "missing": []
     }
   ],

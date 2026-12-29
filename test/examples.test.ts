@@ -85,7 +85,7 @@ appendFileSync(h + '/sessions', kind + '\\n')
 if (/^Implement issue/.test(kind)) {
   writeFileSync('orders.txt', 'orders\\n')
   console.log('implemented')
-} else if (/^Review and fix/.test(kind)) {
+} else if (/^Review (and fix|the work on issue)/.test(kind)) {
   console.log('Not fixed: the order total is computed twice in orders.txt, left because the issue did not ask.')
 } else if (/^Fix the names/.test(kind)) {
   writeFileSync('renamed.txt', 'orderNo became orderNumber\\n')
@@ -694,6 +694,14 @@ if (/^Find the commands/.test(kind)) {
   // Walked again after the changes, the export works, unless $HOME/still-wrong says otherwise.
   const isAgain = /The user already decided this/.test(prompt)
   const still = { step: 1, kind: 'does-not-work', expected: 'One charge', seen: 'Two charges', gap: 1 }
+  // Walked with its issue, the export is wrong until its implement session was sent back as often as $HOME/early-red says.
+  if (/Only part of the app is built/.test(prompt)) {
+    const reds = existsSync(h + '/early-red') ? Number(readFileSync(h + '/early-red', 'utf8')) : 0
+    if (reds) writeFileSync(h + '/early-red', String(reds - 1))
+    writeFileSync(process.env.PROJECT_FLOW_TEST_DIR + '/report.json', JSON.stringify({ steps: [{ step: 1, result: reds ? 'mismatch' : 'passed', started_at: startedAt }], mismatches: reds ? [{ step: 1, kind: 'does-not-work', expected: 'A CSV file', seen: 'A blank page' }] : [] }))
+    console.log('Walked.')
+    process.exit(0)
+  }
   const report = isAgain ? { steps: [{ step: 1, result: existsSync(h + '/still-wrong') ? 'mismatch' : 'passed', retried: false, started_at: startedAt }], mismatches: existsSync(h + '/still-wrong') && /Export your orders/.test(prompt) ? [still] : [] }
     : /Export your orders/.test(prompt)
     ? { steps: [{ step: 1, result: 'mismatch', retried: true, started_at: startedAt }], mismatches: [{ step: 1, kind: 'does-not-work', expected: 'A CSV file with two rows', seen: 'An empty CSV file', screenshot: 'export.png' }] }
@@ -947,7 +955,7 @@ test('in the guided flow, an issue that finds the plan wrong decides by itself: 
   assert.match(repo.claudeSessions().find((s) => /^Check every finding/.test(s.prompt))!.prompt, /plan-corrections\//)
 })
 
-test('the test setup the plan wrote is put in the repo once the plan is approved, and test paths changed during the build are marked as changed', { timeout: 180_000 }, () => {
+test('the test setup the plan wrote is put in the repo once the plan is approved, and the test paths stay as approved, whatever a session writes to the plan', { timeout: 180_000 }, () => {
   const repo = guidedRepo()
   writeFileSync(join(repo.home, 'plan-changes'), '')
   assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
@@ -958,8 +966,10 @@ test('the test setup the plan wrote is put in the repo once the plan is approved
   assert.equal(built.code, 4, built.stderr + built.stdout)
   assert.equal(repo.git('show', 'project-flow/guided-40:.project-flow/test-setup.md'), '# Test setup\n\nBackend: `npm run dev`, on http://localhost:8080.\nLogin: test@example.com / test1234.')
   const kept = JSON.parse(repo.runFile(GUIDED_RUN, 'test-paths.json'))
-  assert.deepEqual(kept.test_paths.map((p: { id: string, changed?: boolean }) => [p.id, p.changed === true]), [['export', true], ['empty', false]])
-  assert.deepEqual(kept.test_paths[0].steps, [{ do: 'Open Orders, then tap Export', see: 'A choice between CSV and PDF' }])
+  assert.deepEqual(kept.test_paths.map((p: { id: string }) => p.id), ['export', 'empty'])
+  assert.notEqual(kept.test_paths[0].steps[0].see, 'A choice between CSV and PDF')
+  const built42 = repo.claudeSessions().find((s) => /^Implement issue #42/.test(s.prompt))!
+  assert.ok(built42.argv.some((arg) => /^Edit\(\/\/.*\/test-paths\.json\)$/.test(arg)), 'and no session may write to them')
 })
 
 test('in the guided flow, the tester walks the approved paths after the reviews: a mismatch goes to the check to become a gap, and a path not tested is named under Evidence', { timeout: 180_000 }, () => {
@@ -979,6 +989,62 @@ test('in the guided flow, the tester walks the approved paths after the reviews:
   assert.match(evidence, /- \*\*Seen working in the app:\*\* 0 of 2 test paths passed on an iPhone simulator, on video\./)
   assert.match(evidence, /- \*\*Not tested:\*\* Export without orders: the simulator lost its network\./)
   assert.doesNotMatch(evidence, /This flow has no tester/)
+})
+
+/** A plan whose export path is walked with the button's issue, #42; the other path only at the end. */
+const PLAN_TESTED_EARLY = { ...GUIDED_PLAN, test_paths: [{ ...GUIDED_PLAN.test_paths[0], issue: 'button' }, GUIDED_PLAN.test_paths[1]] }
+
+/** How often each kind of session ran, by the first words of its prompt. */
+const countSessions = (repo: TestRepo, kind: RegExp): number => sessionsOf(repo).filter((s) => kind.test(s)).length
+
+test('in the guided flow, an issue whose test path is red goes back before it is merged, and every path is walked again at the end', { timeout: 240_000 }, () => {
+  const repo = guidedRepo({ plan: PLAN_TESTED_EARLY })
+  writeFileSync(join(repo.home, 'early-red'), '1')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  const r = repo.cli('resume', GUIDED_RUN)
+
+  assert.equal(r.code, 4, r.stderr + r.stdout)
+  const { nodes } = JSON.parse(repo.runFile(GUIDED_RUN, 'state.json'))
+  const [csv, button] = [nodes.build.items['41'].nodes, nodes.build.items['42'].nodes]
+  assert.equal(csv.test_issue.status, 'skipped', 'no path is walked with the first issue')
+  assert.deepEqual([button.implement.runs, button.test_issue.runs, button.merge.runs], [2, 2, 1])
+  assert.equal(button.go_on_red.status, 'skipped')
+  assert.ok(repo.claudeSessions().some((s) => s.prompt.includes('Expected: A CSV file Seen: A blank page') && !/^Walk/.test(s.prompt)), 'the implement session is told what was seen')
+  const early = repo.claudeSessions().find((s) => /Only part of the app is built/.test(s.prompt))!
+  assert.match(early.prompt, /issue #42, "Export button"[\s\S]*A button that downloads them\./)
+  assert.equal(countSessions(repo, /^Walk one test path/), 4, 'twice early, then both paths at the end')
+  assert.equal(JSON.parse(nodes.test.output).paths.length, 2)
+})
+
+test('in the guided flow, an issue that stays red is asked about: No sends it back with your words, Yes lets it join the rest', { timeout: 240_000 }, () => {
+  const repo = guidedRepo({ plan: PLAN_TESTED_EARLY })
+  writeFileSync(join(repo.home, 'early-red'), '9')
+  assert.equal(repo.cli('start', 'guided', '--start', '40').code, 4)
+  answerGuided(repo, 'approve_plan-1', { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+  const readItem = () => JSON.parse(repo.runFile(GUIDED_RUN, 'state.json')).nodes.build.items['42']
+  const answerItem = (question: string, body: unknown): void => {
+    const answers = join(repo.runHome(GUIDED_RUN), 'answers', '42')
+    mkdirSync(answers, { recursive: true })
+    writeFileSync(join(answers, `${question}.json`), JSON.stringify(body))
+  }
+
+  const asked = readItem().nodes
+  assert.deepEqual([asked.implement.runs, asked.go_on_red.status, asked.merge.runs], [3, 'asking', 0])
+  const ask = asked.go_on_red.runs
+  assert.match(repo.runFile(GUIDED_RUN, `questions/42/go_on_red-${ask}.json`), /Expected: A CSV file Seen: A blank page/)
+  answerItem(`go_on_red-${ask}`, { answers: ['No'], comment: 'Save it as a file first.' })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+
+  const again = readItem().nodes
+  assert.deepEqual([again.implement.runs, again.go_on_red.status], [4, 'asking'])
+  assert.ok(repo.claudeSessions().some((s) => s.prompt.includes('Save it as a file first.')))
+  answerItem(`go_on_red-${again.go_on_red.runs}`, { answers: ['Yes'] })
+  assert.equal(repo.cli('resume', GUIDED_RUN).code, 4)
+
+  assert.equal(readItem().status, 'done')
 })
 
 /** The fold of one test path under the PR's Evidence, from its `<details>` to its `</details>`. */

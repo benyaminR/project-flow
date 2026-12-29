@@ -11,11 +11,15 @@ struct PlanIssue: Decodable, Equatable { let id: PlanId; let number: Int?; let t
 struct PlanSpec: Decodable, Equatable { let number: Int?; let title: String? }
 
 /** An issue's id: a number for an issue that exists, a short name for a new one. */
-enum PlanId: Decodable, Equatable, CustomStringConvertible {
+enum PlanId: Codable, Equatable, CustomStringConvertible {
   case number(Int), name(String)
   init(from decoder: Decoder) throws {
     let c = try decoder.singleValueContainer()
     if let n = try? c.decode(Int.self) { self = .number(n) } else { self = .name(try c.decode(String.self)) }
+  }
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self { case .number(let n): try c.encode(n); case .name(let s): try c.encode(s) }
   }
   var description: String { switch self { case .number(let n): String(n); case .name(let s): s } }
 }
@@ -25,12 +29,15 @@ struct TestStep: Codable, Equatable { var `do`: String; var see: String }
 
 /** A way through the app the tester walks: what it needs to start, its steps, and what it needs that is missing. */
 struct TestPath: Codable, Equatable, Identifiable {
-  var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?; var changed: Bool?
+  var id: String; var title: String; var needs: String; var steps: [TestStep]; var missing: [String]?
+  /** The issue it is walked with before that one is merged, and the sound file its test mic hears: kept as the plan has them. */
+  var issue: PlanId? = nil; var mic_file: String? = nil
   /** The test path as the answer sends it. */
   var answerFields: [String: Any] {
     var path: [String: Any] = ["id": id, "title": title, "needs": needs, "steps": steps.map { ["do": $0.do, "see": $0.see] }]
     if let missing, !missing.isEmpty { path["missing"] = missing }
-    if changed == true { path["changed"] = true }
+    if let issue { path["issue"] = issue.description }
+    if let mic_file { path["mic_file"] = mic_file }
     return path
   }
 }
@@ -178,7 +185,7 @@ struct PlanApprovalView: View {
     ForEach(Array(shownPaths.enumerated()), id: \.element.id) { i, path in pathPanel(i, path) }
     Button("Add a test path") {
       var all = shownPaths
-      all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil, changed: nil))
+      all.append(TestPath(id: "added-\(UUID().uuidString.prefix(8).lowercased())", title: "", needs: "", steps: [TestStep(do: "", see: "")], missing: nil))
       paths = all
     }
   }
@@ -189,7 +196,6 @@ struct PlanApprovalView: View {
     return VStack(alignment: .leading, spacing: 8) {
       HStack {
         TextField("What the user does", text: text(path.title) { $0.title = $1 }).font(.headline).textFieldStyle(.plain)
-        if path.changed == true { Text("Changed").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
         Spacer()
         Button("Remove") { var all = shownPaths; all.remove(at: i); paths = all }
       }
@@ -206,6 +212,9 @@ struct PlanApprovalView: View {
       Button("Add a step") { edit { $0.steps.append(TestStep(do: "", see: "")) } }.buttonStyle(.link)
       if let missing = path.missing, !missing.isEmpty {
         Text("Needs what is missing: \(missing.joined(separator: ", ")). You can approve anyway; this test path is then not tested.").font(.callout).foregroundStyle(.orange)
+      }
+      if let mic_file = path.mic_file {
+        Text("The app hears the file \(mic_file) instead of the microphone. The real microphone is yours to try, on an iPhone.").font(.callout).foregroundStyle(.secondary)
       }
     }.padding(14).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
   }

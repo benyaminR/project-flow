@@ -1,6 +1,6 @@
 // Puts the plan on GitHub before it is shown: the spec issue when the run started without one, and
 // the plan's new issues, each with `## Parent` naming the spec and `## Blocked by` naming the issues it
-// waits for. A plan worked on again after a change was asked for updates what the run created: a spec
+// waits for, and `## Test mic` when a test path walked with it has a sound file. A plan worked on again after a change was asked for updates what the run created: a spec
 // or issue it changed is edited, and an issue gone from the plan is closed as not planned. What
 // existed before the run is never touched. Each number is written back to the plan as soon as the
 // issue exists, so that a run that stopped halfway creates none twice; what the run created is kept
@@ -61,8 +61,16 @@ try {
   }
   const isCreated = (number) => published.issues.some((p) => p.number === number)
   const byId = new Map(plan.issues.map((issue) => [String(issue.id), issue]))
+  const readMicFiles = (issue) => (plan.test_paths ?? [])
+    .filter((path) => path.mic_file && path.issue != null && [String(issue.id), String(issue.number)].includes(String(path.issue))).map((path) => path.mic_file)
+  /** The issue's text, and that the app can hear a sound file, when it is tested with one. */
+  const buildText = (issue) => {
+    const files = [...new Set(readMicFiles(issue))]
+    return [String(issue.body ?? '').trim(), ...files.length ? [`## Test mic\n\nIn the simulator only, the app opened with \`-testMicFile <full path>\` hears that sound file instead of the microphone. `
+      + `Commit ${files.map((file) => `\`${file}\``).join(', ')}.`] : []].filter(Boolean).join('\n\n')
+  }
   const buildBody = (issue, blockers) => [
-    String(issue.body ?? '').trim(),
+    buildText(issue),
     `## Parent\n\n#${spec}`,
     `## Blocked by\n\n${blockers.length ? blockers.map((n) => `- #${n}`).join('\n') : 'None - can start immediately'}`,
   ].filter(Boolean).join('\n\n')
@@ -105,7 +113,7 @@ try {
   }
   console.log(JSON.stringify({
     spec,
-    issues: plan.issues.map((issue) => ({ id: issue.number, title: issue.title, body: issue.body, depends_on: (issue.depends_on ?? []).map(numberOf) })),
+    issues: plan.issues.map((issue) => ({ id: issue.number, title: issue.title, body: buildText(issue), depends_on: (issue.depends_on ?? []).map(numberOf) })),
   }))
 } catch (err) {
   console.error(err.message)

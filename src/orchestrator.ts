@@ -4,10 +4,10 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { flattenLockBlocks, listSections, loadFlow, parseDuration, readGate, type AskNode, type CheckOrGroup, type Flow, type FlowNode, type ForEachBlock, type InputValue, type TopLevelNode } from './flow.ts'
 import type { AgentResult, SessionLauncher } from './agent.ts'
-import { listBlockedCommands } from './blocked-commands.ts'
+import { listBlockedCommands, listLockRules } from './blocked-commands.ts'
 import { addItemWorktree, addRunWorktree, readChangedFiles, commitIfChanged, concludeMerge, mergeBranch, removeItemWorktreeAndBranch, abortMergeInProgress, hasBranch, readDefaultBranch, runGit, readRepoKey, readRepoName } from './git.ts'
 import { NAMES } from './names.ts'
 import { runGate } from './gate.ts'
@@ -653,7 +653,7 @@ async function runNode(
         onToolCalled: (summary) => store.appendEvent({ item, node: node.id, n, mark: 'tool', text: summary }),
         signal: caller.deadline === undefined ? run.sessionStop.signal : AbortSignal.any([run.sessionStop.signal, caller.deadline]),
         supervisor, item, node: node.id, writesQuestions: node.writes_questions, canAsk: node.can_ask, continuedSessionId,
-        blockedCommands: listBlockedCommands(flow.defaults, node),
+        blockedCommands: listBlockedCommands(flow.defaults, node), lockRules: listLockRules(flow.defaults, scope),
         onCommandRefused: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
       })
       nodeState.sessions = [...nodeState.sessions ?? [], { run: n, turns: result.turns, durationMs: result.durationMs }]
@@ -905,6 +905,9 @@ function readPlan(node: AskNode, scope: Record<string, unknown>, runHome: string
     if (testPaths !== undefined) {
       const error = findTestPathsError(testPaths)
       if (error !== null) return { ok: false, error: `the plan ${rendered.text}: "test_paths" ${error}` }
+      const ids = new Set((plan.issues as { id: unknown, number?: unknown }[]).flatMap((issue) => [String(issue.id), String(issue.number)]))
+      const lost = (testPaths as { id: string, issue?: unknown }[]).find((path) => path.issue != null && !ids.has(String(path.issue)))
+      if (lost !== undefined) return { ok: false, error: `the plan ${rendered.text}: the test path "${lost.id}" is walked with issue "${String(lost.issue)}", which is not in the plan` }
     }
     const hasTestPaths = Array.isArray(testPaths) && testPaths.length > 0
     if (!hasTestPaths && (typeof noTestPaths !== 'string' || noTestPaths.trim() === '')) return { ok: false, error: `the plan ${rendered.text}: a plan without test paths says why, in "no_test_paths"` }
@@ -972,7 +975,8 @@ function writeApprovedTestPaths(node: AskNode, scope: Record<string, unknown>, t
 
 /**
  * What is wrong with a plan's test paths, or null: each has an `id`, a `title`, what it `needs` to start,
- * and `steps`, each with what to `do` and what you should `see`; `missing` lists what it needs that isn't there.
+ * and `steps`, each with what to `do` and what you should `see`; `missing` lists what it needs that isn't there,
+ * `issue` names the issue it is walked with, and `mic_file` the sound file its test mic hears.
  */
 function findTestPathsError(testPaths: unknown): string | null {
   if (!Array.isArray(testPaths)) return 'must be a list of test paths'
@@ -984,6 +988,8 @@ function findTestPathsError(testPaths: unknown): string | null {
     const isStep = (step: Record<string, unknown>): boolean => typeof step === 'object' && step !== null && isText(step.do) && isText(step.see)
     if (!(path.steps as Record<string, unknown>[]).every(isStep)) return `each step of ${at} needs what to "do" and what you should "see"`
     if (path.missing !== undefined && (!Array.isArray(path.missing) || !path.missing.every((m) => typeof m === 'string'))) return `${at}: "missing" must be a list of texts`
+    if (path.issue != null && !['string', 'number'].includes(typeof path.issue)) return `${at}: "issue" must be the id of an issue`
+    if (path.mic_file !== undefined && (!isText(path.mic_file) || isAbsolute(path.mic_file as string) || normalize(path.mic_file as string).startsWith('..'))) return `${at}: "mic_file" must be a sound file inside the repo, relative to its root`
   }
   return null
 }

@@ -1,6 +1,6 @@
 // Applies what an issue's agent decided where the plan couldn't work as written during the build: the spec's
 // new body, and each changed issue's. An issue not yet built takes its new title and body, on GitHub
-// and in the plan, keeping its `## Parent` and `## Blocked by`; an issue already merged into the run
+// and in the plan, keeping its `## Test mic`, `## Parent` and `## Blocked by`; an issue already merged into the run
 // branch stays as it is, and the agent that decided makes the change in its own issue. Without a plan correction, the plan is unchanged.
 // Usage: node correct-plan.mjs <spec> <plan.json> <correction.json> <built>
 //   <correction.json> is {"why", "less"?, "spec"?, "issues": [{"number", "title"?, "body"}]}; <built> lists the
@@ -24,10 +24,10 @@ const plan = JSON.parse(readFileSync(planPath, 'utf8'))
 const built = new Set(existsSync(builtPath) ? readFileSync(builtPath, 'utf8').split('\n').filter(Boolean).map(Number) : [])
 const gh = (args, input) => execFileSync('gh', args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 })
 
-/** The `## Parent` and `## Blocked by` sections of an issue's body, which the run wrote and keeps. */
+/** The `## Test mic`, `## Parent` and `## Blocked by` sections of an issue's body, which the run wrote and keeps. */
 function readKeptSections(body) {
   const sections = String(body ?? '').split(/\n(?=## )/)
-  return sections.filter((section) => /^## (Parent|Blocked by)\s*$/im.test(section.split('\n')[0])).map((s) => s.trim())
+  return sections.filter((section) => /^## (Test mic|Parent|Blocked by)\s*$/im.test(section.split('\n')[0])).map((s) => s.trim())
 }
 
 const told = []
