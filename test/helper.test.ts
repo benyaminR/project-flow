@@ -2501,3 +2501,26 @@ test('a repo GitHub refuses says why, and trying again goes on from there', { ti
   assert.equal(gitIn(folder, 'log', '--format=%s'), 'Start')
   await endHelper(helper)
 })
+
+test('how long a node ran leaves out the time it waited for you, and a question has no time of its own', { timeout: 60_000 }, async () => {
+  const repo = new TestRepo()
+  repo.writeFlow('hello', 'run_branch: pf/hello\nnodes:\n  - { id: talk, label: Talk, shell: "true" }\n  - { id: pick, label: Pick one, shell: "true" }\n')
+  assert.equal(repo.cli('start', 'hello').code, 0)
+  writeFileSync(join(repo.runHome('hello'), 'events.log'), [
+    '2026-12-01T10:00:00Z  run     talk#1                start  agent session',
+    '2026-12-01T10:10:00Z  run     talk#1                wait   asking · round 1 · Tempo',
+    '2026-12-01T10:10:00Z  run     -                     wait   run waiting · question · run/talk-1.1',
+    '2026-12-01T11:00:00Z  run     -                     start  run hello resumed on pf/hello',
+    '2026-12-01T11:00:00Z  run     talk#1                start  round 1 answered · continuing its session',
+    '2026-12-01T11:05:00Z  run     talk#1                ok     done',
+    '2026-12-01T11:05:00Z  run     pick#1                wait   asking · Pick one',
+    '2026-12-01T12:05:00Z  run     pick#1                ok     answered',
+    '',
+  ].join('\n'))
+
+  const helper = startHelper(repo)
+  const view = await showRun(helper, repo, 'hello', 'the run view')
+
+  assert.deepEqual((view.nodes as ViewNode[]).map((n) => n.time), ['15m00s', ''])
+  await endHelper(helper)
+})

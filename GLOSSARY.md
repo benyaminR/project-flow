@@ -160,6 +160,18 @@ _Avoid_: Branch, lane, route
 What the app shows for the selected run: one sentence on how it is doing and whether anything needs you, and the flow as a graph, one row per phase, the phase the run is in large and the others small until they are clicked. The items of a for-each are boxes in their for-each's place, each saying what kind of item it is (`kind`) and, once done, what was decided (`decided`), as its list says. Any box opens a panel at the side, with its description, its result and, folded, its output and logs. The helper sends it ready to draw.
 _Avoid_: Dashboard, run page, detail view
 
+**Time view**:
+What the app shows of where a run's time went, at any moment during or after the run: its work time, the time it waited for the user and the time it was not running, then its phases, which open to their nodes, items, runs and timed steps. It names what took longest, and how long testing took over all phases.
+_Avoid_: Report, statistics, dashboard, timeline
+
+**Work time**:
+How long something was being worked on, without the time it waited for the user, waited for another part of the run, or the run was not running. For a run or a phase it is time on the clock, so work done side by side counts once; for a node or an item it is added up over its runs.
+_Avoid_: Duration, elapsed time
+
+**Timed step**:
+A part of one run of a node that has its own time in the time view: a check of a gate, a test path or a preparation of the tester, or a kind of work in an agent session, such as writing files, which is worked out from the session's commands and so approximate.
+_Avoid_: Step (a test path has steps), task, activity
+
 **Ticket list**:
 What the app shows at the side of a run that is in a growing list, such as a map: every ticket, each working, ready for the user, waiting or done, or with why it is stuck. A ticket that is ready opens its own questions. The helper sends it with the run view.
 _Avoid_: Task list, queue

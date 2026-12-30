@@ -581,3 +581,37 @@ test('a checks_file that holds no checks fails the gate and says what is wrong, 
     assert.match(JSON.parse(repo.runFile('g', 'state.json')).nodes.check.failure, message)
   }
 })
+
+/** What the event log says about the checks of `check#1`: its marks and texts, without the seconds. */
+const readCheckEvents = (repo: TestRepo): string[] => repo.runFile('g', 'events.log').split('\n')
+  .flatMap((line) => /check#1 +(\S+) +(check \S+(?: · .+)?)$/.exec(line)?.slice(1, 3).join(' ') ?? [])
+  .map((text) => text.replace(/[\d.]+ s$/, 'N s'))
+
+test('the event log says when each check started and how long it took, also for checks that run together, fail, run twice or are killed', () => {
+  const repo = new TestRepo()
+  repo.writeFlow('g', `
+run_branch: pf/g
+gates:
+  ci:
+    retry_on: crashed
+    checks:
+      - { id: install, run: sleep 1 }
+      - { id: flaky, run: ${buildFlakyCommand('flaky', 1, 'it crashed')} }
+      - id: all
+        parallel:
+          - { id: slow, run: "touch slow.started; sleep 30" }
+          - { id: broken, run: "while [ ! -f slow.started ]; do sleep 0.05; done; exit 1" }
+nodes:
+  - id: check
+    gate: ci
+`)
+
+  assert.equal(repo.cli('start', 'g').code, 4)
+
+  const told = readCheckEvents(repo)
+  assert.deepEqual(told.slice(0, 4), ['start check install', 'ok check install · passed · N s', 'start check flaky', 'ok check flaky · passed · ran twice · N s'])
+  assert.deepEqual(told.slice(4, 6).sort(), ['start check broken', 'start check slow'])
+  assert.deepEqual(told.slice(6), ['fail check broken · failed · N s', 'stop check slow · stopped · N s'])
+  const seconds = Number(/check install · passed · ([\d.]+) s/.exec(repo.runFile('g', 'events.log'))![1])
+  assert.ok(seconds >= 1 && seconds < 10, `install took ${seconds} s`)
+})
