@@ -4,10 +4,11 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { listSections, parseFlow, type AskNode, type ForEachBlock, type TopLevelNode } from './flow.ts'
 import type { StoredRun } from './orchestrator.ts'
-import { buildAnswerPath, buildLogFolderPath, buildQuestionPath, parseEvent, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type ParsedRunEvent, type RunState } from './store.ts'
+import { buildAnswerPath, buildLogFolderPath, buildQuestionPath, readOpenQuestions, RUN_ITEM, type OpenQuestion, type ItemState, type NodeState, type RunState } from './store.ts'
 import { buildTestReportView, findGapMismatch, type FindGap, type GapLink, type MismatchRef, type ViewTestReport } from './test-report-view.ts'
 import { BOX, buildPhases, GAP, type ViewPhase } from './phase-view.ts'
 import type { TestReport, TestReportSoFar } from './tester.ts'
+import { measureClock, measureRun, readEvents, sumLengths, type NodeRun } from './run-times.ts'
 import { formatDuration } from './views.ts'
 
 /** How a node or item looks: done is quiet, running is blue, and only what needs you is orange. */
@@ -139,7 +140,7 @@ export interface ViewChanges {
 export type ChangeProgress = 'waiting' | 'working' | 'done'
 
 /** The flow the run started with, from its flow snapshot. */
-function readFlowNodes(runHome: string): TopLevelNode[] {
+export function readFlowNodes(runHome: string): TopLevelNode[] {
   const path = join(runHome, 'flow.yaml')
   if (!existsSync(path)) return []
   const loaded = parseFlow(readFileSync(path, 'utf8'), path, { isPromptFileRead: false })
@@ -156,7 +157,7 @@ function toViewStatus(node: NodeState, takingUp?: TakingUp, key = ''): ViewStatu
   return node.status === 'failed' ? 'gaveUp' : node.status
 }
 
-const titleOf = (id: string, items: Record<string, ItemState>): string => {
+export const titleOf = (id: string, items: Record<string, ItemState>): string => {
   const title = items[id]?.fields.title
   return typeof title === 'string' && title ? title : id
 }
@@ -265,7 +266,7 @@ function isHeldBack(id: string, items: Record<string, ItemState>): boolean {
  * Each item in the column after its deepest dependency. Within a column, items are ordered by
  * where their dependencies are, and every column is centred on the tallest.
  */
-function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, events: ParsedRunEvent[], isPlumbingHidden = false, takingUp?: TakingUp): ViewGraph {
+function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runHome: string, nodeRuns: NodeRun[], isPlumbingHidden = false, takingUp?: TakingUp): ViewGraph {
   const ids = Object.keys(items)
   const depth = new Map<string, number>()
   const findDepth = (id: string): number => {
@@ -299,7 +300,7 @@ function layOutGraph(block: ForEachBlock, items: Record<string, ItemState>, runH
       const nodeState = item.nodes[node.id] ?? { status: 'pending', runs: 0 }
       return {
         id: node.id, label: node.label ?? node.id, status: toViewStatus(nodeState, takingUp, `${id}/${node.id}`), runs: nodeState.runs,
-        time: nodeState.runs ? formatDuration(sumRunTime(events, id, node.id, nodeState)) : '',
+        time: sayWorkTime(nodeRuns, id, node.id, nodeState),
         logs: listLogFolders(runHome, id, node.id, nodeState.runs),
       }
     })
@@ -415,23 +416,18 @@ function addGapMismatches(question: OpenQuestion, reports: TestReport[]): OpenQu
   }) }
 }
 
-/** The run's events, for how long each node ran. */
-function readEvents(runHome: string): ParsedRunEvent[] {
-  const path = join(runHome, 'events.log')
-  if (!existsSync(path)) return []
-  return readFileSync(path, 'utf8').split('\n').map(parseEvent).filter((e) => e !== null)
-}
-
-/** How long a node ran, over all its runs: from each run's first event to its last, or to now while it runs. */
-function sumRunTime(events: ParsedRunEvent[], item: string, node: string, nodeState: NodeState): number {
-  let total = 0
-  for (let n = 1; n <= nodeState.runs; n++) {
-    const own = events.filter((e) => e.item === item && e.node === `${node}#${n}` && e.mark !== 'tool')
-    if (!own.length) continue
-    const end = n === nodeState.runs && nodeState.status === 'running' ? Date.now() : own.at(-1)!.at.getTime()
-    total += end - own[0].at.getTime()
-  }
-  return total
+/**
+ * How long a node worked, over all its runs, for its panel: without the time it waited for you or the run stood
+ * still. A for-each worked while any of its items did. Empty for a question, which only waits for you.
+ */
+function sayWorkTime(nodeRuns: NodeRun[], item: string, node: string, nodeState: NodeState): string {
+  if (!nodeState.runs) return ''
+  const { items } = nodeState
+  const own = nodeRuns.filter((r) => items === undefined ? r.item === item && r.node === node : items[r.item] !== undefined)
+  const segments = own.flatMap((r) => r.segments)
+  const work = segments.filter((s) => s.kind === 'work')
+  if (!work.length && segments.some((s) => s.kind === 'you')) return ''
+  return formatDuration(items === undefined ? sumLengths(work) : measureClock(work))
 }
 
 /** The log folder of each run of a node that has one. */
@@ -530,7 +526,7 @@ function listTickets(flow: TopLevelNode[], state: RunState, graphs: Map<string, 
 export function buildRunView(repo: string, run: StoredRun, needsYou: boolean, continueFailure: string | null = null): RunView {
   const { runHome, state } = run
   const flow = readFlowNodes(runHome)
-  const events = readEvents(runHome)
+  const { nodeRuns } = measureRun(readEvents(runHome), state)
   const gaps = readGaps(flow, state, runHome)
   const findGap: FindGap = (path, step) => {
     const gap = gaps.find((g) => g.mismatches.some((m) => m.path === path && Number(m.step) === step))
@@ -553,7 +549,7 @@ export function buildRunView(repo: string, run: StoredRun, needsYou: boolean, co
       output: isForEach ? null : nodeState.output ?? null,
       failure: nodeState.status === 'failed' ? nodeState.failure ?? null : null,
       runs: nodeState.runs,
-      time: nodeState.runs ? formatDuration(sumRunTime(events, RUN_ITEM, node.id, nodeState)) : '',
+      time: sayWorkTime(nodeRuns, RUN_ITEM, node.id, nodeState),
       logs: isForEach ? [] : listLogFolders(runHome, RUN_ITEM, node.id, nodeState.runs),
       testReport: !isForEach && node.result === 'test-report' ? readTestReport(runHome, node.id, nodeState, findGap) : null,
       changes: node.id === made?.maker ? made.changes : null,
@@ -563,7 +559,7 @@ export function buildRunView(repo: string, run: StoredRun, needsYou: boolean, co
   const items = block === undefined ? undefined : state.nodes[block.id]?.items ?? {}
   const graphs = new Map(flow.flatMap((node): [string, ViewGraph][] => {
     const own = state.nodes[node.id]?.items
-    return 'for_each' in node && own !== undefined ? [[node.id, layOutGraph(node, own, runHome, events, flow.some((n) => n.phase !== undefined), takingUp)]] : []
+    return 'for_each' in node && own !== undefined ? [[node.id, layOutGraph(node, own, runHome, nodeRuns, flow.some((n) => n.phase !== undefined), takingUp)]] : []
   }))
   const reports = readFinishedTestReports(flow, state)
   const questions = unanswered.map(addPlanGraph).map((q) => addGapMismatches(q, reports))

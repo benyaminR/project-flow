@@ -15,6 +15,7 @@ import { buildRunId, buildRunsRoot, buildTemplateScope, listAllRuns, listRuns, r
 import { createRepo, listOwners, makeProjectFolder, readProjectState, startHistory, type NewRepo } from './projects.ts'
 import { findFlowPath, GUIDED_NAME, isShipped } from './shipped.ts'
 import { buildRunView, describeGivenUp, describeWork, describeOpenQuestions, findWaitingList, listGivenUp, readQuestionProgress } from './run-view.ts'
+import { buildTimeView } from './time-view.ts'
 import { EXIT_CODES, formatLocalDateTime } from './views.ts'
 import { render } from './template.ts'
 import { buildAnswerPath, buildDraftPath, buildListVersionPath, readOpenQuestions, type ListVersion, type RunState } from './store.ts'
@@ -25,8 +26,13 @@ export interface RunRow { id: string, status: RunState['status'], reason: string
 /** The runs of one repo; `path` is null for an older run that doesn't say which repo it is from. */
 export interface RepoGroup { path: string | null, name: string, runs: RunRow[] }
 
+interface ShownRun { repo: string, run: string }
+
 /** The run the app shows, by the repo group it is listed under and its id; null when none is selected. */
-let shown: { repo: string, run: string } | null = null
+let shown: ShownRun | null = null
+
+/** The run whose times the app shows, named the same way; null while no Time screen is open. */
+let timed: ShownRun | null = null
 
 function buildRunRow(run: StoredRun): RunRow {
   const { state } = run
@@ -864,6 +870,7 @@ const POLL_MS = 300
 
 let lastSent = ''
 let lastSentView = ''
+let lastSentTime = ''
 
 /** Why each run that needed you did when the run homes were last read, by repo and id; null before the first read. */
 let neededYou: Map<string, Set<string>> | null = null
@@ -921,7 +928,7 @@ function continueAfterReset(runs: (StoredRun & { repoKey: string })[]): void {
   }
 }
 
-/** Sends the run list, and the view of the run the app shows, each when it changed since it was last sent. */
+/** Sends the run list, the view of the run the app shows, and its times while they are shown, each when it changed since it was last sent. */
 function sendRuns(): void {
   const runs = listAllRuns()
   continueAfterReset(runs)
@@ -937,12 +944,19 @@ function sendRuns(): void {
     lastSent = message
     process.stdout.write(message + '\n')
   }
-  const run = shown === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === shown!.repo && r.state.id === shown!.run)
-  if (run === undefined) return
-  const view = JSON.stringify(buildRunView(shown!.repo, run, isNeedingYou(run), readContinueFailure(run)))
-  if (view === lastSentView) return
-  lastSentView = view
-  process.stdout.write(view + '\n')
+  const find = (named: ShownRun | null): StoredRun | undefined => named === null ? undefined : runs.find((r) => (r.state.repo ?? r.repoKey) === named.repo && r.state.id === named.run)
+  const run = find(shown)
+  if (shown !== null && run !== undefined) {
+    const view = JSON.stringify(buildRunView(shown.repo, run, isNeedingYou(run), readContinueFailure(run)))
+    if (view !== lastSentView) process.stdout.write(view + '\n')
+    lastSentView = view
+  }
+  const timedRun = find(timed)
+  if (timed !== null && timedRun !== undefined) {
+    const time = JSON.stringify(buildTimeView(timed.repo, timedRun))
+    if (time !== lastSentTime) process.stdout.write(time + '\n')
+    lastSentTime = time
+  }
 }
 
 function receive(line: string): void {
@@ -966,6 +980,11 @@ function receive(line: string): void {
     lastSentView = ''
     // Read ahead, so that an answer sent from here goes on without waiting for the shell.
     if (shown) void readGhEnvironment()
+    sendRuns()
+  }
+  if (message?.type === 'show-time') {
+    timed = typeof message.repo === 'string' && typeof message.run === 'string' ? { repo: message.repo, run: message.run } : null
+    lastSentTime = ''
     sendRuns()
   }
   if (message?.type === 'start' && typeof message.repo === 'string' && typeof message.flow === 'string') {

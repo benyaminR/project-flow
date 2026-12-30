@@ -135,6 +135,8 @@ struct RunViewScreen: View {
   @State private var askingTicket: String?
   /** You closed the ticket list; the button on the tickets ready for you brings it back. */
   @State private var isListClosed = false
+  /** The Time screen is shown instead of the graph, or of what the run asks. */
+  @State private var isTiming = false
 
   var body: some View {
     Group {
@@ -189,8 +191,9 @@ struct RunViewScreen: View {
           Button(count == 1 ? "1 question" : "\(count) questions", systemImage: "questionmark.circle.fill") { isAsking = true }.buttonStyle(.borderedProminent).tint(.orange).controlSize(.large)
         }
       }.padding(.horizontal, 28).padding(.top, 20)
+      if isTiming { TimeScreen(helper: helper, repo: repo, run: run) }
       // Gaps fill the screen, one at a time; the graph comes back once they are sent.
-      if let gaps = r.questions.first(where: { $0.kind == "gaps" }) {
+      else if let gaps = r.questions.first(where: { $0.kind == "gaps" }) {
         if let at = testerAt, let shown = r.nodes.first(where: { $0.id == at.node })?.testReport {
           Button("Back to the gaps", systemImage: "chevron.left") { testerAt = nil }.buttonStyle(.link).padding(.horizontal, 28).padding(.top, 12)
           TestReportScreen(report: shown, opensAt: at.place) { gap in gapJump = gap.index; testerAt = nil }.id("\(at.node) \(at.place.path) \(at.place.at)")
@@ -215,17 +218,21 @@ struct RunViewScreen: View {
       } else if isAsking && !asked.isEmpty { QuestionSheet(helper: helper, repo: repo, run: run, open: asked, parts: parts(of: asked, in: r), rounds: $rounds) { isAsking = false } }
     }
     // The panel of what you picked, else the ticket list while the run is in one.
-    .inspector(isPresented: Binding(get: { picked != nil || (!r.tickets.isEmpty && !isListClosed) }, set: { if !$0 { if picked == nil { isListClosed = true } else { picked = nil } } })) {
+    .inspector(isPresented: Binding(get: { !isTiming && (picked != nil || (!r.tickets.isEmpty && !isListClosed)) }, set: { if !$0 && !isTiming { if picked == nil { isListClosed = true } else { picked = nil } } })) {
       Group { panel(r) }.inspectorColumnWidth(min: 260, ideal: 320, max: 360)
     }
     .toolbar {
+      ToolbarItem {
+        Picker("Show", selection: $isTiming) { Text("Graph").tag(false); Text("Time").tag(true) }
+          .pickerStyle(.segmented).help("Show the run as a graph, or how long everything took")
+      }
       ToolbarItem {
         if status == "running" { Button("Stop", systemImage: "stop.fill") { helper.stopRun(repo: repo, run: run) }.help("Stop the run; Continue goes on from here") }
         else if status != "finished" { Button("Continue", systemImage: "play.fill") { helper.continueRun(repo: repo, run: run) }.help("Continue the run from where it stopped") }
       }
       ToolbarItem {
         Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") { fit(r) }.keyboardShortcut("0")
-          .help("Show all of the large phase, or go back to full size (⌘0)").disabled(r.phases.isEmpty)
+          .help("Show all of the large phase, or go back to full size (⌘0)").disabled(r.phases.isEmpty || isTiming)
       }
     }
     .onExitCommand { picked = nil }

@@ -595,7 +595,7 @@ async function runNode(
     const result = await runGate(gate.gate, caller.worktree, logFolder, {
       supervisor, item, node: node.id, signal: AbortSignal.any(signals), changedFiles: changed,
       env: buildGateEnv(run, logFolder, readChangeStart(caller.worktree, state.lastGreen)),
-      onCheckSkipped: (text) => store.appendEvent({ item, node: node.id, n, mark: 'skip', text }),
+      onCheckEvent: (mark, text) => store.appendEvent({ item, node: node.id, n, mark, text }),
     })
     if (stopSignal.aborted || caller.deadline?.aborted) return interrupt()
     if (gateDeadline?.aborted) return fail(`timed out after ${timeout}`, `timed out after ${timeout}`)
@@ -1354,6 +1354,7 @@ async function mergePr(run: RunContext, node: AskNode, caller: Caller, n: number
   if (!read.ok) return undo(`The gates can't run: ${read.error}`, read.error)
   const gate = await runGate(read.gate, worktree, logFolder, {
     supervisor, item: caller.item, node: node.id, signal: stopSignal, env: buildGateEnv(run, logFolder),
+    onCheckEvent: (mark, text) => run.store.appendEvent({ item: caller.item, node: node.id, n, mark, text }),
   })
   if (stopSignal.aborted) {
     undo('')

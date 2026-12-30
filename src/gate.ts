@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join, matchesGlob, resolve } from 'node:path'
 import { parseDuration, type Gate, type CheckOrGroup } from './flow.ts'
 import { readLastLines } from './shell.ts'
+import type { EventMark } from './store.ts'
 import type { Supervisor } from './supervisor.ts'
 
 export type GateResult = { ok: true } | { ok: false, checkId: string, failure: string }
@@ -35,11 +36,14 @@ export interface GateOptions {
    * of them is skipped. Undefined or empty, every check runs.
    */
   changedFiles?: string[]
-  /** Hears of each skip; each check skipped also gets a log file saying so. */
-  onCheckSkipped?: (text: string) => void
+  /**
+   * Hears of each skip, and of each check's start and end with how long it took, for the event log; each
+   * check skipped also gets a log file saying so.
+   */
+  onCheckEvent?: (mark: EventMark, text: string) => void
 }
 
-export async function runGate(gate: Gate, cwd: string, logFolder: string, { supervisor, item, node, env = {}, signal, changedFiles, onCheckSkipped }: GateOptions): Promise<GateResult> {
+export async function runGate(gate: Gate, cwd: string, logFolder: string, { supervisor, item, node, env = {}, signal, changedFiles, onCheckEvent }: GateOptions): Promise<GateResult> {
   const abort = new AbortController()
   const stop = (): void => abort.abort()
   if (signal?.aborted) stop()
@@ -50,7 +54,7 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string, { supe
   const runCheckOrGroup = async (check: CheckOrGroup): Promise<void> => {
     if (isPathFiltered && check.paths !== undefined && !isAnyFileMatched(check.paths, changedFiles)) {
       const why = `no changed file matches ${check.paths.join(', ')}`
-      onCheckSkipped?.(`${'run' in check ? 'check' : 'group'} ${check.id} skipped · ${why}`)
+      onCheckEvent?.('skip', `${'run' in check ? 'check' : 'group'} ${check.id} skipped · ${why}`)
       const skipAll = (entry: CheckOrGroup): void => {
         if ('run' in entry) writeFileSync(join(logFolder, `${entry.id}.log`), `skipped: ${why}\n`)
         else for (const child of 'parallel' in entry ? entry.parallel : entry.checks) skipAll(child)
@@ -76,13 +80,20 @@ export async function runGate(gate: Gate, cwd: string, logFolder: string, { supe
       if (!result.hasTimedOut) return result
       return { exitCode: result.exitCode || 1, combined: `${result.combined}timed out after ${timeout}\n` }
     }
+    const started = Date.now()
+    onCheckEvent?.('start', `check ${check.id}`)
+    let hasRunTwice = false
     let result = await run()
     let log = `$ ${check.run}\n${result.combined}`
     if (result.exitCode !== 0 && !abort.signal.aborted && retryOn?.test(result.combined)) {
+      hasRunTwice = true
       result = await run()
       log += `\n--- output matched retry_on, running again ---\n$ ${check.run}\n${result.combined}`
     }
     writeFileSync(join(logFolder, `${check.id}.log`), log)
+    // A check another one's failure or the run's stop killed didn't fail itself.
+    const [mark, outcome] = ((): [EventMark, string] => result.exitCode === 0 ? ['ok', 'passed'] : abort.signal.aborted ? ['stop', 'stopped'] : ['fail', 'failed'])()
+    onCheckEvent?.(mark, `check ${check.id} · ${outcome}${hasRunTwice ? ' · ran twice' : ''} · ${Math.round((Date.now() - started) / 100) / 10} s`)
     if (result.exitCode !== 0 && !firstFailure) {
       firstFailure = { ok: false, checkId: check.id, failure: readLastLines(result.combined) }
       abort.abort()
