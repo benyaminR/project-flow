@@ -8,16 +8,9 @@ project-flow is a local Mac app that takes an idea to a merged pull request. Cla
 
 <p align="center"><a href="docs/media/project-flow-demo.mp4">Watch the full-quality video</a> (40 seconds, no sound). It replays the run that built <a href="https://github.com/benyaminR/fretwork">Fretwork</a>.</p>
 
-## Why
+## Inspiration
 
-A coding agent is good at a single task. A whole app is harder: the agent forgets a step, marks its own work as done, or builds the wrong thing for an hour before you notice.
-
-project-flow splits the job in two:
-
-- **Code decides the order.** Steps, retries, checks and merges follow the flow file, the same way every time. An agent can't skip the tests or declare itself finished.
-- **Claude does the thinking.** Planning, writing code, reviewing and testing each run in a session of their own, with one clear job.
-
-You make the decisions that shape the product, and nothing is built before you approve the plan.
+I wanted to streamline my workflows from planning to deplyoment and have everything in one place. The goal is to implement a new feature or a whole app with one prompt without leaving the app. 
 
 ## How it works
 
