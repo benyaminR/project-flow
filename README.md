@@ -10,7 +10,7 @@ project-flow is a local Mac app that takes an idea to a merged pull request. Cla
 
 ## Inspiration
 
-I wanted to streamline my workflows from planning to deplyoment and have everything in one place. The goal is to implement a new feature or a whole app with one prompt without leaving the app. 
+I wanted to streamline my workflows from planning to deplyoment and have everything in one place. The goal is to implement a new feature or a whole app with one prompt without leaving the app.
 
 ## How it works
 
@@ -43,7 +43,6 @@ flowchart LR
 3. **Review.** The whole branch is compared with the plan and its structure is reviewed, while a tester walks every approved path in an iPhone simulator, on video.
 4. **Merge.** You get a draft pull request and decide on each gap that was found, one at a time. It makes your changes, checks them again, and merges when you say so.
 
-Runs survive a restart: stop one, close the app, and continue later from the same step. The **Time** view shows how long each phase, node and step took, during a run or after it.
 
 ## Built with it: Fretwork
 
