@@ -1,4 +1,4 @@
-# project-flow
+# project-flow: software factory builder
 
 **Describe an app. Answer its questions. Get a pull request you can merge.**
 
